@@ -224,7 +224,7 @@ test("2.11: what is due on the weekly report; dobry Pancio after a confirmation 
   await expect(due.getByTestId("due-line")).toHaveCount(1);
   await due.getByTestId("due-settle").click();
   await roman.getByRole("alertdialog").getByRole("button", { name: "dobry Pancio" }).click();
-  await expect(due.getByTestId("due-note")).toHaveText("Settled. Siosia got a notification.");
+  await expect(due.getByTestId("due-note")).toHaveText("Settled PLN 120.00 · 1 marked paid. Siosia got a notification."); // 2.15: the server's amount
   await expect(due.getByTestId("due-none")).toBeVisible();
   await expect(roman.getByTestId("report-due")).toHaveCount(0);
   const done = due.getByTestId("settlement");

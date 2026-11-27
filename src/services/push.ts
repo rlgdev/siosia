@@ -18,7 +18,12 @@ async function registration(): Promise<ServiceWorkerRegistration | undefined> {
   }
 }
 
-export async function pushState(api: Backend, vapidKey: string): Promise<PushState> {
+/**
+ * This phone's notification state. With `save` (the default: the boot / return-to-front check and
+ * Profile) a live subscription is saved again; `save: false` only reads (the S1 / Planned prompt —
+ * store.checkPush already re-saves, at most every PUSH_CHECK_MS).
+ */
+export async function pushState(api: Backend, vapidKey: string, { save = true }: { save?: boolean } = {}): Promise<PushState> {
   if (isIOS() && !isStandalone()) return "needs-app";
   if (!hasNotification() || !("serviceWorker" in navigator)) return "unsupported";
   if (api.kind === "supabase") {
@@ -30,6 +35,7 @@ export async function pushState(api: Backend, vapidKey: string): Promise<PushSta
   if (api.kind === "mock") return readPref<boolean>("push.off", false) ? "off" : "on";
   const sub = await (await registration())?.pushManager.getSubscription();
   if (!sub) return "off";
+  if (!save) return "on";
   // The server may have dropped it (profile moved or deleted, 410 from the push service): re-save.
   const json = sub.toJSON();
   await api.savePush({ endpoint: sub.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" }).catch(() => {});

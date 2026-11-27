@@ -342,22 +342,32 @@ describe("a notification tapped while online on D1 (C11)", () => {
     const driver = onlineDriver();
     const store = await launch("/", driver);
     store.openPanel("bookings");
-    store.openFromUrl("./?open=history");
-    expect(store.get().leaveDrive).toBe("history");
+    store.openFromUrl("./?open=planned");
+    expect(store.get().leaveDrive).toBe("planned");
     store.cancelLeaveDrive();
     expect(store.get().leaveDrive).toBeNull();
     expect(store.get().screen).toBe("drive");
     expect(driver.setOnline).not.toHaveBeenCalled();
-    store.openFromUrl("./?open=history");
+    store.openFromUrl("./?open=planned");
     await store.leaveDriveConfirmed();
-    expect(store.get().screen).toBe("history");
+    expect(store.get().screen).toBe("planned");
     expect(store.get().panel).toBeNull();
     await settle();
-    expect(history.state).toEqual({ screen: "history" });
+    expect(history.state).toEqual({ screen: "planned" });
     store.home();
     await settle();
     expect(store.get().screen).toBe("home");
     expect(history.state).toEqual({ screen: "home" });
+  });
+
+  it("2.15 (V100): a History link opens History as D1's panel — the driver stays online, nobody is asked", async () => {
+    const driver = onlineDriver();
+    const store = await launch("/", driver);
+    store.openFromUrl("./?open=history");
+    expect(store.get().leaveDrive).toBeNull();
+    expect(store.get().screen).toBe("drive");
+    expect(store.get().panel).toBe("history");
+    expect(driver.setOnline).not.toHaveBeenCalled();
   });
 });
 
@@ -470,7 +480,7 @@ describe("2.3: a chat notification and the chat panel (FR-221, FR-222)", () => {
     await show({ kind: "chat_message", rideId: "r1", appointmentId: null, params: { sender: "Adam", text: "Here", room: "ride:r1" } });
     expect(store.get().pushToast?.url).toBe("./?chat=ride%3Ar1");
     await show({ kind: "appt_accepted", rideId: null, appointmentId: "a1", params: { provider: "Ewa", service: "Childcare" } });
-    expect(store.get().pushToast?.url).toBe("./?open=planned"); // 2.9: where its push opens (pushUrl)
+    expect(store.get().pushToast?.url).toBe("./?appointment=a1"); // 2.9: where its push opens (pushUrl); 2.15: the appointment
   });
 });
 
@@ -671,5 +681,148 @@ describe("2.5: a session update or a heading-home notice opens its appointment (
     const both = await launch("/?chat=appt:a1&appointment=a2");
     expect(both.get().panel).toBe("chat");
     expect(location.search).toBe("");
+  });
+});
+
+describe("2.15: nothing leads nowhere — held screens, standby, the update's reload, push health (V100, V101, FR-356–358)", () => {
+  const ride = { id: "r1", role: "rider" } as RideView;
+
+  it("during a ride: an appointment link opens C3 over R1; History is its panel; Planned says when instead of nothing", async () => {
+    const store = await launch("/", {}, { ride });
+    expect(store.get().screen).toBe("ride");
+    store.openFromUrl("./?appointment=a1");
+    expect(store.get().screen).toBe("ride");
+    expect(store.get().panel).toBe("appointment");
+    expect(store.get().panelArg).toBe("a1");
+    store.closePanel();
+    await settle();
+    store.openFromUrl("./?open=history");
+    expect(store.get().screen).toBe("ride");
+    expect(store.get().panel).toBe("history");
+    store.closePanel();
+    await settle();
+    store.openFromUrl("./?open=planned");
+    expect(store.get().screen).toBe("ride");
+    expect(store.get().heldNotice).toBe("planned");
+    store.clearHeldNotice();
+    expect(store.get().heldNotice).toBeNull();
+    // A bell item about Planned during the ride: the same note.
+    store.openNotification({ id: "n1", kind: "booking_moved", params: {}, rideId: "r9", appointmentId: null, createdAt: Date.now(), read: false });
+    expect(store.get().heldNotice).toBe("planned");
+  });
+
+  it("launched from a link during a ride: History as a panel over R1, Planned as the note", async () => {
+    const first = await launch("/?open=history", {}, { ride });
+    expect(first.get().screen).toBe("ride");
+    expect(first.get().panel).toBe("history");
+    unload(first);
+    const second = await launch("/?open=planned", {}, { ride });
+    expect(second.get().screen).toBe("ride");
+    expect(second.get().panel).toBeNull();
+    expect(second.get().heldNotice).toBe("planned");
+  });
+
+  it("a driver merely on standby: a notification's link is honoured at launch (no D1); without a link D1 as before", async () => {
+    const planned = await launch("/?open=planned", {}, { standby: true });
+    expect(planned.get().screen).toBe("planned");
+    unload(planned);
+    const appt = await launch("/?appointment=a7", {}, { standby: true });
+    expect(appt.get().screen).toBe("home");
+    expect(appt.get().panel).toBe("appointment");
+    expect(appt.get().panelArg).toBe("a7");
+    unload(appt);
+    const plain = await launch("/", {}, { standby: true });
+    expect(plain.get().screen).toBe("drive");
+  });
+
+  it("a new version reloads only when quiet; what was on screen comes back once after the reload", async () => {
+    let store = await launch("/");
+    expect(store.quietForReload()).toBe(true);
+    store.go("planned");
+    expect(store.quietForReload()).toBe(false);
+    store.openPanel("chat", "appt:a1");
+    store.saveForReload();
+    store = await reload(store);
+    expect(store.get().screen).toBe("planned");
+    expect(store.get().panel).toBe("chat");
+    expect(store.get().panelArg).toBe("appt:a1");
+    // Once: the next reload is a plain one (S1).
+    store = await reload(store);
+    expect(store.get().screen).toBe("home");
+    expect(store.get().panel).toBeNull();
+    // A link wins over what was saved; a ride is never quiet.
+    store.openPanel("family");
+    store.saveForReload();
+    history.replaceState(history.state, "", "/?appointment=a2");
+    store = await reload(store);
+    expect(store.get().panel).toBe("appointment");
+    expect(store.get().panelArg).toBe("a2");
+    const riding = await launch("/", {}, { ride });
+    expect(riding.quietForReload()).toBe(false);
+  });
+
+  it("reloaded on the panel's own entry: the panel comes back on it — no step back, nothing pushed, ← and X still land on the screen", async () => {
+    let store = await launch("/");
+    store.go("planned");
+    store.openPanel("appointment", "a1");
+    const length = history.length;
+    const entry = history.state;
+    expect(entry).toMatchObject({ panel: "appointment", arg: "a1", screen: "planned", depth: 1 });
+    store.saveForReload();
+    store = await reload(store);
+    expect(store.get().screen).toBe("planned");
+    expect(store.get().panel).toBe("appointment");
+    expect(store.get().panelArg).toBe("a1");
+    // Exactly one entry per panel: the same entry, no stale forward one.
+    expect(history.length).toBe(length);
+    expect(history.state).toEqual(entry);
+    store.closePanel();
+    await settle();
+    expect(store.get().panel).toBeNull();
+    expect(store.get().screen).toBe("planned");
+    expect(history.state).toEqual({ screen: "planned" });
+  });
+
+  it("a resume whose panel is not the reloaded entry's: only the screen comes back, the history stays [S1, screen]", async () => {
+    let store = await launch("/");
+    store.go("planned");
+    store.openPanel("appointment", "a1");
+    store.saveForReload();
+    // (the entry no longer matches what was saved)
+    history.replaceState({ panel: "family", arg: null, screen: "planned", depth: 1 }, "");
+    store = await reload(store);
+    expect(store.get().screen).toBe("planned");
+    expect(store.get().panel).toBeNull();
+    expect(history.state).toEqual({ screen: "planned" });
+  });
+
+  it("checks the push subscription after boot and again on return to the front, at most every 10 min — a dropped one is saved again", async () => {
+    const savePush = vi.fn(async () => undefined);
+    const sub = { endpoint: "https://push/x", toJSON: () => ({ keys: { p256dh: "p".repeat(40), auth: "a".repeat(16) } }) };
+    vi.stubGlobal("Notification", { permission: "granted" });
+    vi.stubGlobal("PushManager", class {});
+    const sw = navigator.serviceWorker;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { getRegistration: async () => ({ pushManager: { getSubscription: async () => sub } }), addEventListener: () => {} }
+    });
+    try {
+      history.pushState(null, "", "/");
+      const store = new AppStore();
+      stores.push(store);
+      store.backend = { kind: "supabase", savePush, getProfile: async () => PROFILE, getVehicle: async () => null, onMyChanges: () => () => {}, myState: async () => ({ ...MY, serverNow: Date.now() }) } as unknown as Backend;
+      (store as unknown as { snap: object }).snap = { ...store.get(), uid: "u", deployment: { ...DEFAULT_CONFIG, vapidPublicKey: "BKey" }, cfg: { backend: "supabase" } };
+      await (store as unknown as { afterMember(): Promise<void> }).afterMember();
+      await vi.waitFor(() => expect(savePush).toHaveBeenCalledTimes(1));
+      expect(savePush).toHaveBeenCalledWith({ endpoint: "https://push/x", p256dh: "p".repeat(40), auth: "a".repeat(16) });
+      store.checkPush(); // within 10 min: nothing
+      await settle();
+      expect(savePush).toHaveBeenCalledTimes(1);
+      store.checkPush(true);
+      await vi.waitFor(() => expect(savePush).toHaveBeenCalledTimes(2));
+    } finally {
+      Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: sw });
+      vi.unstubAllGlobals();
+    }
   });
 });

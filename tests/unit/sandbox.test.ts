@@ -8,8 +8,8 @@ import { Engine, emptyDb, type DbState, type EngineConfig, type PushEvent } from
 import { ServerError, type Place } from "../../src/core/types";
 
 const MIN = 60_000;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
-const AWAY: Place = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
+const AWAY: Place = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
 const CFG: EngineConfig = {
   ...DEFAULT_CONFIG,
   services: DEFAULT_SERVICES,

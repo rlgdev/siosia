@@ -127,6 +127,19 @@ describe("2.12 accounts (FR-326–FR-331, V81–V86)", () => {
     await h.admin("delete from public.push_outbox where kind = 'sign_in'");
   });
 
+  it("the ops snapshot and RESTORE (B1, RESTORE) cover every table the migration makes but app_config / app_secrets (2.15, DOC-2)", async () => {
+    const ops = readFileSync(new URL("../../scripts/ops/2026-11-accounts.sql", import.meta.url), "utf8");
+    const lists = [...ops.matchAll(/array\[('[a-z_]+'(?:,\s*'[a-z_]+')*)\]/g)].map((m) => [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]));
+    expect(lists).toHaveLength(3); // B1 snapshot, RESTORE truncate, RESTORE insert order
+    const tables = (await rows("select tablename from pg_tables where schemaname = 'public' order by 1")).map((r) => String(r.tablename));
+    const kept = tables.filter((t) => t !== "app_config" && t !== "app_secrets");
+    expect(kept).toContain("appointment_changes");
+    for (const list of lists) expect([...list].sort()).toEqual(kept);
+    // RESTORE puts the changes back after their appointments (foreign key)
+    expect(lists[2].indexOf("appointment_changes")).toBeGreaterThan(lists[2].indexOf("appointments"));
+    for (const b of ["B1-snapshot", "B4-verify"]) expect(ops.split(`-- @block ${b}`)[1].split("-- @block")[0]).toContain("public.appointment_changes");
+  });
+
   it("membership is the person's; whoami routes every session", async () => {
     expect(await h.as(U.t1, "select public.siosia_is_member('a-new-phone')", [], claims("t1"))).toBe(true);
     expect(await whoami("t1")).toMatchObject({ member: true, hasProfile: true, anonymous: true, signInRequired: false, mergedInto: null, sandbox: false, publicId: pub.t1 });

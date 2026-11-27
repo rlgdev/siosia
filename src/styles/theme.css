@@ -550,6 +550,13 @@ select {
   letter-spacing: -0.025em;
   margin-bottom: 0.1em;
 }
+/* 2.15: the greeting may shrink and break a long one-word nickname ("Aleksandra"), so on a 375 px
+   phone the Messages icon and the bell stay on screen next to it. */
+.home-hello {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .mode-cards {
   display: grid;
   gap: 14px;
@@ -1783,7 +1790,7 @@ body:has(.sharing-banner) .panel-head {
   border: 1px solid rgba(0, 0, 0, 0.35);
 }
 
-/* ---------- info icons (FR-190): a round "i" whose explanation pops up for 5 s ---------- */
+/* ---------- info icons (FR-190): a round "i" whose explanation pops up until closed ---------- */
 .infotip {
   position: relative;
   display: inline-flex;
@@ -1791,26 +1798,41 @@ body:has(.sharing-banner) .panel-head {
   vertical-align: middle;
   margin-left: 6px;
 }
+/* 2.15 (APP-3, V42): a 44 × 44 px tap area around the 22 px circle; the negative margin keeps the
+   layout footprint at 22 px. */
 .infotip-btn {
-  width: 22px;
-  height: 22px;
+  width: 44px;
+  height: 44px;
+  margin: -11px;
   padding: 0;
+  border: 0;
   border-radius: 50%;
-  border: 1.5px solid var(--muted);
   background: transparent;
   color: var(--muted);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.infotip-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
   font: 700 0.8rem/1 Georgia, "Times New Roman", serif;
   font-style: italic;
   display: inline-grid;
   place-items: center;
-  cursor: pointer;
 }
-.infotip-btn.is-on {
+.infotip-btn.is-on .infotip-dot {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--bg-2);
 }
 .infotip-btn:focus-visible {
+  outline: none;
+}
+.infotip-btn:focus-visible .infotip-dot {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
@@ -2785,4 +2807,62 @@ html[data-launch] .mode-card:nth-child(4) {
 }
 .absorb-issue .notice p {
   margin: 0 0 8px;
+}
+
+/* 2.15 (FR-349): the Messages icon next to the bell, the Messages list and a person's chats */
+.msgs {
+  position: relative;
+  flex: none;
+}
+.home-head .msgs {
+  margin-left: auto;
+  align-self: flex-start;
+}
+.panel-head .msgs {
+  margin-left: auto;
+}
+.home-head .msgs + .bell,
+.panel-head .msgs + .bell {
+  margin-left: 0;
+}
+.chat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.chat-row {
+  width: 100%;
+  min-height: 44px;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--line, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.chat-row-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.chat-row-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-row-side {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+.home-chats {
+  width: 100%;
 }

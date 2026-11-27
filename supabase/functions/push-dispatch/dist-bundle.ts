@@ -94,7 +94,7 @@ var TEXTS = {
     booking_new: ["New booking {when}", "{pickup} \u2192 {dropoff}. Take it in Siosia \u2192 Booked rides."],
     booking_taken: ["{driver} will drive you", "Your ride {when} has a driver."],
     booking_released: ["Your booking needs a new driver", "{when}: we offer it to other drivers again."],
-    booking_cancelled: ["Booking cancelled", "{when} from {pickup} was cancelled by the rider."],
+    booking_cancelled: ["Booking cancelled", "{when} from {pickup} was cancelled."],
     time_to_go: ["Time to go", "Pickup {time}: {rider} at {pickup}. Open Siosia."],
     driver_coming: ["{driver} is on the way", "Your driver is heading to the pickup."],
     driver_departed: ["{driver} has set off", "The car is moving towards your pickup \u2014 see it on the map."],
@@ -146,7 +146,7 @@ var TEXTS = {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} \u2192 {dropoff}. We\u017A j\u0105 w Siosi \u2192 Rezerwacje."],
     booking_taken: ["{driver} Ci\u0119 zawiezie", "Tw\xF3j kurs {when} ma kierowc\u0119."],
     booking_released: ["Rezerwacja szuka nowego kierowcy", "{when}: proponujemy j\u0105 ponownie innym kierowcom."],
-    booking_cancelled: ["Rezerwacja anulowana", "{when} z {pickup} \u2014 pasa\u017Cer anulowa\u0142."],
+    booking_cancelled: ["Rezerwacja anulowana", "{when} z {pickup} \u2014 rezerwacja anulowana."],
     time_to_go: ["Czas jecha\u0107", "Odbi\xF3r {time}: {rider}, {pickup}. Otw\xF3rz Siosi\u0119."],
     driver_coming: ["{driver} jest w drodze", "Kierowca jedzie do miejsca odbioru."],
     driver_departed: ["{driver} ruszy\u0142(a)", "Auto jedzie do Twojego miejsca odbioru \u2014 zobacz je na mapie."],
@@ -167,8 +167,8 @@ var TEXTS = {
     chat_message: ["{sender}", "{text}"],
     session_update: ["{sender}{about}", "{update}"],
     client_coming: ["{client} wraca do domu", "Za oko\u0142o {minutes} min \u2014 na miejscu ok. {eta}."],
-    family_invite: ["{sender} zaprasza Ci\u0119 do rodziny", "Wsp\xF3lne dzieci i wizyty. Otw\xF3rz Siosi\u0119, aby do\u0142\u0105czy\u0107."],
-    family_joined: ["{sender} do\u0142\u0105cza do Twojej rodziny", "Widzicie teraz nawzajem swoje dzieci i wizyty."],
+    family_invite: ["{sender} zaprasza Ci\u0119 do rodziny", "Wsp\xF3lne dzieci i terminy. Otw\xF3rz Siosi\u0119, aby do\u0142\u0105czy\u0107."],
+    family_joined: ["{sender} do\u0142\u0105cza do Twojej rodziny", "Widzicie teraz nawzajem swoje dzieci i terminy."],
     contract_proposed: ["{sender} proponuje umow\u0119", "Stawki za godzin\u0119: zaakceptuj lub odrzu\u0107 w Siosi."],
     contract_accepted: ["{sender} akceptuje umow\u0119", "Stawki obowi\u0105zuj\u0105 dla nowych pr\xF3\u015Bb."],
     contract_declined: ["{sender} odrzuca umow\u0119", "Nic si\u0119 nie zmienia; mo\u017Cesz zaproponowa\u0107 inne stawki."],
@@ -224,6 +224,18 @@ var DROPPED_TEXTS = {
   en: ["Booking no longer yours", "{when} from {pickup}: the new time clashes with your other plans, so it went back to other drivers."],
   pl: ["Rezerwacja nie jest ju\u017C Twoja", "{when} z {pickup}: nowy termin koliduje z Twoimi innymi planami, wi\u0119c wraca do innych kierowc\xF3w."]
 };
+var CANCELLED_TEXTS = {
+  en: {
+    rider: ["Booking cancelled", "{when} from {pickup} was cancelled by the rider."],
+    appointment_cancelled: ["Booking cancelled", "{when} from {pickup}: the appointment it was for was cancelled."],
+    appointment_changed: ["Booking cancelled", "{when} from {pickup}: the appointment was changed and the new pickup is too soon, so the ride is off."]
+  },
+  pl: {
+    rider: ["Rezerwacja anulowana", "{when} z {pickup} \u2014 pasa\u017Cer anulowa\u0142."],
+    appointment_cancelled: ["Rezerwacja anulowana", "{when} z {pickup}: termin, na kt\xF3ry by\u0142 ten kurs, zosta\u0142 odwo\u0142any."],
+    appointment_changed: ["Rezerwacja anulowana", "{when} z {pickup}: termin zmieniono, a nowa godzina odbioru jest zbyt bliska, wi\u0119c kurs odpada."]
+  }
+};
 var SETTLED = {
   en: {
     received: (t) => `Your ${t} is marked received \u2014 you\u2019re square.`,
@@ -242,7 +254,7 @@ var YOUR_OPEN = { en: "Your open request", pl: "Twoja otwarta pro\u015Bba" };
 function pushText(kind, params, lang, tz, id) {
   const l = lang === "pl" ? "pl" : "en";
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || !params.provider && params.role !== "provider");
-  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
   const ms = toMs(params.at);
   const series = !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
   const status = params.status === "waiting" && open ? "open" : params.status;
@@ -304,7 +316,7 @@ function pushText(kind, params, lang, tz, id) {
     count: params.count === void 0 || params.count === null ? "" : String(params.count),
     // 2.11 (FR-323): a dobry Pancio, as its receiver reads it — they paid, they got paid, or both ways
     settled: SETTLED[l][params.status === "received" || params.status === "paid" ? params.status : "even"](moneyText(params.total, params.currency, l)),
-    remaining: params.left !== void 0 && params.from !== void 0 ? l === "pl" ? ` Od ${dayMonth(toMs(params.from), l, tz)}, ${params.left} ${params.left === 1 ? "termin" : "pozosta\u0142e"}.` : ` From ${dayMonth(toMs(params.from), l, tz)}, ${params.left} left.` : ""
+    remaining: params.left !== void 0 && params.from !== void 0 ? l === "pl" ? ` Pozosta\u0142e terminy od ${dayMonth(toMs(params.from), l, tz)}: ${params.left}.` : ` From ${dayMonth(toMs(params.from), l, tz)}, ${params.left} left.` : ""
   };
   const tidy = (s) => kind === "chat_message" || kind === "session_update" || kind === "pay_comment" || kind === "reaction" || kind.startsWith("appt_change_") && !!cut ? s : s.replace(/\s+([.,])/g, "$1").replace(/\.\./g, ".").trim().replace(/^[.,·]\s*/, "");
   const fill = (s) => tidy(
@@ -325,7 +337,8 @@ function pushUrl(kind, params, appointmentId) {
   if (kind === "booking_moved") return "./?open=planned";
   if (kind === "sign_in") return "./?open=account";
   if (kind === "reaction") return params?.room ? `./?chat=${params.room}` : appointmentId ? `./?appointment=${appointmentId}` : "./";
-  return kind.startsWith("appt_") || kind.startsWith("booking_") ? "./?open=planned" : "./";
+  if (kind.startsWith("appt_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
+  return kind.startsWith("booking_") ? "./?open=planned" : "./";
 }
 
 // supabase/functions/push-dispatch/dispatch.ts

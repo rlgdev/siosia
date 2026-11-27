@@ -48,6 +48,9 @@ import {
   type WeeklyReport,
   type ChatRoom,
   type ChatThread,
+  type ChatEntry,
+  type ChatRoomEntry,
+  type ChatTopic,
   type SessionFeed,
   type SessionUpdate,
   type UpdateInput,
@@ -133,26 +136,30 @@ export interface MasterProfile {
   joinable?: boolean;
 }
 
-/** Master profiles of the in-browser demo (links: …?backend=mock#master=demo-master / demo-roman). */
+/**
+ * Master profiles of the in-browser demo (links: …?backend=mock#master=demo-master / demo-driver).
+ * 2.15 (SEC-2): made-up profiles — public places in central Warsaw and a generic grey car, nothing of
+ * anyone's real home or car, made-up nicknames (this ships in every build).
+ */
 export const DEMO_MASTERS: MasterProfile[] = [
   {
     id: "master",
     token: "demo-master",
-    nickname: "Toria",
+    nickname: "Lena",
     icon: null,
     fixedFare: 18,
     role: "rider",
-    pickup: { lat: 52.2504843, lng: 20.8253459, label: "Warszawsa 269, Stare Babice" },
-    dropoff: { lat: 52.2663135, lng: 20.814317, label: "Husarska 16, Lipków" }
+    pickup: { lat: 52.2318, lng: 21.006, label: "Plac Defilad 1, Warszawa" },
+    dropoff: { lat: 52.24, lng: 21.017, label: "Krakowskie Przedmieście 26, Warszawa" }
   },
   {
-    id: "roman",
-    token: "demo-roman",
-    nickname: "Roman",
-    icon: "taycan-ct-green",
+    id: "driver",
+    token: "demo-driver",
+    nickname: "Marek",
+    icon: "car",
     fixedFare: null,
     role: "driver",
-    vehicle: { make: "Porsche", model: "Taycan Cross Turismo", colour: "Zielony", seats: 4 }
+    vehicle: { make: "Skoda", model: "Octavia", colour: "Szary", seats: 4 }
   }
 ];
 
@@ -653,6 +660,8 @@ const CHAT_RATE_N = 30;
 const CHAT_RATE_MS = 10 * 60_000;
 /** Sending stays open this long after the ride / appointment ended (FR-223). */
 const CHAT_AFTER_END_MS = 24 * 3600_000;
+/** 2.15 (FR-349): the Messages list names at most this many people (siosia_chats). */
+export const CHATS_MAX = 50;
 /**
  * Someone seen in a room this recently has the thread open (the app stamps it on opening and every
  * 20 s while visible) and gets no notification for it (FR-222; twin of the 45 s in siosia_send_message).
@@ -699,6 +708,16 @@ const COMMENT_MAX = 280;
 const COMMENT_MS = 30 * 86_400_000;
 /** Money to the cent (twin of round(x::numeric, 2)). */
 const round2 = (x: number) => Math.round(x * 100) / 100;
+/**
+ * 2.15 (V104): whole cents as Postgres' numeric round(x, 2) gives them — on the number's decimal
+ * digits (119.995 → 12000, not the binary 119.99499… → 11999), half away from zero (−0.005 → −1).
+ */
+export const cents = (x: number): number => {
+  const a = Math.abs(x);
+  const s = String(a);
+  const c = s.includes("e") ? Math.round(a * 100) : Math.round(Number(`${s}e2`));
+  return x < 0 ? -c : c;
+};
 /** 2.9 (V74): a tip is 1–1000 after an appointment (within 7 days of its end), 1–500 after a ride. */
 const TIP_APPT_MAX = 1000;
 const TIP_RIDE_MAX = 500;
@@ -1486,7 +1505,7 @@ export class Engine {
     for (const r of Object.values(this.db.rides)) {
       if (r.status !== "scheduled") continue;
       if (r.riderId === uid) {
-        if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label });
+        if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label, reason: "rider" });
         this.endRide(r, "cancelled", "rider", null);
       } else if (r.driverId === uid) {
         r.driverId = null;
@@ -1831,7 +1850,7 @@ export class Engine {
     const u = this.db.users[r.riderId];
     if (r.status === "scheduled") {
       if (u && (r.scheduledFor ?? 0) - this.now < SERVER.lateBookingChangeS * 1000) u.riderCancels++;
-      if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label });
+      if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label, reason: "rider" });
       this.endRide(r, "cancelled", "rider", null);
       return;
     }
@@ -2423,7 +2442,9 @@ export class Engine {
     if (provider) this.pushAppt(provider.id, "appt_new", first!, this.seriesParams(series));
     else {
       // V36: every other member hears once (a series as its first date); their lists and badges update.
-      for (const m of this.members(uid)) if (this.sameRealm(uid, m)) this.pushAppt(m, "appt_open", first!, { ...this.seriesParams(series), open: true });
+      // 2.15 (FR-353): not the client's own family — they cannot take it (FR-254).
+      for (const m of this.members(uid))
+        if (this.sameRealm(uid, m) && !this.sameFamily(uid, m)) this.pushAppt(m, "appt_open", first!, { ...this.seriesParams(series), open: true });
       this.notifyMembers();
     }
     return this.apptView(first!, uid);
@@ -2969,6 +2990,57 @@ export class Engine {
     return this.messageView(m, uid);
   }
 
+  /**
+   * 2.15 (FR-349, V99): the Messages list — the rooms I am a party to now (a re-dispatched driver is
+   * none; family members never are) with at least one message, grouped by the other person (the
+   * phones of one master profile are one person), newest first, at most CHATS_MAX people. Each
+   * person: their public id (no user id), as seen in their newest room, the unread sum, the last
+   * message and every room newest first. Twin of siosia_chats.
+   */
+  chats(uid: string): ChatEntry[] {
+    this.requireUser(uid);
+    this.sweep();
+    type Row = ChatRoomEntry & { other: string; last: MessageRow };
+    const rows: Row[] = [];
+    const add = (room: ChatRoom, topic: ChatTopic) => {
+      const info = this.roomOf(room);
+      if (!info || !info.parties.includes(uid)) return;
+      const msgs = this.messagesIn(room);
+      if (!msgs.length) return;
+      const last = msgs.reduce((x, y) => (y.sentAt > x.sentAt || (y.sentAt === x.sentAt && y.id > x.id) ? y : x));
+      rows.push({
+        room,
+        topic,
+        at: last.sentAt,
+        unread: msgs.filter((m) => m.sender !== uid && m.readAt === null).length,
+        open: info.open,
+        other: info.parties.find((p) => p !== uid)!,
+        last
+      });
+    };
+    for (const r of Object.values(this.db.rides))
+      if (r.driverId && (r.riderId === uid || r.driverId === uid)) add(`ride:${r.id}`, { kind: "ride", serviceId: null, at: r.scheduledFor ?? r.requestedAt });
+    for (const a of Object.values(this.db.appointments ?? {}))
+      if (a.clientId === uid || a.providerId === uid) add(`appt:${a.id}`, { kind: "appt", serviceId: a.serviceId, at: a.startsAt });
+    const newest = (x: Row, y: Row) => y.at - x.at || (y.last.id > x.last.id ? 1 : y.last.id < x.last.id ? -1 : 0);
+    rows.sort(newest);
+    const people = new Map<string, Row[]>();
+    for (const r of rows) {
+      const key = this.linkedMaster(r.other) ?? r.other;
+      people.set(key, [...(people.get(key) ?? []), r]);
+    }
+    return [...people.values()].slice(0, CHATS_MAX).map((list) => {
+      const top = list[0];
+      return {
+        party: this.publicIdOf(top.other),
+        other: this.party(top.other, true),
+        unread: list.reduce((n, r) => n + r.unread, 0),
+        last: { text: top.last.text, at: top.last.sentAt, mine: top.last.sender === uid, room: top.room, topic: top.topic },
+        rooms: list.map((r) => ({ room: r.room, topic: r.topic, at: r.at, unread: r.unread, open: r.open }))
+      };
+    });
+  }
+
   // ---------- 2.5: session updates and heading home (FR-230–242, V54–V56) ----------
 
   /** From 30 min before the start until 7 days after the end, on an accepted or done appointment (V54). */
@@ -3373,7 +3445,8 @@ export class Engine {
     for (const r of Object.values(this.db.rides)) {
       if (!r.appointmentId || !ids.includes(r.appointmentId)) continue;
       if (!(r.status === "scheduled" || r.status === "requested" || r.status === "accepted" || r.status === "arrived")) continue;
-      if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label });
+      // 2.15 (FR-354): the driver learns why — not "the rider cancelled" when nobody in the car did
+      if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label, reason: "appointment_cancelled" });
       this.endRide(r, "cancelled", "system", "appointment_cancelled");
     }
   }
@@ -3564,7 +3637,10 @@ export class Engine {
         status: rideSummary(r)!,
         underway: r.status === "requested" || r.status === "accepted" || r.status === "arrived" || r.status === "in_progress",
         driver: r.driverId ? { nickname: this.db.users[r.driverId]?.nickname ?? "Deleted user", icon: this.masterOf(r.driverId)?.icon ?? null } : null,
-        ...(r.riderId === viewer ? { pickup: { ...r.pickup }, dropoff: { ...r.dropoff }, fare: r.fare, currency: r.currency } : {})
+        ...(r.riderId === viewer
+          ? // 2.15 (FR-350): the passenger's own thread with the driver, from the moment one took it
+            { pickup: { ...r.pickup }, dropoff: { ...r.dropoff }, fare: r.fare, currency: r.currency, unread: r.driverId ? this.unreadIn(`ride:${r.id}`, viewer) : 0 }
+          : {})
       }));
   }
 
@@ -4599,7 +4675,7 @@ export class Engine {
     for (const x of effects) {
       const r = x.r;
       if (x.effect === "cancel") {
-        if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label });
+        if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label, reason: "appointment_changed" });
         this.endRide(r, "cancelled", "system", "appointment_changed");
       } else if (x.effect === "move") {
         r.scheduledFor = x.to;
@@ -4939,12 +5015,25 @@ export class Engine {
    * 2.11 (FR-323, V79): dobry Pancio — everything still to pay between my side and theirs, both ways,
    * is paid now, so the balance is zero. Either side may press it; the other side hears it.
    */
-  settleUp(uid: string, party: string): { count: number; net: number } {
+  settleUp(uid: string, party: string, expect?: { net: number; count: number } | null): { count: number; net: number } {
     this.requireUser(uid);
+    // 2.15 (FR-361, V104, PAY-2): no expect (undefined or null) is the one-argument siosia_settle_up —
+    // everything is settled unchecked. An expect with a missing, non-finite net or a non-integer count
+    // is bad_input, checked first, before anything else (as the three-argument SQL function does).
+    if (expect != null && (typeof expect.net !== "number" || !Number.isFinite(expect.net) || typeof expect.count !== "number" || !Number.isInteger(expect.count)))
+      throw new ServerError("bad_input");
     this.sweep();
     const other = this.otherParty(uid, party);
     const items = this.owingWith(uid, this.partyOf(other));
     if (!items.length) throw new ServerError("illegal_transition");
+    // What the dialog showed — the net (summed as the To settle line sums it) and the count — or
+    // nothing is settled: "changed", the client reloads and asks again. Cents are compared as SQL's
+    // round(x, 2) compares them: half a cent rounds away from zero, on the number's decimal digits.
+    if (expect != null) {
+      const sum = (they: boolean, rides: boolean) => round2(items.filter((i) => i.theyOwe === they && i.rides === rides).reduce((s, i) => s + i.amount, 0));
+      const shown = round2(sum(true, false) + sum(true, true) - sum(false, false) - sum(false, true));
+      if (cents(shown) !== cents(expect.net) || items.length !== expect.count) throw new ServerError("changed");
+    }
     const net = round2(items.reduce((s, i) => s + (i.theyOwe ? i.amount : -i.amount), 0));
     const s = this.newSettlement("settle", uid, other, net, items.length);
     for (const { item } of items) {

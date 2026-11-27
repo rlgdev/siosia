@@ -54,6 +54,9 @@ export function NotificationsBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationItem[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // 2.15 (FR-357): the items that were unread when the list opened stay marked as new while it is
+  // open — opening marks them read, and the refetch that follows would otherwise drop the mark.
+  const [fresh, setFresh] = useState<ReadonlySet<NotificationItem["id"]>>(() => new Set());
   const box = useRef<HTMLDivElement>(null);
   const drop = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
@@ -68,6 +71,8 @@ export function NotificationsBell() {
       .then((r) => {
         if (!live) return;
         setItems(r.items);
+        const unreadNow = r.items.filter((n) => !n.read).map((n) => n.id);
+        if (unreadNow.length) setFresh((f) => new Set([...f, ...unreadNow]));
         if (r.unread > 0)
           void store.api.readNotifications().then(
             () => store.requestRefresh(),
@@ -113,6 +118,8 @@ export function NotificationsBell() {
           setTop(
             Math.round((box.current?.getBoundingClientRect().bottom ?? 56) + 8),
           );
+          // a new opening starts afresh: only what is unread now is new
+          if (!open) setFresh(new Set());
           setOpen((o) => !o);
         }}
         data-testid="bell"
@@ -153,11 +160,12 @@ export function NotificationsBell() {
                     tz,
                     n.appointmentId ?? n.rideId,
                   );
+                  const isNew = !n.read || fresh.has(n.id);
                   return (
                     <li key={n.id}>
                       <button
                         type="button"
-                        className={`bell-item${n.read ? "" : " bell-item-new"}`}
+                        className={`bell-item${isNew ? " bell-item-new" : ""}`}
                         onClick={() => {
                           setOpen(false);
                           store.openNotification(n);
@@ -174,7 +182,7 @@ export function NotificationsBell() {
                             {agoText(n.createdAt, now, locale)}
                           </small>
                         </span>
-                        {!n.read && (
+                        {isNew && (
                           <span
                             className="bell-dot"
                             aria-label={t("notif.new")}

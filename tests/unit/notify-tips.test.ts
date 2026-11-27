@@ -10,7 +10,7 @@ import { pushUrl } from "../../supabase/functions/_shared/push-text";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 const PICKUP = { lat: 52.2297, lng: 21.0122, label: "Centrum" };
 const DROPOFF = { ...destination(PICKUP, 60, 3), label: "Praga" };
 const CFG: EngineConfig = { ...DEFAULT_CONFIG, services: DEFAULT_SERVICES, inviteCode: "PILOT" };
@@ -128,7 +128,9 @@ describe("the notifications bell (FR-311–313, V73)", () => {
   it("opens what a notification is about (the push's URL)", () => {
     expect(pushUrl("appt_tip", {}, "a1")).toBe("./?appointment=a1");
     expect(pushUrl("ride_tip", {})).toBe("./?open=history");
-    expect(pushUrl("appt_new", {}, "a1")).toBe("./?open=planned");
+    // 2.15 (FR-355): every appointment kind with an id opens that appointment; Planned without one
+    expect(pushUrl("appt_new", {}, "a1")).toBe("./?appointment=a1");
+    expect(pushUrl("appt_new", {})).toBe("./?open=planned");
     expect(pushUrl("contract_proposed", {})).toBe("./?open=family");
     expect(pushUrl("driver_arrived", {})).toBe("./");
   });

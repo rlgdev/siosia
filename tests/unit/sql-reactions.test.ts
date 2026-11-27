@@ -19,7 +19,7 @@ const U = {
 };
 type Who = keyof typeof U;
 const NAMES: Record<Who, string> = { client: "Toria", siosia: "Siosia", mum: "Anna", kasia: "Kasia", other: "Ewa", app: "", d1: "D1", d2: "D2" };
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 
 let h: SqlHarness;
 const pub = {} as Record<Who, string>;
@@ -228,7 +228,7 @@ describe("reactions and the account (2.12.3: V88 with V49, V82)", () => {
 
   it("a ride's thread that starts afresh for a new driver, and the 12-month retention, take the reactions along", async () => {
     const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
-    const b = await call<Json>("client", "siosia_book_ride", [HOME, { lat: 52.2663, lng: 20.8143, label: "School" }, 3, 8, false, at(120)]);
+    const b = await call<Json>("client", "siosia_book_ride", [HOME, { lat: 52.2478, lng: 20.9956, label: "School" }, 3, 8, false, at(120)]);
     await call("d1", "siosia_claim_booking", [b.id]);
     const room = `ride:${b.id}`;
     const m = await send("client", room, "Gate 2, please");
@@ -251,7 +251,7 @@ describe("reactions and the account (2.12.3: V88 with V49, V82)", () => {
   });
 
   it("tells the app what this database can do (V89)", async () => {
-    expect((await h.asAnonRole<Json>("select public.siosia_config()")).features).toEqual(["customPrice", "reactions", "changes", "pastMoves"]);
+    expect((await h.asAnonRole<Json>("select public.siosia_config()")).features).toEqual(["customPrice", "reactions", "changes", "pastMoves", "chats", "settleCheck"]);
   });
 
   it("an older push-dispatch (no kinds) never claims a reaction; a 2.12.3 one claims the kinds it knows", async () => {

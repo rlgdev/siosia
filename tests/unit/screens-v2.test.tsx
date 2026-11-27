@@ -49,7 +49,7 @@ import { AppStore, StoreContext } from "../../src/state/store";
 
 // No network in tests: a fixed road route.
 vi.mock("../../src/services/routing", () => ({ getRoute: async () => ({ km: 5, min: 12, line: [], estimate: false }) }));
-vi.mock("../../src/services/geocode", () => ({ GeocodeError: class extends Error {}, reverseLabel: async () => "Warszawska 269", searchAddress: vi.fn(async () => []) }));
+vi.mock("../../src/services/geocode", () => ({ GeocodeError: class extends Error {}, reverseLabel: async () => "Plac Defilad 1", searchAddress: vi.fn(async () => []) }));
 // jsdom has no canvas: the resize is a pass-through to a JPEG blob here (photo.test.ts covers the real one).
 vi.mock("../../src/components/photo", () => ({ resizeToJpeg: vi.fn(async (f: Blob) => new Blob([f], { type: "image/jpeg" })) }));
 
@@ -76,7 +76,7 @@ const PROFILE: Profile = {
   photo: null,
   offers: [],
   offersPreset: false,
-  home: { lat: 52.25, lng: 20.82, label: "Warszawska 269" }
+  home: { lat: 52.25, lng: 20.82, label: "Plac Defilad 1" }
 };
 
 const SIOSIA = { publicId: "pub-siosia", nickname: "Siosia", rating: { mean: 4.8, count: 5 }, icon: null };
@@ -164,7 +164,7 @@ describe("C2 Request form (FR-094, FR-107)", () => {
     const send = await screen.findByTestId("request-send");
     expect(screen.getByRole("radio", { name: /Siosia/ })).toBeChecked();
     expect(screen.getByTestId("request-duration")).toHaveValue("180");
-    expect(screen.getByTestId("request-place-value")).toHaveTextContent("Warszawska 269");
+    expect(screen.getByTestId("request-place-value")).toHaveTextContent("Plac Defilad 1");
     // Too soon: disabled with the reason.
     fireEvent.change(screen.getByTestId("request-start"), { target: { value: toLocalInput(Date.now() + 10 * 60_000) } });
     expect(send).toBeDisabled();
@@ -406,7 +406,7 @@ describe("C3 Appointment and C4 accept sheet (FR-101, FR-109–112, FR-117)", ()
     expect(await screen.findByTestId("accept-sheet")).toBeInTheDocument();
     await userEvent.click(screen.getByTestId("need-ride-back"));
     expect(screen.getByTestId("ride-back-pickup-value")).toHaveTextContent("Kids' home");
-    expect(screen.getByTestId("ride-back-dropoff-value")).toHaveTextContent("Warszawska 269");
+    expect(screen.getByTestId("ride-back-dropoff-value")).toHaveTextContent("Plac Defilad 1");
     expect(screen.getByTestId("ride-back-time")).toHaveValue(toLocalInput(a.endsAt + 5 * 60_000));
     const confirm = screen.getByTestId("accept-confirm");
     await waitFor(() => expect(confirm).toBeEnabled());
@@ -717,14 +717,14 @@ describe("C2 address search inside the request form (B7)", () => {
   it("searches on the button and on Enter without submitting the request", async () => {
     const requestService = vi.fn(async () => ({}) as never);
     const geocode = await import("../../src/services/geocode");
-    vi.mocked(geocode.searchAddress).mockResolvedValueOnce([{ lat: 52.2663, lng: 20.8143, label: "Husarska 16, Lipków" }]);
+    vi.mocked(geocode.searchAddress).mockResolvedValueOnce([{ lat: 52.2478, lng: 20.9956, label: "Krakowskie Przedmieście 26, Warszawa" }]);
     setup("en", <RequestPanel />, { catalog: async () => CATALOG, requestService }, { panel: "request", panelArg: "childcare", profile: { ...PROFILE, home: null } });
     await screen.findByTestId("request-send");
     await userEvent.click(screen.getByTestId("request-place-search"));
-    await userEvent.type(screen.getByTestId("request-place-query"), "Husarska 16");
+    await userEvent.type(screen.getByTestId("request-place-query"), "Krakowskie Przedmieście 26");
     await userEvent.click(screen.getByTestId("request-place-go"));
-    await userEvent.click(await screen.findByRole("button", { name: "Husarska 16, Lipków" }));
-    expect(screen.getByTestId("request-place-value")).toHaveTextContent("Husarska 16, Lipków");
+    await userEvent.click(await screen.findByRole("button", { name: "Krakowskie Przedmieście 26, Warszawa" }));
+    expect(screen.getByTestId("request-place-value")).toHaveTextContent("Krakowskie Przedmieście 26, Warszawa");
     expect(requestService).not.toHaveBeenCalled();
     // Enter in the search box searches too, and still sends nothing.
     vi.mocked(geocode.searchAddress).mockResolvedValueOnce([]);
@@ -874,7 +874,7 @@ describe("2.1 C3: someone's open request and the take sheet (FR-163)", () => {
     await userEvent.click(screen.getByTestId("appt-take"));
     expect(screen.getByTestId("take-sheet")).toHaveTextContent("I can do it — do you need a ride?");
     await userEvent.click(screen.getByTestId("need-ride-there"));
-    expect(screen.getByTestId("ride-there-pickup-value")).toHaveTextContent("Warszawska 269"); // the taker's My place
+    expect(screen.getByTestId("ride-there-pickup-value")).toHaveTextContent("Plac Defilad 1"); // the taker's My place
     expect(screen.getByTestId("ride-there-dropoff-value")).toHaveTextContent("Kids' home");
     const confirm = screen.getByTestId("take-confirm");
     await waitFor(() => expect(confirm).toBeEnabled());

@@ -1,13 +1,12 @@
 // A round "i" next to a heading or control (FR-190): the explanation that used to sit on the screen
-// as a paragraph now pops up for 5 s when the icon is tapped (tap again, or anywhere, to close it
-// sooner). Screens stay short; the words are unchanged.
+// as a paragraph pops up when the icon is tapped and stays until a second tap, a tap anywhere else or
+// Escape (2.15, APP-3: no timer — some run to 300 characters). The visible circle is 22 px, its tap
+// area 44 × 44 px. Screens stay short; the words are unchanged.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 
-export const INFO_TIP_MS = 5000;
-
-export function InfoTip({ text, testId, ms = INFO_TIP_MS }: { text: ReactNode; testId?: string; ms?: number }) {
+export function InfoTip({ text, testId }: { text: ReactNode; testId?: string }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -24,7 +23,6 @@ export function InfoTip({ text, testId, ms = INFO_TIP_MS }: { text: ReactNode; t
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    const timer = setTimeout(() => setOpen(false), ms);
     // A tap anywhere else closes it at once.
     const away = (e: Event) => {
       if (!(e.target instanceof Element) || !e.target.closest(`[data-infotip="${id}"]`)) setOpen(false);
@@ -35,11 +33,10 @@ export function InfoTip({ text, testId, ms = INFO_TIP_MS }: { text: ReactNode; t
     document.addEventListener("pointerdown", away, true);
     document.addEventListener("keydown", key);
     return () => {
-      clearTimeout(timer);
       document.removeEventListener("pointerdown", away, true);
       document.removeEventListener("keydown", key);
     };
-  }, [open, id, ms]);
+  }, [open, id]);
   return (
     <span className="infotip" data-infotip={id}>
       <button
@@ -51,7 +48,9 @@ export function InfoTip({ text, testId, ms = INFO_TIP_MS }: { text: ReactNode; t
         onClick={() => setOpen((o) => !o)}
         data-testid={testId ? `${testId}-info` : "info-tip"}
       >
-        <span aria-hidden="true">i</span>
+        <span className="infotip-dot" aria-hidden="true">
+          i
+        </span>
       </button>
       {open && (
         <span ref={pop} className="infotip-pop" role="tooltip" id={`${id}-text`} data-testid={testId ? `${testId}-tip` : "info-tip-text"}>

@@ -6,18 +6,21 @@
 // count), the other party's photo, and the chat of an accepted appointment with its unread count.
 // 2.14 (FR-339): To answer also lists appointments with a change awaiting me (chip Change
 // proposed, Accept / Decline); my own pending change reads Change sent.
+// 2.15 (FR-359): a requested series is one To answer card (Accept / Decline all N behind a Confirm);
+// To answer counts as MyState.toAnswer does (a series once).
 // 2.12.2: every appointment shows its price — "est." when it is the rate × the booked time (the final
 // cost follows the time spent), as set for a fixed price or a custom amount, or "no price set".
 
 import { Icon } from "../components/Icon";
 import { useCallback, useEffect, useState } from "react";
 import { AddToCalendar } from "../components/AddToCalendar";
+import { PushPrompt } from "../components/AppInstall";
 import { answerChangeOrBusy, apptRoom, changeChip, kidsLine, otherName, otherOf, partyText, rideLines, seriesMarker, statusChip } from "../components/apptWords";
 import { ChatButton } from "../components/ChatSheet";
 import { PartyAvatar } from "../components/ProfileIcon";
 import { comingText, updateCountText } from "../components/SessionFeed";
 import { dayText, rangeTimes, sameDay, timeText } from "../components/when";
-import { Money, Page, RatingBadge, useBusy } from "../components/ui";
+import { Confirm, Money, Page, RatingBadge, useBusy } from "../components/ui";
 import type { AppointmentView, Planned as PlannedData, RideView } from "../core/types";
 import { useI18n } from "../i18n";
 import { useApp, useListsKey, useStore } from "../state/store";
@@ -62,6 +65,15 @@ export function Planned() {
 
   const now = store.serverNow();
   const toAnswer = data?.appointments.filter((a) => (a.status === "requested" && a.role === "provider") || (a.change && !a.change.mine)) ?? [];
+  // 2.15 (FR-359, APT-1): a requested series is ONE card (its first open date stands for it, the
+  // rest ride along) — the count is MyState.toAnswer's: a series once, each pending change once.
+  const answers: { a: AppointmentView; dates: AppointmentView[] }[] = [];
+  for (const a of toAnswer) {
+    const sid = a.status === "requested" && a.series ? a.series.id : null;
+    const same = sid ? answers.find((x) => x.a.status === "requested" && x.a.series?.id === sid) : undefined;
+    if (same) same.dates.push(a);
+    else answers.push({ a, dates: [a] });
+  }
   // Others' open requests this user could take (a backend without them sends none).
   const could = data?.open ?? [];
   const items: Item[] = data
@@ -85,6 +97,8 @@ export function Planned() {
 
   return (
     <Page title={t("start.planned")} testId="planned">
+      {/* 2.15 (FR-358): reminders and answers come as notifications — offered here too */}
+      <PushPrompt />
       {failed && !data ? (
         <div className="stack">
           <p className="form-error">{t("planned.error")}</p>
@@ -96,12 +110,16 @@ export function Planned() {
         <p className="muted">{t("common.loading")}</p>
       ) : (
         <div className="stack">
-          {toAnswer.length > 0 && (
+          {answers.length > 0 && (
             <section className="stack" data-testid="to-answer">
-              <h2 className="section-title">{t("planned.toAnswer", { n: toAnswer.length })}</h2>
-              {toAnswer.map((a) => (
-                <AppointmentItem key={a.id} a={a} now={now} onChanged={changed} answer={a.change && !a.change.mine ? "change" : true} />
-              ))}
+              <h2 className="section-title">{t("planned.toAnswer", { n: answers.length })}</h2>
+              {answers.map(({ a, dates }) =>
+                dates.length > 1 ? (
+                  <SeriesRequestItem key={a.id} a={a} dates={dates} onChanged={changed} />
+                ) : (
+                  <AppointmentItem key={a.id} a={a} now={now} onChanged={changed} answer={a.change && !a.change.mine ? "change" : true} />
+                )
+              )}
             </section>
           )}
           {could.length > 0 && (
@@ -294,6 +312,87 @@ function AppointmentItem({ a, now, onChanged, answer }: { a: AppointmentView; no
           </button>
         </div>
       )}
+    </article>
+  );
+}
+
+/**
+ * 2.15 (FR-359, APT-1): a requested series in To answer — one card for all its open dates: the
+ * service, the rule, how many dates and the first – last, who asks, the place and the price of one.
+ * Accept opens C4 (it accepts every free date; clashing ones are declined); Decline all N asks first.
+ */
+function SeriesRequestItem({ a, dates, onChanged }: { a: AppointmentView; dates: AppointmentView[]; onChanged: () => void }) {
+  const { t, lang, locale } = useI18n();
+  const store = useStore();
+  const [busy, run, error] = useBusy();
+  const [asking, setAsking] = useState(false);
+  const date = (ms: number) => new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(ms);
+  const n = dates.length;
+  const rule = t(a.series?.rule === "biweekly" ? "appt.biweekly" : "appt.weekly");
+  const chip = statusChip(a, lang, t);
+  return (
+    <article className="card stack planned-item" data-testid="planned-series-request">
+      <button type="button" className="planned-open" onClick={() => store.openPanel("appointment", a.id)} data-testid="open-appointment">
+        <span className="row spread">
+          <strong>
+            <EventIcon icon={a.service?.icon ?? "📅"} serviceId={a.serviceId} /> {localText(a.service?.name, lang) || a.serviceId}
+          </strong>
+          <span className={`chip chip-${chip.kind}`} data-testid="appt-chip">
+            {chip.text}
+          </span>
+        </span>
+        <span data-testid="series-dates">
+          {t("planned.seriesDates", { rule, n, first: date(dates[0].startsAt), last: date(dates[n - 1].startsAt) })}
+        </span>
+        <span>{rangeTimes(a.startsAt, a.endsAt, locale)}</span>
+        <span className="row muted small">
+          <PartyAvatar p={otherOf(a)} /> {partyText(a, t)}
+          {" · "}
+          <ApptPrice a={a} />
+        </span>
+        <span className="muted small">
+          <Icon name="place" className="ico-inline" /> {a.place ? a.place.label : t("appt.noPlace")}
+        </span>
+        {kidsLine(a, lang, t) && (
+          <span className="muted small" data-testid="kids-line">
+            {kidsLine(a, lang, t)}
+          </span>
+        )}
+      </button>
+      <small className="muted" data-testid="series-accept-hint">
+        {t("appt.acceptSeries")}
+      </small>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="row">
+        <button type="button" className="btn btn-primary grow" disabled={busy} onClick={() => store.openPanel("appointment", `accept:${a.id}`)} data-testid="answer-accept">
+          {t("appt.accept")}
+        </button>
+        <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => setAsking(true)} data-testid="answer-decline-all">
+          {t("planned.declineAll", { n })}
+        </button>
+      </div>
+      <Confirm
+        open={asking}
+        danger
+        message={t("appt.declineSeriesConfirm", { n, name: otherName(a, t) })}
+        confirmLabel={t("planned.declineAll", { n })}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
+          void run(async () => {
+            try {
+              await store.api.answerAppointment(a.id, "decline");
+            } finally {
+              onChanged();
+              await store.refresh().catch(() => {});
+            }
+          });
+        }}
+      />
     </article>
   );
 }

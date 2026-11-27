@@ -8,7 +8,7 @@ import { Engine, emptyDb, type DbState, type EngineConfig } from "../../src/core
 import { ServerError, type AppointmentView, type ContractRate, type Place, type RepeatInput } from "../../src/core/types";
 
 const MIN = 60_000;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 // The price list has a Childcare rate (50 an hour); Learning and the YOLO events have none of their own.
 const SERVICES = DEFAULT_SERVICES.map((e) => (e.id === "childcare" ? { ...e, price: { perHour: 50 } } : e));
 const CFG: EngineConfig = { ...DEFAULT_CONFIG, services: SERVICES, inviteCode: "PILOT" };

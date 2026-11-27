@@ -428,9 +428,9 @@ describe("SQL backend (PGlite)", () => {
     const T1 = "00000000-0000-4000-8000-000000000021";
     const R1 = "00000000-0000-4000-8000-000000000022";
     for (const id of [T1, R1]) await admin("insert into auth.users (id) values ($1)", [id]);
-    const PU = { lat: 52.2504843, lng: 20.8253459, label: "Warszawsa 269, Stare Babice" };
-    const DO = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16, Lipków" };
-    const CAR = { make: "Porsche", model: "Taycan Cross Turismo", colour: "Green", seats: 4 };
+    const PU = { lat: 52.2318, lng: 21.006, label: "Plac Defilad 1, Warszawa" };
+    const DO = { lat: 52.24, lng: 21.017, label: "Krakowskie Przedmieście 26, Warszawa" };
+    const CAR = { make: "Skoda", model: "Octavia", colour: "Grey", seats: 4 };
     await admin("select public.siosia_set_master('toria', 'toria-link-token-0123456789', 'Toria', null, 18, 'rider', $1::jsonb, $2::jsonb)", [
       JSON.stringify(PU),
       JSON.stringify(DO)
@@ -447,7 +447,7 @@ describe("SQL backend (PGlite)", () => {
     expect(r).toMatchObject({ nickname: "Roman", masterRole: "driver", icon: "taycan-ct-green", fixedFare: null, defaultPickup: null, masterVehicle: CAR });
     expect(await errorOf(call(R1, "siosia_request_ride", [PICKUP, DROPOFF, 2, 6, false]))).toBe("driver_only");
     expect(await errorOf(call(R1, "siosia_set_online", [true]))).toBe("no_vehicle");
-    await call(R1, "siosia_save_vehicle", ["Porsche", "Taycan Cross Turismo", "Green", "WX 5555", 4]);
+    await call(R1, "siosia_save_vehicle", ["Skoda", "Octavia", "Grey", "WX 5555", 4]);
     await call(R1, "siosia_set_online", [true]);
     const ride = await call<Json>(T1, "siosia_request_ride", [PU, DO, 3, 7, false]);
     expect(Number(ride.fare)).toBe(18);

@@ -19,8 +19,8 @@ const U = {
   n2: "00000000-0000-4000-8000-000000000410"
 };
 type Who = keyof typeof U;
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
-const AWAY = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
+const AWAY = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
 const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
 
 let h: SqlHarness;

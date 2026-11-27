@@ -37,7 +37,7 @@ select family_id, provider_id, status from public.contracts where status in ('ac
 create schema if not exists backup_2026_11;
 do $$ declare t text; begin
   foreach t in array array['families','profiles','memberships','vehicles','driver_status','kids','appointment_series',
-    'appointments','appointment_kids','rides','offers','ratings','kid_ratings','messages','chat_presence',
+    'appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','messages','chat_presence',
     'appointment_updates','reactions','family_members','family_invites','contracts','member_invites','notifications',
     'settlements','push_subscriptions','push_outbox','account_transfers','invite_failures','master_profiles'] loop
     continue when to_regclass(format('public.%I', t)) is null; -- (reactions: a database before 2.12.3)
@@ -45,7 +45,8 @@ do $$ declare t text; begin
     execute format('create table backup_2026_11.%I as select * from public.%I', t, t);
   end loop;
 end $$;
-select (select count(*) from public.appointments) as appts, (select count(*) from public.rides) as rides,
+select (select count(*) from public.appointments) as appts, (select count(*) from public.appointment_changes) as changes,
+       (select count(*) from public.rides) as rides,
        (select count(*) from public.kids) as kids, (select count(*) from public.notifications) as bells,
        (select count(*) from public.settlements) as settlements, (select count(*) from public.push_subscriptions) as push;
 
@@ -69,7 +70,8 @@ select p.master_id, p.nickname, count(*) as live_profiles
 select p.public_id, p.nickname from public.profiles p join auth.users u on u.id = p.user_id
  where not p.deleted and u.is_anonymous and not public.siosia_sandbox(p.user_id);    -- 0 rows at the end
 select from_party, to_party, count(*) from public.settlements group by 1, 2 order by 1, 2;
-select (select count(*) from public.appointments) as appts, (select count(*) from public.rides) as rides,
+select (select count(*) from public.appointments) as appts, (select count(*) from public.appointment_changes) as changes,
+       (select count(*) from public.rides) as rides,
        (select count(*) from public.kids) as kids, (select count(*) from public.notifications) as bells,
        (select count(*) from public.settlements) as settlements;                    -- = the B1 numbers
 
@@ -96,7 +98,7 @@ select count(*) as anonymous_left from auth.users where is_anonymous;
 -- @block RESTORE: abort the evening — everything back as at B1 (what happened since is lost).
 do $$ declare t text;
   tabs text[] := array['families','profiles','memberships','vehicles','driver_status','kids','appointment_series',
-    'appointments','appointment_kids','rides','offers','ratings','kid_ratings','messages','chat_presence',
+    'appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','messages','chat_presence',
     'appointment_updates','reactions','family_members','family_invites','contracts','member_invites','notifications',
     'settlements','push_subscriptions','push_outbox','account_transfers','invite_failures','master_profiles'];
 begin
@@ -105,7 +107,7 @@ begin
                            where to_regclass(format('public.%I', x)) is not null) || ' cascade';
   -- master profiles first (profiles and memberships point at them), then in dependency order
   foreach t in array array['master_profiles','families','profiles','memberships','vehicles','driver_status','kids',
-    'appointment_series','appointments','appointment_kids','rides','offers','ratings','kid_ratings','messages',
+    'appointment_series','appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','messages',
     'chat_presence','appointment_updates','reactions','family_members','family_invites','contracts','member_invites',
     'notifications','settlements','push_subscriptions','push_outbox','account_transfers','invite_failures'] loop
     -- (a snapshot taken before 2.12.3 has no reactions: nothing to put back)

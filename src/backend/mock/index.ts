@@ -308,6 +308,9 @@ export class MockBackend implements Backend {
   sendMessage(room: ChatRoom, text: string) {
     return this.call((e) => e.sendMessage(this.uid, room, text));
   }
+  chats() {
+    return this.call((e) => e.chats(this.uid));
+  }
   // ---------- 2.5: session updates and heading home ----------
   updates(appointmentId: string, seen = false) {
     return this.call((e) => e.updates(this.uid, appointmentId, seen));
@@ -371,8 +374,8 @@ export class MockBackend implements Backend {
   remindPayment(party: string) {
     return this.call((e) => e.remindPayment(this.uid, party));
   }
-  settleUp(party: string) {
-    return this.call((e) => e.settleUp(this.uid, party));
+  settleUp(party: string, expect?: { net: number; count: number }) {
+    return this.call((e) => e.settleUp(this.uid, party, expect));
   }
   commentSettlement(id: string, text: string) {
     return this.call((e) => e.commentSettlement(this.uid, id, text));

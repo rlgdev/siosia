@@ -14,7 +14,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import { createBackend } from "../backend";
 import type { Backend, PushMessage } from "../backend/types";
 import { pushText, pushUrl } from "../../supabase/functions/_shared/push-text";
-import { dropPushSubscription, showLocal } from "../services/push";
+import { dropPushSubscription, pushState, showLocal } from "../services/push";
 import { clearGoogleStart, markGoogleStart, takeAuthReturn, type GoogleError } from "../services/authReturn";
 import { loadConfig, type AppConfig } from "../config";
 import { CADENCE } from "../core/defaults";
@@ -47,7 +47,9 @@ export type LinkNotice =
   | "google_failed";
 /** 2.3: "chat" shows one room's thread (panelArg = the room). */
 /** 2.6: "family" = Family & contracts; "report" = the weekly report (panelArg = its Monday, or null). */
-export type Panel = "profile" | "history" | "vehicle" | "bookings" | "request" | "appointment" | "chat" | "family" | "report" | "yolo" | null;
+/** 2.15: "messages" = the Messages list (panelArg = a person, or null); "ride" = a past ride (panelArg = its id). */
+export type Panel = "profile" | "history" | "vehicle" | "bookings" | "request" | "appointment" | "chat" | "family" | "report" | "yolo" | "messages" | "ride" | null;
+const PANELS: readonly Exclude<Panel, null>[] = ["profile", "history", "vehicle", "bookings", "request", "appointment", "chat", "family", "report", "yolo", "messages", "ride"];
 /** A chat room as a link or a notification names it: ride:<id> | appt:<id>, nothing else (FR-220). */
 export const chatRoomOf = (s: string | null | undefined): ChatRoom | null => (s && /^(ride|appt):[\w-]+$/.test(s) ? (s as ChatRoom) : null);
 /** 2.5: an appointment id as a link or a notification names it (./?appointment=<id>), nothing else. */
@@ -56,6 +58,7 @@ export const appointmentIdOf = (s: string | null | undefined): string | null => 
 export const reportWeekOf = (s: string | null | undefined): string | null => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);
 /** S1 Home, C1 Catalog ("Siosia"), P1 Planned, H1 History, the v1 rider (R) and driver (D) screens. */
 export type Screen = "home" | "catalog" | "planned" | "history" | "ride" | "drive";
+const SCREENS: readonly Screen[] = ["home", "catalog", "planned", "history", "ride", "drive"];
 const modeOf = (s: Screen): Mode | null => (s === "ride" ? "ride" : s === "drive" ? "drive" : null);
 /**
  * What this app keeps in a history entry: the screen, and the panel open over it with its argument
@@ -111,6 +114,11 @@ export interface AppSnapshot {
    * error (Try again while the code lives), null = it was parked for another sign-in (skipped).
    */
   absorbIssue: { publicId: string | null; reason: string | null; retry: boolean } | null;
+  /**
+   * 2.15 (V100): a link to a screen that a ride holds (V1) — Planned, the catalog: said in a short
+   * toast ("Open Planned after your ride") instead of nothing happening.
+   */
+  heldNotice: Screen | null;
 }
 
 const INITIAL: AppSnapshot = {
@@ -140,7 +148,8 @@ const INITIAL: AppSnapshot = {
   who: null,
   signInNotice: null,
   signInDetail: null,
-  absorbIssue: null
+  absorbIssue: null,
+  heldNotice: null
 };
 
 const MASTER_KEY = "siosia.masterToken";
@@ -196,6 +205,34 @@ function clearJoinToken(): void {
 
 /** 2.8: the token of an invite link pasted on the invite screen. */
 export const joinTokenOf = (input: string): string | null => /(?:^|[#&?])join=([A-Za-z0-9_-]{16,64})/.exec(input.trim())?.[1] ?? null;
+
+// ---------- 2.15: a new version reloads only when nobody is in the middle of something ----------
+
+const RESUME_KEY = "siosia.resume";
+/** What was on screen survives the update's reload this long (a reload is immediate; a slow boot is not). */
+const RESUME_MS = 10 * 60_000;
+type Resume = { screen: Screen; panel: Panel; arg: string | null; at: number };
+
+/** Read once after the reload (and gone): the screen and the panel the app showed before it. */
+export function takeResume(): Resume | null {
+  try {
+    const raw = sessionStorage.getItem(RESUME_KEY);
+    sessionStorage.removeItem(RESUME_KEY);
+    const r = raw ? (JSON.parse(raw) as Partial<Resume>) : null;
+    if (!r || typeof r.at !== "number" || Date.now() - r.at > RESUME_MS || Date.now() < r.at - 60_000) return null;
+    const screen = SCREENS.includes(r.screen as Screen) ? (r.screen as Screen) : "home";
+    const panel = PANELS.includes(r.panel as Exclude<Panel, null>) ? (r.panel as Panel) : null;
+    const arg = typeof r.arg === "string" && r.arg.length <= 200 ? r.arg : null;
+    return { screen, panel, arg, at: r.at };
+  } catch {
+    return null;
+  }
+}
+
+/** 2.15 (FR-358): the push subscription check runs at most this often (boot, return to the front). */
+export const PUSH_CHECK_MS = 10 * 60_000;
+/** 2.15 (FR-362, APP-1): the deployment config (features) is fetched again on return to the front at most this often. */
+export const CONFIG_REFRESH_MS = 10 * 60_000;
 
 function clearMasterToken(): void {
   try {
@@ -324,9 +361,14 @@ export class AppStore {
   /** 2.5: ./?appointment=<id> at launch (a session update or heading-home notice tapped while the app was closed). */
   private launchAppointment: string | null = null;
   /** 2.6: ./?open=family or ./?open=report[&week=] opened the app: that panel, once the screen is up. */
-  private launchPanel: { panel: "family" | "report" | "profile"; arg: string | null } | null = null;
+  private launchPanel: { panel: Exclude<Panel, null>; arg: string | null } | null = null;
+  /** 2.15 (V101): the page reloaded on the resumed panel's own entry — the panel is shown on it. */
+  private resumeOnEntry = false;
   /** When the profile in the snapshot was fetched: its photo URL expires (C16). */
   private profileAt = Date.now();
+  /** 2.15 (FR-358): when this phone's push subscription was last checked (and re-saved). */
+  private pushCheckedAt = 0;
+  private configAt = 0;
 
   constructor(private readonly factory: (cfg: AppConfig) => Promise<Backend> = createBackend) {
     if (typeof window !== "undefined") {
@@ -371,7 +413,11 @@ export class AppStore {
         } else if (d?.type === "siosia-chat-message") this.requestRefresh();
       });
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && this.snap.phase === "ready") this.requestRefresh();
+        if (document.visibilityState === "visible" && this.snap.phase === "ready") {
+          this.requestRefresh();
+          this.checkPush();
+          this.refreshConfig();
+        }
       });
       // A master link opened in a tab that already runs the app (only the #hash changed).
       window.addEventListener("hashchange", () => {
@@ -422,6 +468,7 @@ export class AppStore {
       await api.ping();
       // 2.12: how this deployment signs people in comes first (siosia_config needs no session).
       const deployment = await api.getConfig();
+      this.configAt = Date.now();
       this.patch({ deployment });
       const { uid, sessionLost } = await api.start({ anonymousOk: deployment.authMode !== "accounts" });
       this.patch({ uid });
@@ -748,7 +795,79 @@ export class AppStore {
     if (appointment && !room) this.openPanel("appointment", appointment);
     const panel = this.launchPanel;
     this.launchPanel = null;
-    if (panel && !room && !appointment) this.openPanel(panel.panel, panel.arg);
+    const onEntry = this.resumeOnEntry;
+    this.resumeOnEntry = false;
+    if (panel && !room && !appointment) {
+      if (onEntry) this.patch({ panel: panel.panel, panelArg: panel.arg });
+      else this.openPanel(panel.panel, panel.arg);
+    }
+    // 2.15 (FR-358): a subscription the server dropped is saved again
+    this.checkPush();
+  }
+
+  /**
+   * 2.15 (FR-358): the push subscription check (pushState re-saves a live subscription the server
+   * may have dropped) — after boot and on return to the front, at most every PUSH_CHECK_MS.
+   */
+  checkPush(force = false): void {
+    if (this.snap.phase !== "ready" || !this.backend) return;
+    if (!force && Date.now() - this.pushCheckedAt < PUSH_CHECK_MS) return;
+    this.pushCheckedAt = Date.now();
+    const key = this.snap.cfg?.vapidPublicKey || this.snap.deployment?.vapidPublicKey || "";
+    void pushState(this.backend, key).catch(() => {});
+  }
+
+  /**
+   * 2.15 (FR-362, V106, APP-1): siosia_config again on return to the front (at most every
+   * CONFIG_REFRESH_MS), so a database upgraded under a running app shows its new features without a
+   * relaunch. A failure keeps what we had; an unchanged answer changes nothing.
+   */
+  refreshConfig(force = false): void {
+    if (this.snap.phase !== "ready" || !this.backend) return;
+    if (!force && Date.now() - this.configAt < CONFIG_REFRESH_MS) return;
+    this.configAt = Date.now();
+    const api = this.backend;
+    // (a backend that throws at once is a failure too, never an uncaught error)
+    void Promise.resolve()
+      .then(() => api.getConfig())
+      .then(
+        (deployment) => {
+          if (!deployment || api !== this.backend) return;
+          if (JSON.stringify(deployment) !== JSON.stringify(this.snap.deployment)) this.patch({ deployment });
+        },
+        () => {}
+      );
+  }
+
+  /**
+   * 2.15 (FR-357, V101): may a new version reload the page now without taking anything from the
+   * user — S1 with nothing open and no ride (or a boot screen nobody types into).
+   */
+  quietForReload(): boolean {
+    const s = this.snap;
+    if (s.phase === "loading" || s.phase === "unavailable" || s.phase === "unsupported") return true;
+    if (s.phase !== "ready") return false;
+    return s.screen === "home" && !s.panel && !s.my?.ride && !s.my?.offer && !s.leaveDrive && !s.masterConfirm && !s.moveConfirm;
+  }
+
+  /** Before that reload: what is on screen, for the next boot to show again once (takeResume). */
+  saveForReload(): void {
+    if (this.snap.phase !== "ready") return;
+    try {
+      const r: Resume = { screen: this.snap.screen, panel: this.snap.panel, arg: this.snap.panelArg, at: Date.now() };
+      sessionStorage.setItem(RESUME_KEY, JSON.stringify(r));
+    } catch {
+      /* storage unavailable: the reload lands on S1 */
+    }
+  }
+
+  clearHeldNotice(): void {
+    if (this.snap.heldNotice) this.patch({ heldNotice: null });
+  }
+
+  /** A ride or an offer card holds the screen (not merely an online driver, who is asked to go offline). */
+  private heldByRide(): boolean {
+    return !!this.snap.my?.ride || !!this.snap.my?.offer;
   }
 
   /**
@@ -765,10 +884,13 @@ export class AppStore {
       return;
     }
     if (typeof history !== "undefined") {
-      if ((history.state as NavState)?.screen) this.step(screen);
-      else {
-        history.replaceState({ screen: "home" }, "");
-        if (screen !== "home") history.pushState({ screen }, "");
+      // (the reload's own panel entry stays as it is: afterMember shows the panel on it)
+      if (!this.resumeOnEntry) {
+        if ((history.state as NavState)?.screen) this.step(screen);
+        else {
+          history.replaceState({ screen: "home" }, "");
+          if (screen !== "home") history.pushState({ screen }, "");
+        }
       }
     }
     this.patch({ screen, mode: modeOf(screen), panel: null, panelArg: null, phase: "ready" });
@@ -798,18 +920,30 @@ export class AppStore {
   private initialScreen(): Screen {
     // The 1.x "last mode" preference is gone for good.
     if (this.snap.uid) writePref(`mode.${this.snap.uid}`, null);
-    // A driver on standby (app went quiet while online) reopens on D1, which brings them back online.
-    let screen: Screen = this.pinned() ?? (this.snap.my?.standby && this.allowed("drive") ? "drive" : "home");
+    const pin = this.pinned();
+    // 2.15 (V101): what was on screen before a new version reloaded the page (read once).
+    const resume = takeResume();
+    let screen: Screen = pin ?? "home";
+    let held: { panel: Exclude<Panel, null>; arg: string | null } | null = null;
     if (typeof location !== "undefined") {
       const url = new URL(location.href);
       const mode = url.searchParams.get("mode");
       const open = url.searchParams.get("open");
+      const link = ["mode", "open", "chat", "appointment"].some((k) => url.searchParams.has(k));
+      // A driver on standby (app went quiet while online) reopens on D1, which brings them back
+      // online — 2.15 (V100): unless a notification's link (or the reload's resume) says where to go.
+      if (!pin && !link && !resume && this.snap.my?.standby && this.allowed("drive")) screen = "drive";
       if (screen === "home") {
         if ((mode === "ride" || mode === "drive") && this.allowed(mode)) screen = mode;
         else if (open === "siosia") screen = "catalog";
         else if (open === "planned" || open === "history") screen = open;
         // 2.6: the weekly report sits over H1, Family & contracts over S1.
         else if (open === "report") screen = "history";
+        else if (!link && resume && this.allowed(resume.screen)) screen = resume.screen;
+      } else if (pin) {
+        // 2.15 (V100): a held screen keeps the link — History as its panel, Planned / Siosia after the ride.
+        if (open === "history") held = { panel: "history", arg: null };
+        else if ((open === "planned" || open === "siosia") && this.heldByRide()) this.patch({ heldNotice: open === "planned" ? "planned" : "catalog" });
       }
       this.launchPanel =
         open === "family"
@@ -819,12 +953,14 @@ export class AppStore {
             : // 2.12.1: the sign-in nudge opens Profile → Account
               open === "account"
               ? { panel: "profile", arg: "account" }
-              : null;
+              : !link && resume?.panel
+                ? this.resumePanel(screen, resume.panel, resume.arg)
+                : held;
       // ./?chat=<room> (2.3): the thread opens as a panel over whatever screen applies;
       // ./?appointment=<id> (2.5): C3 of that appointment, the same way.
       this.launchChat = chatRoomOf(url.searchParams.get("chat"));
       this.launchAppointment = appointmentIdOf(url.searchParams.get("appointment"));
-      if (url.searchParams.has("mode") || url.searchParams.has("open") || url.searchParams.has("chat") || url.searchParams.has("appointment")) {
+      if (link) {
         url.searchParams.delete("week");
         url.searchParams.delete("mode");
         url.searchParams.delete("open");
@@ -834,6 +970,24 @@ export class AppStore {
       }
     }
     return screen;
+  }
+
+  /**
+   * 2.15 (V101): the panel a reload's resume brings back. location.reload keeps the history entry, so
+   * the page usually reloads on that very panel's entry: the panel is then shown on it (land does not
+   * step back from it, nothing is pushed — still one entry per panel). Any other panel entry would
+   * be stepped back from while the panel's own entry was pushed (the two race), so then only the
+   * screen comes back. Without a panel entry (a fresh tab) the panel opens as usual.
+   */
+  private resumePanel(screen: Screen, panel: Exclude<Panel, null>, arg: string | null): { panel: Exclude<Panel, null>; arg: string | null } | null {
+    if (typeof history === "undefined" || this.snap.phase === "ready") return { panel, arg };
+    const st = history.state as NavState;
+    if (!st?.panel) return { panel, arg };
+    if (st.panel === panel && (st.arg ?? null) === arg && (st.screen ?? "home") === screen) {
+      this.resumeOnEntry = true;
+      return { panel, arg };
+    }
+    return null;
   }
 
   /** Go to a screen (FR-082). A held screen (V1) stays; an online driver is asked first (C11). */
@@ -916,8 +1070,18 @@ export class AppStore {
         return;
       }
       const open = params.get("open");
-      if (open === "siosia") this.go("catalog");
-      else if (open === "planned" || open === "history") this.go(open);
+      if (open === "siosia" || open === "planned") {
+        const target: Screen = open === "siosia" ? "catalog" : "planned";
+        // 2.15 (V100): a ride holds the screen — say when it opens instead of doing nothing.
+        const pin = this.pinned();
+        if (pin && pin !== target && this.heldByRide()) this.patch({ heldNotice: target });
+        else this.go(target);
+      }
+      // 2.15: History over a held screen is its panel (as D1's Earnings & history link).
+      else if (open === "history") {
+        if (this.pinned()) this.openPanel("history");
+        else this.go("history");
+      }
       // 2.6: Family & contracts over the current screen; the weekly report over H1.
       else if (open === "family") this.openPanel("family");
       else if (open === "account") this.openPanel("profile", "account");

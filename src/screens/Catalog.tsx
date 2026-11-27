@@ -260,7 +260,7 @@ function YoloCard({ items }: { items: CatalogItem[] }) {
           <span className="muted small" data-testid="yolo-next">
             {next.days === null
               ? localText(next.e.name, lang)
-              : t("yolo.next", { name: localText(next.e.name, lang), when: next.days === 0 ? t("yolo.today") : t("yolo.inDays", { n: next.days }) })}
+              : t("yolo.next", { name: localText(next.e.name, lang), when: next.days === 0 ? t("yolo.today") : next.days === 1 ? t("yolo.tomorrow") : t("yolo.inDays", { n: next.days }) })}
           </span>
         )}
       </span>
@@ -335,7 +335,7 @@ export function YoloPanel() {
               <span className="muted small">{localText(e.when, lang)}</span>
               {days !== null && days <= 60 && (
                 <span className="chip chip-info yolo-soon" data-testid={`yolo-soon-${e.id}`}>
-                  {days === 0 ? t("yolo.today") : t("yolo.inDays", { n: days })}
+                  {days === 0 ? t("yolo.today") : days === 1 ? t("yolo.tomorrow") : t("yolo.inDays", { n: days })}
                 </span>
               )}
               <span className="muted small yolo-who">

@@ -14,13 +14,13 @@ import { ServerError, type AppointmentView, type ChangeInput, type Leg, type Pla
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
-const SCHOOL: Place = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
+const SCHOOL: Place = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
 const PARK: Place = { lat: 52.2297, lng: 21.0122, label: "Plac Zamkowy" };
 /** About 100 m from HOME (a ride there "at the place"). */
-const NEAR_HOME: Place = { lat: 52.2513843, lng: 20.8253459, label: "Warszawska 271" };
+const NEAR_HOME: Place = { lat: 52.2328843, lng: 21.0066459, label: "Plac Defilad 3" };
 /** About 1 km from HOME (does not follow). */
-const AWAY: Place = { lat: 52.2594843, lng: 20.8253459, label: "Lazurowa 1" };
+const AWAY: Place = { lat: 52.2409843, lng: 21.0066459, label: "Plac Zamkowy 4" };
 const KRAKOW: Place = { lat: 50.0614, lng: 19.9366, label: "Rynek Główny" };
 // Childcare at 40 an hour (a catalog rate), learning at a fixed 100.
 const SERVICES = DEFAULT_SERVICES.map((s) =>

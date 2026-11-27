@@ -201,32 +201,32 @@ test("a driver who goes online later gets the waiting request; Show requests bri
   await expect(driver.getByTestId("toast")).toHaveText("No pending requests nearby right now.");
 });
 
-test("the Toria link rides from her default places at a fixed 18; rider only", async ({ context }) => {
+test("the Lena link rides from her default places at a fixed 18; rider only", async ({ context }) => {
   await isolate(context);
-  // Everyone near Toria's default pickup in Stare Babice.
-  await context.setGeolocation({ latitude: 52.2504843, longitude: 20.8253459, accuracy: 10 });
+  // Everyone near Lena's default pickup (Plac Defilad, made up for the demo).
+  await context.setGeolocation({ latitude: 52.2318, longitude: 21.006, accuracy: 10 });
   const driver = await context.newPage();
   await goOnlineAsDriver(driver, "Adam", "WX 4242");
 
   const rider = await context.newPage();
   await rider.goto("/?launch=0&robots=0#master=demo-master");
   await rider.bringToFront();
-  await expect(rider.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Toria.");
+  await expect(rider.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Lena.");
   await expect(rider).toHaveURL(/\/\?launch=0&robots=0$/); // the token left the address bar
   await openRide(rider);
   const chip = rider.getByTestId("master-chip");
-  await expect(chip).toContainText("Toria");
+  await expect(chip).toContainText("Lena");
   await expect(chip).toContainText("Master profile · every ride:");
-  await expect(rider.getByTestId("pickup-field")).toContainText("Warszawsa 269, Stare Babice");
-  await expect(rider.getByTestId("dropoff-field")).toContainText("Husarska 16, Lipków");
+  await expect(rider.getByTestId("pickup-field")).toContainText("Plac Defilad 1, Warszawa");
+  await expect(rider.getByTestId("dropoff-field")).toContainText("Krakowskie Przedmieście 26, Warszawa");
   await expect(rider.getByTestId("fare")).toContainText(/18[.,]00/);
   await expect(rider.getByTestId("fixed-fare")).toHaveText("Fixed fare");
   await rider.getByTestId("request-ride").click();
 
   const card = driver.getByTestId("offer-card");
   await expect(card).toBeVisible({ timeout: 5000 });
-  await expect(card).toContainText("Toria");
-  await expect(card).toContainText("Husarska 16, Lipków");
+  await expect(card).toContainText("Lena");
+  await expect(card).toContainText("Krakowskie Przedmieście 26, Warszawa");
   await expect(card).toContainText(/18[.,]00/);
   await rider.getByTestId("cancel-request").click();
   await expect(card).toHaveCount(0, { timeout: 5000 });
@@ -236,24 +236,24 @@ test("the Toria link rides from her default places at a fixed 18; rider only", a
   await expect(rider.getByRole("button", { name: "Switch to Drive" })).toHaveCount(0);
 });
 
-test("the Roman link opens a driver profile with his green Taycan; riders see it on the driver card", async ({ context }) => {
+test("the Marek link opens a driver profile with his preset grey Skoda; riders see it on the driver card", async ({ context }) => {
   await isolate(context);
   const roman = await context.newPage();
-  await roman.goto("/?launch=0&robots=0#master=demo-roman");
+  await roman.goto("/?launch=0&robots=0#master=demo-driver");
   await roman.bringToFront(); // GPS for going online
-  await expect(roman.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Roman.");
+  await expect(roman.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Marek.");
   await roman.getByTestId("start-siosia").click();
   await expect(roman.getByTestId("catalog-learning")).toBeVisible(); // the catalog has loaded…
   await expect(roman.getByTestId("catalog-ride")).toHaveCount(0); // …without Ride: a driver profile cannot ride
   await roman.getByTestId("catalog-drive").click();
   // The car is preset — only the plate is added once.
-  await expect(roman.getByLabel("Make")).toHaveValue("Porsche");
-  await expect(roman.getByLabel("Model")).toHaveValue("Taycan Cross Turismo");
-  await expect(roman.getByLabel("Colour")).toHaveValue("Zielony");
+  await expect(roman.getByLabel("Make")).toHaveValue("Skoda");
+  await expect(roman.getByLabel("Model")).toHaveValue("Octavia");
+  await expect(roman.getByLabel("Colour")).toHaveValue("Szary");
   await roman.getByLabel("Plate").fill("WX 5555");
   await roman.getByRole("button", { name: "Save" }).click();
-  await expect(roman.getByTestId("master-chip")).toContainText("Roman");
-  await expect(roman.getByTestId("master-chip").getByRole("img", { name: "Green Taycan Cross Turismo" })).toBeVisible();
+  await expect(roman.getByTestId("master-chip")).toContainText("Marek");
+  await expect(roman.getByTestId("master-chip").getByRole("img", { name: "Car" })).toBeVisible();
   await roman.getByTestId("toggle-online").click();
   await expect(roman.getByTestId("driver-state")).toHaveText("Online");
   await roman.getByRole("button", { name: "Menu" }).click();
@@ -269,9 +269,9 @@ test("the Roman link opens a driver profile with his green Taycan; riders see it
   await expect(card).toBeVisible({ timeout: 5000 });
   await roman.getByTestId("accept-offer").click();
   const driverCard = rider.getByTestId("driver-card");
-  await expect(driverCard).toContainText("Roman");
-  await expect(driverCard.getByRole("img", { name: "Green Taycan Cross Turismo" })).toBeVisible();
-  await expect(driverCard).toContainText("Zielony Porsche Taycan Cross Turismo");
+  await expect(driverCard).toContainText("Marek");
+  await expect(driverCard.getByRole("img", { name: "Car" })).toBeVisible();
+  await expect(driverCard).toContainText("Szary Skoda Octavia");
   await expect(rider.getByTestId("plate")).toHaveText("WX 5555");
 });
 
@@ -300,10 +300,10 @@ test("a master link on a phone with its own profile asks before replacing it", a
 
   await page.goto("/?launch=0&robots=0#master=demo-master");
   await page.getByRole("alertdialog").getByRole("button", { name: "Use shared profile" }).click();
-  await expect(page.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Toria.");
-  await expect(page.getByRole("heading", { name: "Hi, Toria" })).toBeVisible();
+  await expect(page.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Lena.");
+  await expect(page.getByRole("heading", { name: "Hi, Lena" })).toBeVisible();
   await openRide(page);
-  await expect(page.getByTestId("master-chip")).toContainText("Toria");
+  await expect(page.getByTestId("master-chip")).toContainText("Lena");
 });
 
 test("a one-time code moves a profile into another app (the iOS Home Screen app has its own storage)", async ({ context }) => {

@@ -13,7 +13,7 @@ import { Avatar, DriverIcon, Initial, MasterChip, ProfileIcon } from "../../src/
 import { DriverTrip } from "../../src/screens/driver/DriverTrip";
 import type { DriverRuntime } from "../../src/state/runtime";
 import { CAR_PAINTS, carPaint, iconLabel, iconSvg, normalPaint, profileIcon, shade, shadesOf } from "../../src/components/profileIcons";
-import { INFO_TIP_MS, InfoTip } from "../../src/components/InfoTip";
+import { InfoTip } from "../../src/components/InfoTip";
 import { SharingBanner } from "../../src/components/SharingBanner";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
 import type { Lang, MyState, OfferView, Profile, RideView, Vehicle } from "../../src/core/types";
@@ -568,31 +568,52 @@ describe("2.1 the car icon in the car's paint (FR-170, V38)", () => {
   });
 });
 
-describe("InfoTip (FR-190): the round i that pops its text for 5 s", () => {
-  it("opens on tap, closes by itself after its delay (5 s), on a second tap, and on a tap elsewhere", async () => {
-    expect(INFO_TIP_MS).toBe(5000);
-    render(
-      <I18nProvider lang="en">
-        <div>
-          <button type="button">elsewhere</button>
-          <InfoTip text="Riders see this only after you accept their request." testId="vehicle" ms={250} />
-        </div>
-      </I18nProvider>
-    );
+describe("InfoTip (FR-190, V42): the round i that pops its text until closed", () => {
+  it("opens on tap, stays (no timer, 2.15), closes on a second tap and on a tap elsewhere", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <I18nProvider lang="en">
+          <div>
+            <button type="button">elsewhere</button>
+            <InfoTip text="Riders see this only after you accept their request." testId="vehicle" />
+          </div>
+        </I18nProvider>
+      );
+      const btn = screen.getByTestId("vehicle-info");
+      expect(btn).toHaveAttribute("aria-label", "More about this");
+      expect(screen.queryByTestId("vehicle-tip")).toBeNull();
+      await userEvent.click(btn);
+      expect(screen.getByTestId("vehicle-tip")).toHaveTextContent("Riders see this only after you accept their request.");
+      expect(btn).toHaveAttribute("aria-expanded", "true");
+      act(() => void vi.advanceTimersByTime(60_000)); // a long text stays as long as it takes to read
+      expect(screen.getByTestId("vehicle-tip")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
     const btn = screen.getByTestId("vehicle-info");
-    expect(btn).toHaveAttribute("aria-label", "More about this");
+    await userEvent.click(btn); // a second tap closes it
     expect(screen.queryByTestId("vehicle-tip")).toBeNull();
     await userEvent.click(btn);
-    expect(screen.getByTestId("vehicle-tip")).toHaveTextContent("Riders see this only after you accept their request.");
-    expect(btn).toHaveAttribute("aria-expanded", "true");
-    await waitFor(() => expect(screen.queryByTestId("vehicle-tip")).toBeNull(), { timeout: 1500 }); // gone by itself
-    await userEvent.click(btn);
     expect(screen.getByTestId("vehicle-tip")).toBeInTheDocument();
-    await userEvent.click(btn); // a second tap closes it sooner
+    await userEvent.click(btn);
     expect(screen.queryByTestId("vehicle-tip")).toBeNull();
     await userEvent.click(btn);
     await userEvent.click(screen.getByRole("button", { name: "elsewhere" })); // so does a tap anywhere else
     expect(screen.queryByTestId("vehicle-tip")).toBeNull();
+  });
+
+  it("keeps the 22 px circle inside a 44 × 44 px tap area (2.15, APP-3)", () => {
+    const css = readFileSync("src/styles/theme.css", "utf-8");
+    const rule = (sel: string) => css.split(`\n${sel} {`)[1]?.split("}")[0] ?? "";
+    expect(rule(".infotip-btn")).toMatch(/width: 44px;[\s\S]*height: 44px;/);
+    expect(rule(".infotip-dot")).toMatch(/width: 22px;[\s\S]*height: 22px;/);
+    render(
+      <I18nProvider lang="en">
+        <InfoTip text="x" testId="t" />
+      </I18nProvider>
+    );
+    expect(screen.getByTestId("t-info").querySelector(".infotip-dot")).toHaveTextContent("i");
   });
 
   it("closes on Escape, and an icon inside a <label> leaves the input as the labelled control (B8)", async () => {
@@ -808,14 +829,36 @@ describe("2.3 the chat button and the S1 badge (FR-221)", () => {
     ["en", 1, "1 new message"], // one, not "1 new messages" (C18)
     ["pl", 3, "nowe wiadomości: 3"],
     ["pl", 1, "1 nowa wiadomość"]
-  ] as const)("S1 badges the unread messages on Planned in %s (%i), and nothing without any", (lang, n, text) => {
-    const first = mount(lang, <Home />, { profile: { ...OLA, language: lang }, my: { toAnswer: 0, openRequests: 0, planned: 1, nextPlanned: null, unreadChats: n } });
+  ] as const)("S1 badges the unread messages on Planned in %s (%i), and nothing without any — a database without the Messages list (V89)", (lang, n, text) => {
+    const old = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "chats") };
+    const first = mount(lang, <Home />, { deployment: old, profile: { ...OLA, language: lang }, my: { toAnswer: 0, openRequests: 0, planned: 1, nextPlanned: null, unreadChats: n } });
     const badge = within(screen.getByTestId("start-planned")).getByTestId("badge-chat");
     expect(badge).toHaveTextContent(text);
     if (n === 1) expect(badge).not.toHaveTextContent(/messages|wiadomości/);
+    expect(screen.queryByTestId("messages-open")).toBeNull();
+    first.unmount();
+    mount(lang, <Home />, { deployment: old, profile: { ...OLA, language: lang }, my: { toAnswer: 0, openRequests: 0, planned: 1, nextPlanned: null, unreadChats: 0 } });
+    expect(screen.queryByTestId("badge-chat")).toBeNull();
+  });
+
+  it.each([
+    ["en", 3, "3 new messages", "Messages, 3 unread"],
+    ["pl", 1, "1 nowa wiadomość", "Wiadomości, nieprzeczytane: 1"]
+  ] as const)("2.15 (FR-351): S1's unread messages are their own line opening Messages, and the Messages icon sits by the bell (%s)", async (lang, n, text, label) => {
+    const first = mount(lang, <Home />, { profile: { ...OLA, language: lang }, my: { toAnswer: 0, openRequests: 0, planned: 1, nextPlanned: null, unreadChats: n } });
+    expect(within(screen.getByTestId("start-planned")).queryByTestId("badge-chat")).toBeNull();
+    const line = screen.getByTestId("badge-chat");
+    expect(line).toHaveTextContent(text);
+    expect(screen.getByTestId("messages-open")).toHaveAccessibleName(label);
+    expect(screen.getByTestId("messages-badge")).toHaveTextContent(String(n));
+    await userEvent.click(line);
+    expect(first.store.get().panel).toBe("messages");
+    expect(first.store.get().panelArg).toBeNull();
     first.unmount();
     mount(lang, <Home />, { profile: { ...OLA, language: lang }, my: { toAnswer: 0, openRequests: 0, planned: 1, nextPlanned: null, unreadChats: 0 } });
     expect(screen.queryByTestId("badge-chat")).toBeNull();
+    expect(screen.getByTestId("messages-open")).toHaveAccessibleName(lang === "pl" ? "Wiadomości" : "Messages");
+    expect(screen.queryByTestId("messages-badge")).toBeNull();
   });
 
   it("S1 shows my own photo next to the greeting when I have one", () => {

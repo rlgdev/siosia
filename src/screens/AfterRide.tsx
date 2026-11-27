@@ -1,31 +1,55 @@
 // R4 Receipt (rider) and D4 Trip summary (driver): frozen fare next to actual totals (FR-052),
 // Mark as paid / Collected flags (FR-053), one immutable 1–5 star rating each way (FR-060).
+// 2.15 (FR-352): the same receipt opens from History (RideReceipt in the ride panel) — with its
+// actions while the server still takes them (24 h after the end), read-only after.
 
 import { Icon } from "../components/Icon";
 import { useState } from "react";
 import { TipBox } from "../components/Tip";
 import { Money, Notice, Sheet, StarInput, fmtKm, fmtMin, useBusy } from "../components/ui";
+import { SERVER } from "../core/defaults";
 import { formatMoney } from "../core/fare";
 import type { RideView } from "../core/types";
 import { useI18n } from "../i18n";
 import { useStore } from "../state/store";
 
+/** Mark as paid / Collected, the rating and the tip are taken this long after a completed ride (afterRide). */
+export const afterRideOpen = (r: Pick<RideView, "status" | "endedAt">, now: number): boolean =>
+  r.status === "completed" && now <= (r.endedAt ?? 0) + SERVER.afterRideWindowS * 1000;
+
 export function AfterRide({ ride, onDone }: { ride: RideView; onDone: () => void }) {
+  const { t } = useI18n();
+  const [r, setR] = useState(ride);
+  const rider = r.role === "rider";
+  return (
+    <Sheet className="sheet-tall">
+      <h2 data-testid="after-ride-title">{t(rider ? "receipt.title" : "summary.title")}</h2>
+      <RideReceipt r={r} onChange={setR} live />
+      <button type="button" className="btn btn-primary btn-block" onClick={onDone} data-testid="after-ride-done">
+        {t("common.done")}
+      </button>
+    </Sheet>
+  );
+}
+
+/**
+ * The receipt of a completed ride and what may still be done with it. `live`: the actions (Mark as
+ * paid / Collected, rating, tip); else what was done, read-only.
+ */
+export function RideReceipt({ r, onChange, live }: { r: RideView; onChange: (r: RideView) => void; live: boolean }) {
   const { t, locale } = useI18n();
   const store = useStore();
   const api = store.api;
-  const [r, setR] = useState(ride);
   const [stars, setStars] = useState(0);
   const [comment, setComment] = useState("");
   const [busy, run, error] = useBusy();
   const rider = r.role === "rider";
   const flagged = rider ? r.paid : r.collected;
 
-  const reload = async () => setR(await api.getRide(r.id));
+  const reload = async () => onChange(await api.getRide(r.id));
 
   return (
-    <Sheet className="sheet-tall">
-      <h2 data-testid="after-ride-title">{t(rider ? "receipt.title" : "summary.title")}</h2>
+    <>
       <div className="receipt">
         <div className="kv big">
           <span>{t("receipt.fare")}</span>
@@ -59,12 +83,12 @@ export function AfterRide({ ride, onDone }: { ride: RideView; onDone: () => void
         </div>
       </div>
 
-      {rider && !r.paid && <p className="hint">{t("receipt.payHint")}</p>}
+      {live && rider && !r.paid && <p className="hint">{t("receipt.payHint")}</p>}
       {flagged ? (
         <Notice kind="ok">
           <Icon name="check" className="ico-inline" /> {t(rider ? "receipt.paid" : "summary.collected")}
         </Notice>
-      ) : (
+      ) : live ? (
         <button
           type="button"
           className="btn btn-secondary btn-block"
@@ -74,11 +98,21 @@ export function AfterRide({ ride, onDone }: { ride: RideView; onDone: () => void
         >
           {t(rider ? "receipt.markPaid" : "summary.markCollected")}
         </button>
+      ) : (
+        <p className="muted small" data-testid="receipt-unpaid">
+          {t(rider ? "ride.notPaid" : "ride.notCollected")}
+        </p>
       )}
 
       {r.myRating !== null ? (
-        <Notice kind="ok">{t("receipt.rated")}</Notice>
-      ) : (
+        live ? (
+          <Notice kind="ok">{t("receipt.rated")}</Notice>
+        ) : (
+          <p className="muted small" data-testid="receipt-rated">
+            {t("history.rated", { n: r.myRating })}
+          </p>
+        )
+      ) : live ? (
         <div className="stack">
           <h3>{t(rider ? "receipt.rateDriver" : "receipt.rateRider")}</h3>
           <StarInput value={stars} onChange={setStars} disabled={busy} />
@@ -96,17 +130,14 @@ export function AfterRide({ ride, onDone }: { ride: RideView; onDone: () => void
             {t("receipt.sendRating")}
           </button>
         </div>
+      ) : (
+        <p className="muted small">{t("ride.notRated")}</p>
       )}
       {/* 2.9 (FR-315): the rider may tip the driver, once, within 24 h; the driver sees it. */}
-      {rider && r.driver && (r.tip != null || store.serverNow() < (r.endedAt ?? 0) + 24 * 3600_000) && (
-        <TipBox
-          currency={r.currency}
-          max={500}
-          suggested={[5, 10, 20]}
-          tip={r.tip ?? null}
-          onTip={async (n) => setR(await api.tipRide(r.id, n))}
-        />
+      {rider && r.driver && (r.tip != null || (live && store.serverNow() < (r.endedAt ?? 0) + 24 * 3600_000)) && (
+        <TipBox currency={r.currency} max={500} suggested={[5, 10, 20]} tip={r.tip ?? null} onTip={async (n) => onChange(await api.tipRide(r.id, n))} />
       )}
+      {rider && r.driver && r.tip == null && !live && <p className="muted small">{t("ride.noTip")}</p>}
       {!rider && r.tip != null && (
         <Notice kind="ok">
           <span data-testid="ride-tip">
@@ -114,10 +145,16 @@ export function AfterRide({ ride, onDone }: { ride: RideView; onDone: () => void
           </span>
         </Notice>
       )}
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <button type="button" className="btn btn-primary btn-block" onClick={onDone} data-testid="after-ride-done">
-        {t("common.done")}
-      </button>
-    </Sheet>
+      {!live && (
+        <p className="muted small" data-testid="receipt-closed">
+          {t("ride.windowClosed")}
+        </p>
+      )}
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
   );
 }

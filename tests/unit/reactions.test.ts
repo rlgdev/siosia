@@ -11,7 +11,7 @@ import { ServerError, type AppointmentView, type ChatRoom, type Place } from "..
 
 const MIN = 60_000;
 const H = 60 * MIN;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 const CFG: EngineConfig = { ...DEFAULT_CONFIG, services: DEFAULT_SERVICES, inviteCode: "PILOT" };
 const JPEG = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHR8eHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z";
 
@@ -233,7 +233,7 @@ describe("reactions and the account (2.12.3: V88 with V49, V82)", () => {
       user(d, d.toUpperCase());
       at((e) => e.saveVehicle(d, { make: "Skoda", model: "Fabia", colour: "Blue", plate: `WX ${d}`, seats: 4 }));
     }
-    const b = at((e) => e.bookRide("client", { pickup: HOME, dropoff: { lat: 52.2663, lng: 20.8143, label: "School" }, estKm: 3, estMin: 8, fareIsEstimate: false, scheduledFor: now + 120 * MIN }));
+    const b = at((e) => e.bookRide("client", { pickup: HOME, dropoff: { lat: 52.2478, lng: 20.9956, label: "School" }, estKm: 3, estMin: 8, fareIsEstimate: false, scheduledFor: now + 120 * MIN }));
     at((e) => e.claimBooking("d1", b.id));
     const room: ChatRoom = `ride:${b.id}`;
     const m = send("client", room, "Gate 2, please");

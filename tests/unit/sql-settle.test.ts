@@ -16,7 +16,7 @@ const U = {
 };
 type Who = keyof typeof U;
 const NAMES: Record<Who, string> = { dad: "Roman", mum: "Anna", nanny: "Toria", other: "Ewa", dad2: "Roman" };
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 const MIN = 60_000;
 const at = (min: number) => new Date(Date.now() + min * MIN).toISOString();
 
@@ -214,5 +214,53 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     await clearOutbox();
     await call("nanny", "siosia_comment_settlement", [s.id, "OK"]);
     expect(await sent()).toEqual(["pay_comment>mum"]);
+  }, 60_000);
+});
+
+describe("2.15 dobry Pancio settles what the dialog showed (FR-361, V104, PAY-2)", () => {
+  it("a different net or count → changed, nothing settled, nobody told; the shown numbers → settled; the old one-argument function stays", async () => {
+    // Start clean between the two sides (the cases above may leave something due).
+    for (const d of await due("nanny")) await call("nanny", "siosia_settle_up", [d.party]);
+    const a1 = await done("mum", 60); // Roman left the family above; Anna keeps its contract // 120
+    const line = (await due("nanny"))[0];
+    expect(line).toMatchObject({ net: 120, count: 1 });
+    await call("mum", "siosia_tip_appointment", [a1.id, 10]);
+    await clearOutbox();
+    expect(await errorOf(call("nanny", "siosia_settle_up", [line.party, line.net, line.count]))).toBe("changed");
+    expect(await sent()).toEqual([]);
+    expect(((await h.admin("select settled_at from public.appointments where id = $1", [a1.id])).rows[0] as Json).settled_at).toBeNull();
+    const fresh = (await due("nanny"))[0];
+    expect(fresh).toMatchObject({ net: 130, count: 1 });
+    expect(await errorOf(call("nanny", "siosia_settle_up", [fresh.party, 130, 2]))).toBe("changed");
+    expect(await errorOf(call("nanny", "siosia_settle_up", [fresh.party, null, 1]))).toBe("bad_input");
+    expect(await errorOf(call("other", "siosia_settle_up", [pub.nanny, 0, 0]))).toBe("illegal_transition");
+    expect(await call("nanny", "siosia_settle_up", [fresh.party, 130, 1])).toEqual({ count: 1, net: 130 });
+    expect(await sent()).toEqual(["pay_settled>mum"]);
+    expect(((await h.admin("select settled_at from public.appointments where id = $1", [a1.id])).rows[0] as Json).settled_at).not.toBeNull();
+    expect(await due("nanny")).toEqual([]);
+    // Cents are compared, as the engine does.
+    await done("mum", 30);
+    const again = (await due("nanny"))[0];
+    expect(await call("nanny", "siosia_settle_up", [again.party, Number(again.net) + 0.001, again.count])).toEqual({ count: 1, net: 120 });
+    // The one-argument function (cached old clients) still settles everything.
+    await done("mum", 20);
+    expect(await call("nanny", "siosia_settle_up", [pub.mum])).toEqual({ count: 1, net: 120 });
+  }, 60_000);
+
+  // The same inputs as in settle.test.ts (twin parity): bad input first, cents as round(x, 2).
+  it("bad input is checked first; half a cent rounds as round(x, 2) rounds it", async () => {
+    for (const d of await due("nanny")) await call("nanny", "siosia_settle_up", [d.party]);
+    expect(await errorOf(call("nanny", "siosia_settle_up", ["nobody", null, 1]))).toBe("bad_input");
+    expect(await errorOf(call("other", "siosia_settle_up", [pub.nanny, 0, null]))).toBe("bad_input");
+    expect(await errorOf(call("other", "siosia_settle_up", [pub.nanny, "Infinity", 0]))).toBe("bad_input");
+    expect(await errorOf(call("other", "siosia_settle_up", [pub.nanny, "NaN", 0]))).toBe("bad_input");
+    expect(await errorOf(call("other", "siosia_settle_up", [pub.nanny, 0, 0]))).toBe("illegal_transition");
+    await done("mum", 60); // 120 · 1
+    const line = (await due("nanny"))[0];
+    expect(await errorOf(call("nanny", "siosia_settle_up", [line.party, 120.005, 1]))).toBe("changed");
+    expect(await errorOf(call("nanny", "siosia_settle_up", [line.party, 119.994, 1]))).toBe("changed");
+    expect(await call("nanny", "siosia_settle_up", [line.party, 119.995, 1])).toEqual({ count: 1, net: 120 });
+    await done("mum", 50);
+    expect(await call("nanny", "siosia_settle_up", [(await due("nanny"))[0].party, 120.004, 1])).toEqual({ count: 1, net: 120 });
   }, 60_000);
 });

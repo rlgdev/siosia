@@ -24,13 +24,13 @@ import { AppStore, StoreContext } from "../../src/state/store";
 
 // No network in tests: a fixed road route.
 vi.mock("../../src/services/routing", () => ({ getRoute: vi.fn(async () => ({ km: 5, min: 12, line: [], estimate: false })) }));
-vi.mock("../../src/services/geocode", () => ({ GeocodeError: class extends Error {}, reverseLabel: async () => "Warszawska 269", searchAddress: vi.fn(async () => []) }));
+vi.mock("../../src/services/geocode", () => ({ GeocodeError: class extends Error {}, reverseLabel: async () => "Plac Defilad 1", searchAddress: vi.fn(async () => []) }));
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-const HOME = { lat: 52.25, lng: 20.82, label: "Warszawska 269" };
+const HOME = { lat: 52.25, lng: 20.82, label: "Plac Defilad 1" };
 const KIDS = { lat: 52.23, lng: 21.0, label: "Kids' home" };
 const PARK = { lat: 52.21, lng: 21.03, label: "Park Łazienki" };
 
@@ -235,7 +235,7 @@ describe("C3 the pending change card (FR-336, FR-339, V93)", () => {
     expect(screen.getByTestId("change-place-line")).toHaveTextContent("Park Łazienki");
     expect(screen.getByTestId("change-price")).toHaveTextContent(/160,00/);
     expect(screen.getByTestId("change-ride-there")).toHaveTextContent("Przejazd tam: przesuwa się na 14:30");
-    expect(screen.getByTestId("change-ride-there")).toHaveTextContent("odbiór: Warszawska 269");
+    expect(screen.getByTestId("change-ride-there")).toHaveTextContent("odbiór: Plac Defilad 1");
     expect(screen.getByTestId("change-ride-back")).toHaveTextContent("Przejazd powrotny: zostanie odwołany");
     expect(screen.getByTestId("change-note-text")).toHaveTextContent("Dentysta o 14");
     // A pending change from the other side may be countered.

@@ -9,8 +9,8 @@ import { Engine, emptyDb, type DbState, type EngineConfig, type PushEvent, type 
 import { ServerError, type AppointmentView, type ChatRoom, type KidInput, type Place, type RepeatInput, type RideTemplateInput } from "../../src/core/types";
 
 const MIN = 60_000;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
-const SCHOOL: Place = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
+const SCHOOL: Place = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
 const MUSIC = { ...DEFAULT_SERVICES[1], id: "music", name: { en: "Music", pl: "Muzyka" }, enabled: false };
 const CFG: EngineConfig = {
   ...DEFAULT_CONFIG,
@@ -406,7 +406,7 @@ describe("bounded templates, an isolated sweep, clean places (review C0–C7)", 
   });
 
   it("refuses a place without lng for a request and for My place (C6)", () => {
-    const noLng = { lat: 52.2504843, label: "Warszawska 269" } as Place;
+    const noLng = { lat: 52.2319843, label: "Plac Defilad 1" } as Place;
     expect(code(() => request("client", "siosia", 24 * 60, { place: noLng }))).toBe("bad_input");
     expect(code(() => at((e) => e.saveHome("client", noLng)))).toBe("bad_input");
     expect(code(() => at((e) => e.saveHome("client", { lng: 20.8, label: "No lat" } as Place)))).toBe("bad_input");

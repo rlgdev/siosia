@@ -52,7 +52,7 @@ export function endedNotice(t: Translate, r: RideView): string | null {
 }
 
 export function RiderApp() {
-  const { t, lang } = useI18n();
+  const { t, lang, locale } = useI18n();
   const app = useApp();
   const store = useStore();
   const api = store.api;
@@ -210,7 +210,7 @@ export function RiderApp() {
         // A booked time is wall-clock time: exactly what the rider picked (no clock-offset shift).
         scheduledFor: laterMs
       });
-      const at = new Intl.DateTimeFormat(lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(
+      const at = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(
         r.scheduledFor ?? laterMs
       );
       setBooked(t("book.done", { time: at }));

@@ -15,7 +15,7 @@ const U = {
 };
 type Who = keyof typeof U;
 const NAMES: Record<Who, string> = { dad: "Roman", mum: "Anna", nanny: "Toria", other: "Ewa", d1: "Adam" };
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 const PICKUP = { lat: 52.2297, lng: 21.0122, label: "Centrum" };
 const DROPOFF = { lat: 52.2432, lng: 21.0441, label: "Praga" };
 const MIN = 60_000;

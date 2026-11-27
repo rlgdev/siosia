@@ -85,18 +85,42 @@ self.addEventListener("push", (event) => {
   );
 });
 
+// 2.15 (FR-356, V100): the app's own window first — never the in-app guide (guide.html, same scope),
+// which does not listen for "siosia-open"; if the only window is the guide, or focusing fails, that
+// window goes to the link (navigate), else a new one opens on it.
+const isGuide = (w) => {
+  try {
+    return /\/guide\.html$/.test(new URL(w.url).pathname);
+  } catch {
+    return false;
+  }
+};
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = new URL((event.notification.data && event.notification.data.url) || "./", self.registration.scope).href;
   event.waitUntil(
     (async () => {
-      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const w of windows)
-        if (w.url.startsWith(self.registration.scope) && "focus" in w) {
+      const windows = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((w) => w.url.startsWith(self.registration.scope));
+      const app = windows.find((w) => !isGuide(w) && "focus" in w);
+      if (app) {
+        try {
           // The app is open: bring it to the front and show the screen the notification is about.
-          w.postMessage({ type: "siosia-open", url });
-          return w.focus();
+          app.postMessage({ type: "siosia-open", url });
+          return await app.focus();
+        } catch {
+          /* not focusable from here: open the link instead */
         }
+      }
+      const guide = windows.find((w) => isGuide(w) && "navigate" in w);
+      if (guide) {
+        try {
+          const w = await guide.navigate(url);
+          if (w) return w.focus ? await w.focus() : w;
+        } catch {
+          /* an uncontrolled window cannot be navigated: open a new one */
+        }
+      }
       return self.clients.openWindow(url);
     })()
   );

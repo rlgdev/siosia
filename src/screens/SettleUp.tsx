@@ -10,7 +10,7 @@ import { Icon } from "../components/Icon";
 import { agoText } from "../components/Notifications";
 import { Confirm, Notice, useBusy } from "../components/ui";
 import { formatMoney } from "../core/fare";
-import type { DueLine, SettlementView, WeeklyReport } from "../core/types";
+import { hasFeature, ServerError, type DueLine, type SettlementView, type WeeklyReport } from "../core/types";
 import { useI18n } from "../i18n";
 import { useApp, useStore } from "../state/store";
 
@@ -18,10 +18,22 @@ import { useApp, useStore } from "../state/store";
 const REMIND_MS = 12 * 3600_000;
 const COMMENT_MAX = 280;
 
-export function DueSection({ report, onChanged }: { report: WeeklyReport; onChanged: () => void }) {
+export function DueSection({ report, onChanged }: { report: WeeklyReport; onChanged: () => unknown }) {
   const { t } = useI18n();
   const [note, setNote] = useState<string | null>(null);
-  if (!report.due.length && !report.settlements.length && !note) return null;
+  // 2.15 (FR-361): the side whose dobry Pancio the server answered "changed" — kept here, by the
+  // side's names, not in the line: the reload may pick another person of that side as the line's
+  // party, and the line must still explain its new numbers.
+  const [changedWho, setChangedWho] = useState<string | null>(null);
+  if (!report.due.length && !report.settlements.length && !note && !changedWho) return null;
+  // A line's key is its side (its names), the same across reloads; the same names twice get a number.
+  const seen = new Map<string, number>();
+  const keyOf = (who: string) => {
+    const n = seen.get(who) ?? 0;
+    seen.set(who, n + 1);
+    return n ? `${who}#${n}` : who;
+  };
+  const changedGone = changedWho !== null && !report.due.some((d) => d.who === changedWho);
   return (
     <section className="card stack" data-testid="due">
       <div className="row spread">
@@ -35,12 +47,27 @@ export function DueSection({ report, onChanged }: { report: WeeklyReport; onChan
           <span data-testid="due-note">{note}</span>
         </Notice>
       )}
+      {changedGone && (
+        <p className="form-error" role="alert" data-testid="due-changed-gone">
+          {t("due.changedGone", { who: changedWho })}
+        </p>
+      )}
       {report.due.length === 0 ? (
         <p className="muted" data-testid="due-none">
           {t("due.allSettled")}
         </p>
       ) : (
-        report.due.map((d) => <DueItem key={d.party} line={d} currency={report.currency} onNote={setNote} onChanged={onChanged} />)
+        report.due.map((d) => (
+          <DueItem
+            key={keyOf(d.who)}
+            line={d}
+            currency={report.currency}
+            onNote={setNote}
+            onChanged={onChanged}
+            changed={changedWho === d.who}
+            onSettleChanged={(on) => setChangedWho(on ? d.who : null)}
+          />
+        ))
       )}
       {report.settlements.length > 0 && (
         <>
@@ -54,12 +81,28 @@ export function DueSection({ report, onChanged }: { report: WeeklyReport; onChan
   );
 }
 
-function DueItem({ line, currency, onNote, onChanged }: { line: DueLine; currency: string; onNote: (n: string) => void; onChanged: () => void }) {
+function DueItem({
+  line,
+  currency,
+  onNote,
+  onChanged,
+  changed,
+  onSettleChanged
+}: {
+  line: DueLine;
+  currency: string;
+  onNote: (n: string) => void;
+  onChanged: () => unknown;
+  /** 2.15 (FR-361, feature settleCheck): the server settled nothing — the numbers moved since the dialog (kept by DueSection). */
+  changed: boolean;
+  onSettleChanged: (on: boolean) => void;
+}) {
   const { t, locale } = useI18n();
   const app = useApp();
   const store = useStore();
   const [busy, run, error] = useBusy();
   const [asking, setAsking] = useState(false);
+  const checked = hasFeature(app.deployment, "settleCheck");
   const tz = app.deployment?.timezone ?? "Europe/Warsaw";
   const now = store.serverNow();
   const fmt = (n: number) => formatMoney(n, currency, locale);
@@ -91,6 +134,11 @@ function DueItem({ line, currency, onNote, onChanged }: { line: DueLine; currenc
           </div>
         ))}
       <small className="muted">{t("due.since", { date, count: line.count })}</small>
+      {changed && (
+        <p className="form-error" role="alert" data-testid="due-changed">
+          {t("due.changed", { amount: fmt(Math.abs(line.net)), count: line.count })}
+        </p>
+      )}
       {error && <p className="form-error">{error}</p>}
       <div className="row due-actions">
         {line.net > 0 && (
@@ -121,10 +169,26 @@ function DueItem({ line, currency, onNote, onChanged }: { line: DueLine; currenc
         onCancel={() => setAsking(false)}
         onConfirm={() => {
           setAsking(false);
+          onSettleChanged(false);
           void run(async () => {
-            await store.api.settleUp(line.party);
-            onNote(t("due.settled", { who: line.who }));
-            onChanged();
+            if (!checked) {
+              await store.api.settleUp(line.party);
+              onNote(t("due.settled", { who: line.who }));
+              await onChanged();
+              return;
+            }
+            // 2.15 (FR-361): exactly what the dialog showed — or nothing, and the fresh numbers to confirm
+            try {
+              const res = await store.api.settleUp(line.party, { net: line.net, count: line.count });
+              onNote(t("due.settledAmount", { amount: fmt(Math.abs(res.net)), count: res.count, who: line.who }));
+            } catch (e) {
+              if (!(e instanceof ServerError && e.code === "changed")) throw e;
+              await onChanged();
+              // (DueSection keeps it by the side: this line may have been remounted, or be gone, by now)
+              onSettleChanged(true);
+              return;
+            }
+            await onChanged();
           });
         }}
       />

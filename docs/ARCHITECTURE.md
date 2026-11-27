@@ -335,3 +335,37 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   their keys because `master_id` moves with the profile). `master_profiles.joinable = false` closes
   the link without touching the phones on it: its own phone gets a silent no-op, anyone else
   `bad_link` without counting a failed attempt (old bookmarks must not lock anyone out).
+
+## 2.15: nothing leads nowhere
+
+- **Messages** is computed, nothing stored: `siosia_chats()` (twin `Engine.chats`) walks the rooms the
+  caller is a party to *now* (`siosia_room`'s rules), keeps those with a message, and groups them by
+  the other person — `master_id` when they are on a master profile, else the user — so a person with
+  several phones is one entry, addressed by a public id. The app words each room's topic itself
+  (service name in the viewer's language + date), so the SQL formats no dates. Feature `chats` (V89).
+- **Links** all go through `pushUrl` (push, bell, demo toast): every `appt_*` kind with an id opens
+  C3. A held screen (ride, offer card) takes C3 / chat / History as panels and answers Planned /
+  Siosia with `heldNotice`; standby no longer overrides a launch link.
+- **Updates** reload only when quiet (`services/update.ts` `reloadWhenQuiet` from vite-plugin-pwa's
+  `onNeedReload`): hidden, or S1 with nothing open; the store saves `{screen, panel, arg}` in
+  `sessionStorage['siosia.resume']` and `initialScreen` restores it once.
+- **dobry Pancio checks what it showed** (part B, V104): `siosia_settle_up(p_party, p_expect_net,
+  p_expect_count)` (twin `Engine.settleUp(uid, party, expect)`) locks the item rows inside the pair
+  lock, sums the net the way the To settle line does, and answers `changed` without settling when
+  the net or count moved. The one-argument function stays for cached clients; the app sends the
+  numbers only with feature `settleCheck` (V89). The error carries no payload (`siosia_err` is a
+  code), so the client reloads the report and words the new amount from it.
+- **A config that follows the database** (V106): `refreshConfig()` fetches `siosia_config` again on
+  return to the front, at most every 10 minutes, so features switched on by a migration show up
+  without a relaunch.
+
+### 2.15 deviations, on purpose
+
+- **pg_cron's run history** (`cron.job_run_details`, OPS-1, V105) of Siosia's own jobs
+  (`siosia-sweep`, `siosia-retention`, `siosia-push`; any other job's history is left alone) is
+  purged after a day by `siosia_retention` (at most 200,000 oldest rows a night) and once by the
+  migration itself (at most 50,000 oldest rows, so a backlog drains over a few nights). SQL only —
+  there is no engine twin, since the demo has no pg_cron; both deletes are guarded (`to_regclass`, an
+  exception block) so a missing table or privilege only gives a notice. A cancel or a
+  `statement_timeout` (QUERY_CANCELED) is not caught by `when others`: in the migration it would roll
+  the whole file back, which is why that delete is bounded.

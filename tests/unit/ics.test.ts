@@ -31,7 +31,7 @@ function appt(over: Partial<IcsAppointment> = {}): IcsAppointment {
     startsAt: START,
     endsAt: START + 3600_000,
     durationMin: 60,
-    place: { lat: 52.2297, lng: 21.0122, label: "Warszawska 269, Ożarów" },
+    place: { lat: 52.2297, lng: 21.0122, label: "Plac Defilad 1, Warszawa" },
     note: "Kids back at 14:30; snack in the fridge",
     client: { nickname: "Toria" },
     provider: { nickname: "Siosia" },
@@ -70,7 +70,7 @@ describe(".ics (V27)", () => {
     expect(l).toContain("SUMMARY:Childcare with Siosia");
     expect(l).toContain("DTSTART:20261020T140000Z");
     expect(l).toContain("DTEND:20261020T150000Z");
-    expect(l).toContain("LOCATION:Warszawska 269\\, Ożarów");
+    expect(l).toContain("LOCATION:Plac Defilad 1\\, Warszawa");
     expect(l).toContain("GEO:52.229700;21.012200");
     const desc = l.find((x) => x.startsWith("DESCRIPTION:"))!;
     expect(desc).toContain("With Siosia\\nConfirmed\\nNote: Kids back at 14:30\\; snack in the fridge\\nRide there: Roman ✓");
@@ -196,8 +196,8 @@ describe(".ics (V27)", () => {
   });
 
   it("writes no GEO line for a place missing a coordinate, no LOCATION without a label", () => {
-    const l = lines(appointmentIcs(appt({ place: { lat: 52.2297, lng: null as unknown as number, label: "Warszawska 269" } }), CTX));
-    expect(l).toContain("LOCATION:Warszawska 269");
+    const l = lines(appointmentIcs(appt({ place: { lat: 52.2297, lng: null as unknown as number, label: "Plac Defilad 1" } }), CTX));
+    expect(l).toContain("LOCATION:Plac Defilad 1");
     expect(l.some((x) => x.startsWith("GEO:"))).toBe(false);
     const nan = lines(rideIcs({ ...RIDE, pickup: { lat: Number.NaN, lng: 20.82, label: null as unknown as string } }, CTX));
     expect(nan.some((x) => x.startsWith("GEO:") || x.startsWith("LOCATION:"))).toBe(false);
@@ -304,7 +304,7 @@ describe("2.14 moved dates of a series (FR-340, V95)", () => {
     expect(rest).toHaveLength(0);
     expect(main).toContain("DTSTART;TZID=Europe/Warsaw:20261020T160000");
     expect(main).toContain("DTEND;TZID=Europe/Warsaw:20261020T170000");
-    expect(main).toContain("LOCATION:Warszawska 269\\, Ożarów");
+    expect(main).toContain("LOCATION:Plac Defilad 1\\, Warszawa");
     expect(over).toContain("UID:6f1c1d2e-0000-4000-8000-0000000000ss");
     expect(over).toContain("RECURRENCE-ID;TZID=Europe/Warsaw:20261027T160000");
     expect(over).toContain("DTSTART;TZID=Europe/Warsaw:20261028T180000");
@@ -346,16 +346,16 @@ describe("2.14 moved dates of a series (FR-340, V95)", () => {
   });
 
   it("puts the series' own place on the repeating event, not the viewed date's (moved elsewhere); none → none", () => {
-    const HOME = { lat: 52.25, lng: 20.82, label: "Warszawska 269" };
+    const HOME = { lat: 52.25, lng: 20.82, label: "Plac Defilad 1" };
     const moved = { orig: slots[1], start: slots[1] + 2 * H, end: slots[1] + 3 * H, place: PARK };
     const a = series({ starts: [slots[0], moved.start, slots[2], slots[3]], moved: [moved], place: HOME });
     // viewed from the moved date at the park
     const viewed = { ...a, startsAt: moved.start, endsAt: moved.end, place: PARK };
     const [main, over] = events(lines(seriesIcs(viewed, CTX)));
-    expect(main).toContain("LOCATION:Warszawska 269");
+    expect(main).toContain("LOCATION:Plac Defilad 1");
     expect(main).toContain("GEO:52.250000;20.820000");
     expect(over).toContain("LOCATION:Park Skaryszewski");
-    expect(new URL(appointmentGoogleLink(viewed, CTX, true)).searchParams.get("location")).toBe("Warszawska 269");
+    expect(new URL(appointmentGoogleLink(viewed, CTX, true)).searchParams.get("location")).toBe("Plac Defilad 1");
     // a series without a place: no LOCATION on the repeating event even when the viewed date has one
     const [bare] = events(lines(seriesIcs({ ...viewed, series: { ...viewed.series!, place: null } }, CTX)));
     expect(bare.some((x) => x.startsWith("LOCATION:") || x.startsWith("GEO:"))).toBe(false);
@@ -385,7 +385,7 @@ describe("Google Calendar link (V28)", () => {
     expect(u.searchParams.get("text")).toBe("Childcare with Siosia");
     expect(u.searchParams.get("dates")).toBe("20261020T160000/20261020T170000");
     expect(u.searchParams.get("ctz")).toBe("Europe/Warsaw");
-    expect(u.searchParams.get("location")).toBe("Warszawska 269, Ożarów");
+    expect(u.searchParams.get("location")).toBe("Plac Defilad 1, Warszawa");
     expect(u.searchParams.get("details")).toContain("Ride there: Roman ✓");
     expect(u.searchParams.get("details")).toContain("?open=planned");
     expect(u.searchParams.get("recur")).toBeNull();
@@ -426,13 +426,13 @@ describe("calendar function (FR-136, NFR-20)", () => {
   });
 
   it("serves a valid .ics for a place with a missing coordinate; a view it cannot write is a plain 500", async () => {
-    const noLng = { ...view, view: appt({ place: { lat: 52.2297, lng: null as unknown as number, label: "Warszawska 269" } }) };
+    const noLng = { ...view, view: appt({ place: { lat: 52.2297, lng: null as unknown as number, label: "Plac Defilad 1" } }) };
     for (const kind of ["a", "s"] as const) {
       const res = await handleCalendar(new Request(`https://x/calendar?${kind}=${ID}&u=pub-toria1&t=${T}`), async () => ({ ...noLng, kind }));
       expect(res.status).toBe(200);
       const l = lines(await res.text());
       expect(l[0]).toBe("BEGIN:VCALENDAR");
-      expect(l).toContain("LOCATION:Warszawska 269");
+      expect(l).toContain("LOCATION:Plac Defilad 1");
       expect(l.some((x) => x.startsWith("GEO:"))).toBe(false);
       expect(l.filter((x) => x === "END:VCALENDAR")).toHaveLength(1);
     }

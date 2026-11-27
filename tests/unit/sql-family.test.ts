@@ -25,7 +25,7 @@ const U = {
 };
 type Who = keyof typeof U;
 const NAMES: Record<Who, string> = { dad: "Roman", mum: "Anna", nanny: "Toria", other: "Ewa", x: "Xenia", y: "Yan", p1: "P1", p2: "P2", p3: "P3", p4: "P4", p5: "P5", p6: "P6", nu: "Kasia" };
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 const MIN = 60_000;
 const TZ = "Europe/Warsaw";
 const at = (min: number) => new Date(Date.now() + min * MIN).toISOString();

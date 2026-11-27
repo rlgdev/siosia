@@ -19,6 +19,8 @@ import { RequestPanel } from "./screens/RequestForm";
 import { ProfilePanel } from "./screens/Profile";
 import { FamilyPanel } from "./screens/Family";
 import { ReportPanel } from "./screens/Report";
+import { MessagesPanel } from "./screens/Messages";
+import { RidePanel } from "./screens/RidePanel";
 import { RiderApp } from "./screens/rider/RiderApp";
 import { Confirm } from "./components/ui";
 import { useRobotSiosia } from "./state/demo";
@@ -92,6 +94,26 @@ function PushToast() {
     <div className="toast toast-wide push-toast" role="status" data-testid="push-toast" onClick={tap}>
       <strong>{p.title}</strong>
       <span>{p.body}</span>
+    </div>
+  );
+}
+
+/** 2.15 (V100): a link a ride's screen holds back says when it opens ("Open Planned after your ride"). */
+function HeldToast() {
+  const { t } = useI18n();
+  const app = useApp();
+  const store = useStore();
+  const target = app.phase === "ready" ? app.heldNotice : null;
+  useEffect(() => {
+    if (!target) return;
+    const id = setTimeout(() => store.clearHeldNotice(), 6000);
+    return () => clearTimeout(id);
+  }, [target, store]);
+  if (!target) return null;
+  const name = t(target === "catalog" ? "start.siosia" : target === "history" ? "start.history" : "start.planned");
+  return (
+    <div className="toast toast-wide" role="status" data-testid="held-toast" onClick={() => store.clearHeldNotice()}>
+      {t("held.after", { screen: name })}
     </div>
   );
 }
@@ -176,19 +198,22 @@ function Screens() {
       {main}
       <LinkToast />
       <PushToast />
+      <HeldToast />
       <MasterConfirm />
       <MoveConfirm />
       <LeaveDriveConfirm />
       {app.phase === "ready" && app.panel === "profile" && <ProfilePanel />}
       {app.phase === "ready" && app.panel === "history" && <HistoryPanel />}
       {app.phase === "ready" && app.panel === "vehicle" && <VehiclePanel />}
-      {app.phase === "ready" && app.panel === "appointment" && <AppointmentPanel />}
+      {app.phase === "ready" && app.panel === "appointment" && <AppointmentPanel key={app.panelArg ?? ""} />}
       {app.phase === "ready" && app.panel === "bookings" && <DriverBookingsPanel />}
       {app.phase === "ready" && app.panel === "request" && <RequestPanel />}
       {app.phase === "ready" && app.panel === "chat" && <ChatPanel />}
       {app.phase === "ready" && app.panel === "family" && <FamilyPanel />}
       {app.phase === "ready" && app.panel === "yolo" && <YoloPanel />}
       {app.phase === "ready" && app.panel === "report" && <ReportPanel key={app.panelArg ?? "now"} />}
+      {app.phase === "ready" && app.panel === "messages" && <MessagesPanel />}
+      {app.phase === "ready" && app.panel === "ride" && <RidePanel key={app.panelArg ?? ""} />}
     </>
   );
 }

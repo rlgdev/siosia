@@ -94,11 +94,11 @@ characters are refused because they break in links), then in the SQL editor:
 ```sql
 -- id, link token, nickname, icon (null or 'taycan-ct-green'), fixed fare, role, pickup, dropoff, car
 select public.siosia_set_master('master', '<long random token>', 'Toria', null, 18, 'rider',
-  '{"lat": 52.2504843, "lng": 20.8253459, "label": "Warszawsa 269, Stare Babice"}',
-  '{"lat": 52.2663135, "lng": 20.814317,  "label": "Husarska 16, Lipków"}');
-select public.siosia_set_master('roman', '<another token>', 'Roman', 'taycan-ct-green', null, 'driver',
-  null, null, '{"make": "Porsche", "model": "Taycan Cross Turismo", "colour": "Green", "seats": 4}');
--- add "plate": "WX 12345" to the car to preset the plate for every phone on that profile
+  '{"lat": 52.2318, "lng": 21.0060, "label": "Plac Defilad 1, Warszawa"}',
+  '{"lat": 52.2400, "lng": 21.0170, "label": "Krakowskie Przedmieście 26, Warszawa"}');
+select public.siosia_set_master('roman', '<another token>', 'Roman', null, null, 'driver',
+  null, null, '{"make": "Skoda", "model": "Octavia", "colour": "Grey", "seats": 4}');
+-- add "plate": "WX 00000" to the car to preset the plate for every phone on that profile
 ```
 
 The link is your site address plus `#master=<token>`, e.g.

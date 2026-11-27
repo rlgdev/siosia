@@ -118,7 +118,8 @@ export function InviteScreen() {
       <form onSubmit={submit} className="stack">
         <label className="field">
           <span>{t("invite.label")}</span>
-          <input value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" autoComplete="off" required minLength={3} maxLength={40} />
+          {/* 2.15 (FAM-1): room for a pasted invite link (store.join takes its token out) */}
+          <input value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize={/[#:/=]/.test(code) ? "none" : "characters"} autoComplete="off" required minLength={3} maxLength={300} data-testid="invite-code" />
         </label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <button type="submit" className="btn btn-primary" disabled={busy || code.trim().length < 3}>

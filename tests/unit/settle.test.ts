@@ -11,7 +11,7 @@ import { pushText, pushUrl } from "../../supabase/functions/_shared/push-text";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-const HOME: Place = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
+const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
 const PICKUP = { lat: 52.2297, lng: 21.0122, label: "Centrum" };
 const DROPOFF = { ...destination(PICKUP, 60, 3), label: "Praga" };
 const CFG: EngineConfig = { ...DEFAULT_CONFIG, services: DEFAULT_SERVICES, inviteCode: "PILOT" };
@@ -224,5 +224,53 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     pushes = [];
     at((e) => e.commentSettlement("nanny", s.id, "OK"));
     expect(sent()).toEqual(["pay_comment>mum"]);
+  });
+});
+
+describe("2.15 dobry Pancio settles what the dialog showed (FR-361, V104, PAY-2)", () => {
+  it("a different net or count → changed, nothing settled, nobody told; the shown numbers → settled exactly as before", () => {
+    const a1 = done("dad", "nanny"); // 120
+    const line = report("nanny").due[0];
+    expect(line).toMatchObject({ net: 120, count: 1 });
+    // A tip lands after the dialog opened: the amount moved.
+    at((e) => e.tipAppointment("dad", a1.id, 10));
+    pushes = [];
+    expect(code(() => at((e) => e.settleUp("nanny", line.party, { net: line.net, count: line.count })))).toBe("changed");
+    expect(pushes).toEqual([]);
+    expect(db.appointments![a1.id].settledAt).toBeUndefined();
+    expect(report("nanny").settlements).toEqual([]);
+    // The reloaded line: 130 · 1 — another item makes the count wrong too.
+    const fresh = report("nanny").due[0];
+    expect(fresh).toMatchObject({ net: 130, count: 1 });
+    expect(code(() => at((e) => e.settleUp("nanny", fresh.party, { net: 130, count: 2 })))).toBe("changed");
+    expect(code(() => at((e) => e.settleUp("nanny", fresh.party, { net: Number.NaN, count: 1 })))).toBe("bad_input");
+    expect(code(() => at((e) => e.settleUp("other", pub("nanny"), { net: 0, count: 0 })))).toBe("illegal_transition"); // nothing between them
+    // As shown now: settled, both told as before; the answer is what was settled.
+    expect(at((e) => e.settleUp("nanny", fresh.party, { net: 130, count: 1 }))).toEqual({ count: 1, net: 130 });
+    expect(sent()).toEqual(["pay_settled>dad", "pay_settled>mum"]);
+    expect(db.appointments![a1.id].settledAt).toBe(now);
+    expect(report("nanny").due).toEqual([]);
+    // A tiny float difference is no change (cents compared)
+    done("dad", "nanny");
+    const again = report("nanny").due[0];
+    expect(at((e) => e.settleUp("nanny", again.party, { net: again.net + 0.001, count: again.count }))).toEqual({ count: 1, net: 120 });
+  });
+
+  // The same inputs as in sql-settle.test.ts (twin parity): bad input first, cents as round(x, 2).
+  it("bad input is checked first; half a cent rounds as Postgres rounds it", () => {
+    expect(code(() => at((e) => e.settleUp("nanny", "nobody", { net: null as never, count: 1 })))).toBe("bad_input");
+    expect(code(() => at((e) => e.settleUp("other", pub("nanny"), { net: 0, count: null as never })))).toBe("bad_input");
+    expect(code(() => at((e) => e.settleUp("other", pub("nanny"), { net: Number.POSITIVE_INFINITY, count: 0 })))).toBe("bad_input");
+    expect(code(() => at((e) => e.settleUp("other", pub("nanny"), { net: 0, count: 0 })))).toBe("illegal_transition");
+    done("dad", "nanny"); // 120 · 1
+    const line = report("nanny").due[0];
+    expect(code(() => at((e) => e.settleUp("nanny", line.party, { net: 120.005, count: 1 })))).toBe("changed"); // 120.01
+    expect(code(() => at((e) => e.settleUp("nanny", line.party, { net: 119.994, count: 1 })))).toBe("changed"); // 119.99
+    expect(at((e) => e.settleUp("nanny", line.party, { net: 119.995, count: 1 }))).toEqual({ count: 1, net: 120 }); // 120.00
+    done("dad", "nanny");
+    expect(at((e) => e.settleUp("nanny", report("nanny").due[0].party, { net: 120.004, count: 1 }))).toEqual({ count: 1, net: 120 });
+    // An absent expect (undefined or null) is the one-argument function: settled unchecked.
+    done("dad", "nanny");
+    expect(at((e) => e.settleUp("nanny", report("nanny").due[0].party, null))).toEqual({ count: 1, net: 120 });
   });
 });

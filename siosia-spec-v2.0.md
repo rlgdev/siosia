@@ -682,8 +682,9 @@ Operator request of 2026-10-22.
   when installed, else Google Maps on the web. Apple Maps is no longer used.
 - **FR-190**: Explanatory text on screens (how a setting works, what a state means) MUST NOT sit
   on the screen as a paragraph; it sits behind a round *i* icon next to the heading or control and
-  pops up for 5 s when tapped (a second tap, or a tap elsewhere, closes it sooner). The words are
-  unchanged; one-line facts (counts, times, states) stay on the screen.
+  pops up when tapped and stays until a second tap, a tap elsewhere or Escape (2.15, FR-363: no 5 s
+  timer any more; the circle is 22 px, its tap area 44 × 44 px). The words are unchanged; one-line
+  facts (counts, times, states) stay on the screen.
 
 ## Amendment 2.3 (2026-10-22): kids, kid ratings, photos, chat
 
@@ -1212,3 +1213,86 @@ finished appointment the cost, proposing another time frame and the tip belong t
   for the provider.
 - **FR-348 — History row.** H1's row of a done appointment shows the total with the tip ("120.00 +
   20.00 tip") next to the change chip.
+
+## Amendment 2.15 (2026-11-28): nothing leads nowhere
+
+Review of 2026-11-27 (`docs/plans/2026-11-27-review-fix-evolution-plan.md` §1.2, §3.1, §4 phase 1):
+every badge, notification and thread must lead to the thing it is about.
+
+- **FR-349 — Messages.** `siosia_chats()` / `Backend.chats()` (feature `chats`): the rooms I am a
+  party to now (a re-dispatched driver is none, a family member never is) with at least one message,
+  grouped by the other person (the phones of one master profile are one person), newest first, at
+  most 50 people. Each: `party` (public id, null once their profile is gone), `other`, `unread` (sum),
+  `last` {text, at, mine, room, topic}, `rooms` [{room, topic, at, unread, open}] newest first; topic =
+  {kind appt | ride, serviceId, at}, worded by the app ("Childcare · Tue 3 Nov", "Ride · …"). No user
+  id. Panel **Messages**: people → a person's chats → the thread.
+- **FR-350 — Chat where the item is.** H1 appointment rows carry Chat (unread) when the room exists;
+  C3 shows Chat next to the other party (not below the feed) and, in the ride section, "Chat with
+  {driver}" for each of my attached rides that has a driver (`AttachedRide.unread`, passenger only).
+- **FR-351 — Ways in.** With `chats`, S1's unread messages are their own line opening Messages, and a
+  chat icon with the unread count sits next to the bell on every header but the map’s top bar (R/D:
+  no room on a 375 px phone beside Keep screen on). Without it: as 2.3.
+- **FR-352 — A past ride opens.** An H1 ride that had a driver opens panel *ride*: when, status,
+  route, the other party, Chat; a completed one its receipt — fare, rating given, tip, paid /
+  collected — with Mark as paid / Collected, Rate and Tip while the server takes them (24 h after the
+  end), read-only after. The H1 ride row shows its tip ("+ 5.00 tip").
+- **FR-353 — "Can you help?"** (`appt_open`) is not sent to the client's own family.
+- **FR-354 — Booking cancelled says why.** `booking_cancelled` carries `reason` = rider |
+  appointment_cancelled | appointment_changed, each with its words; without one the words are neutral.
+- **FR-355 — Notification targets.** Every `appt_*` kind with an appointment id opens that
+  appointment (C3) — declined, cancelled and expired ones too; a candidate takes an open request from
+  C3. Planned only without an id. Bell and push share `pushUrl`.
+- **FR-356 — Held screens and gone rooms.** During a ride (or with an offer card) an appointment link
+  opens C3 over the ride screen, History opens as its panel, Planned / Siosia say "Open Planned after
+  your ride" (a toast). An online driver is asked to go offline as before (History: its panel). A
+  driver merely on standby launched from a link gets the link, not D1. The service worker prefers the
+  app's window over the guide page, else navigates the guide to the link, else opens a window. A chat
+  link whose room is gone says so in one sentence — a ride’s, an appointment’s, or a neutral one for a
+  link that names no room — offers Messages, and stops retrying. Opening another room over an open
+  one starts that chat afresh (no draft or thread of the first).
+- **FR-357 — No reload under the user.** A new version reloads the page only when it is hidden, or on
+  S1 with nothing open and no ride; the screen, panel and argument shown before come back once after
+  the reload (sessionStorage, 10 min) — a panel on the entry the page reloaded on, nothing pushed, so
+  the history keeps one entry per panel. The bell keeps the "new" mark of what was unread when it opened.
+- **FR-358 — Push health.** The push subscription is checked (and re-saved) after boot and on return
+  to the front, at most every 10 min; "Turn on notifications" shows on S1 and Planned too — never after
+  Profile → Turn off on this phone, and it only reads the state (no re-save on every visit).
+
+**Part B — cheap guards and operator jobs** (plan §3.0, §3.1 "Cheap guards"):
+
+- **FR-359 — A requested series is one card.** Planned → To answer shows a requested series once
+  ("Childcare · every week · 8 dates, 3 Nov – 22 Dec"), so its count is the start screen's.
+  **Accept** opens the accept sheet, which says that it accepts every date that fits and declines
+  the clashing ones; **Decline all 8** asks first, naming the number of dates. On the appointment,
+  Decline of a series asks the same; a single request — and the last open date of a series — keeps its
+  one-tap Decline.
+- **FR-360 — Remove ride asks first.** "Remove ride" on an appointment asks like a booking's Cancel
+  and is not offered while that ride is already under way. Switching the appointment panel to another
+  appointment (a bell item, a notification) starts it afresh — no sheet of the previous one survives.
+- **FR-361 — dobry Pancio settles what it showed.** With feature `settleCheck` the app sends the
+  amount and count the dialog showed (`siosia_settle_up(p_party, p_expect_net, p_expect_count)`;
+  the one-argument function stays for older apps). The server locks the items, sums them again and,
+  when either differs, settles nothing and answers `changed`; the app reloads the report and says
+  "The amount changed to X — check and confirm again" (kept by the side, so it survives the reload
+  naming another person of that side; a line gone on the reload says nothing was settled). After a settle the note names the amount and
+  how many items were marked paid, as the server settled them.
+- **FR-362 — Features without a relaunch; links in the invite field.** The app fetches the
+  deployment config again when it comes back to the front (at most every 10 minutes). The invite-code
+  field takes a whole pasted invitation link (up to 300 characters) and uses its token.
+- **FR-363 — Words that say what is true.** The kids, request-kids and session-update hints say who
+  sees them: the person asked and the people in both families (plan §6 decision 7, its alternative:
+  the texts change, the rule does not — not yet confirmed by the owner; the recommended narrowing
+  would come in 2.16). The privacy summaries (guide, USER-GUIDE, the photo hint) say the same of
+  photos. Info tips stay open until closed (FR-190). "Seats: 1", "Characters
+  left: 1", "tomorrow" for a YOLO day one day away, Polish counts in the "label: n" style, dates in
+  the app's locale (no AM/PM), and one Polish word for an appointment: *termin*.
+- **FR-364 — Operator jobs in the repository.** `siosia_retention` deletes the pg_cron run history
+  of Siosia's own jobs (`siosia-*`; other jobs' history stays) older than a day, at most 200,000
+  rows a night, and the migration does it once, at most 50,000 rows (both guarded: no pg_cron, no
+  privilege → a notice; the bound keeps the migration's delete short, since a cancel or a statement
+  timeout would roll the whole file back). The accounts ops script snapshots and restores
+  `appointment_changes` (a test checks every table). The demo's built-in profiles use made-up
+  nicknames (Lena, Marek), made-up places (Plac Defilad 1, Krakowskie Przedmieście 26, Warszawa)
+  and a generic grey Skoda Octavia; the unit-test fixtures use made-up places too (rewriting git
+  history: still the owner's call). The in-app guide (EN, PL) covers accounts and
+  sign-in, proposing a change, Payment, settling up, Messages and past rides.

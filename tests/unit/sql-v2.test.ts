@@ -18,8 +18,8 @@ const U = {
   gone: "00000000-0000-4000-8000-000000000107"
 };
 
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
-const SCHOOL = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
+const SCHOOL = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
 const MIN = 60_000;
 const at = (min: number) => new Date(Date.now() + min * MIN).toISOString();
 
@@ -516,7 +516,7 @@ describe("bounded templates, an isolated sweep, clean places (review C0–C7)", 
   });
 
   it("refuses a place without lng for a request and for My place (C6)", async () => {
-    const noLng = { lat: 52.2504843, label: "Warszawska 269" };
+    const noLng = { lat: 52.2319843, label: "Plac Defilad 1" };
     expect(await errorOf(request(U.client, "siosia", 24 * 60, { place: noLng }))).toBe("bad_input");
     expect(await errorOf(h.call(U.client, "siosia_save_home", [noLng]))).toBe("bad_input");
     expect(await errorOf(h.call(U.client, "siosia_save_home", [{ lng: 20.8, label: "No lat" }]))).toBe("bad_input");

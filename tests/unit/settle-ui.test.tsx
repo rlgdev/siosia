@@ -3,11 +3,11 @@
 
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../src/backend/types";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
-import type { DueLine, Lang, Profile, SettlementView, WeeklyReport } from "../../src/core/types";
+import { ServerError, type DueLine, type Lang, type Profile, type SettlementView, type WeeklyReport } from "../../src/core/types";
 import { I18nProvider } from "../../src/i18n";
 import { DueSection } from "../../src/screens/SettleUp";
 import { AppStore, StoreContext } from "../../src/state/store";
@@ -41,7 +41,7 @@ const report = (due: DueLine[], settlements: SettlementView[]): WeeklyReport => 
   settlements
 });
 
-function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>) {
+function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, deployment = DEFAULT_CONFIG) {
   const store = new AppStore();
   store.backend = backend as Backend;
   (store as unknown as { snap: object }).snap = {
@@ -49,7 +49,7 @@ function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>) {
     phase: "ready",
     lang,
     profile: { ...PROFILE, language: lang },
-    deployment: DEFAULT_CONFIG,
+    deployment,
     cfg: { backend: "supabase" }
   };
   return render(
@@ -81,6 +81,61 @@ describe("settling up on the weekly report (FR-321–324)", () => {
     await userEvent.click(within(ask).getByRole("button", { name: "No" }));
     expect(settleUp).not.toHaveBeenCalled();
     await userEvent.click(within(line).getByTestId("due-settle"));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
+    // 2.15 (FR-361, settleCheck): what the dialog showed goes along; the note says what was settled
+    await waitFor(() => expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 232, count: 3 }));
+    expect(screen.getByTestId("due-note")).toHaveTextContent("Settled PLN 232.00 · 3 marked paid. Roman, Anna got a notification.");
+  });
+
+  it("2.15: the amount changed meanwhile → nothing settled, the report reloads and names the new amount (EN, PL)", async () => {
+    const settleUp = vi.fn(async (): Promise<{ count: number; net: number }> => {
+      throw new ServerError("changed");
+    });
+    /** The report panel in small: onChanged reloads it (here: the fresh numbers). */
+    function Holder({ fresh }: { fresh: DueLine }) {
+      const [r, setR] = useState(report([LINE], []));
+      return <DueSection report={r} onChanged={async () => setR(report([fresh], []))} />;
+    }
+    const fresh = { ...LINE, theyOwe: { services: 260, rides: 0 }, net: 242, count: 4 };
+    const view = setup("en", <Holder fresh={fresh} />, { settleUp });
+    await userEvent.click(screen.getByTestId("due-settle"));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
+    await waitFor(() => expect(screen.getByTestId("due-changed")).toHaveTextContent("The amount changed to PLN 242.00 (4 unpaid) — check and confirm again."));
+    expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 232, count: 3 });
+    expect(screen.queryByTestId("due-note")).toBeNull();
+    view.unmount();
+
+    setup("pl", <Holder fresh={fresh} />, { settleUp });
+    await userEvent.click(screen.getByTestId("due-settle"));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
+    await waitFor(() => expect(screen.getByTestId("due-changed")).toHaveTextContent(/^Kwota zmieniła się na 242,00.+\(niezapłacone: 4\) — sprawdź i potwierdź jeszcze raz\.$/));
+  });
+
+  it("2.15: the explanation stays when the reload names another person of that side (the line's party changes), and says so when the line is gone", async () => {
+    const settleUp = vi.fn(async (): Promise<{ count: number; net: number }> => {
+      throw new ServerError("changed");
+    });
+    function Holder({ fresh }: { fresh: DueLine[] }) {
+      const [r, setR] = useState(report([LINE], []));
+      return <DueSection report={r} onChanged={async () => setR(report(fresh, []))} />;
+    }
+    // Mum's appointment is now the newest: the family's line names her.
+    const view = setup("en", <Holder fresh={[{ ...LINE, party: "pub-anna", net: 352, count: 4 }]} />, { settleUp });
+    await userEvent.click(screen.getByTestId("due-settle"));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
+    await waitFor(() => expect(screen.getByTestId("due-changed")).toHaveTextContent("The amount changed to PLN 352.00 (4 unpaid)"));
+    view.unmount();
+    // The line went away on the reload (a race with the other side): a sentence says nothing was settled.
+    setup("pl", <Holder fresh={[]} />, { settleUp });
+    await userEvent.click(screen.getByTestId("due-settle"));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
+    await waitFor(() => expect(screen.getByTestId("due-changed-gone")).toHaveTextContent("Nic nie rozliczono z: Roman, Anna"));
+  });
+
+  it("2.15: a database without settleCheck gets the one-argument call (V89)", async () => {
+    const settleUp = vi.fn(async () => ({ count: 3, net: 232 }));
+    setup("en", <DueSection report={report([LINE], [])} onChanged={() => {}} />, { settleUp }, { ...DEFAULT_CONFIG, features: ["chats"] });
+    await userEvent.click(screen.getByTestId("due-settle"));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
     await waitFor(() => expect(settleUp).toHaveBeenCalledWith("pub-roman"));
     expect(screen.getByTestId("due-note")).toHaveTextContent("Settled. Roman, Anna got a notification.");

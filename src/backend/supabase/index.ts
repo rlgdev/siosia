@@ -19,6 +19,7 @@ import {
   type ChatMessage,
   type ChatRoom,
   type ChatThread,
+  type ChatEntry,
   type ContractInput,
   type ContractView,
   type DeploymentConfig,
@@ -627,6 +628,10 @@ export class SupabaseBackend implements Backend {
   chat(room: ChatRoom, markRead = false) {
     return this.rpc<ChatThread>("siosia_chat", { p_room: room, p_mark_read: markRead });
   }
+  /** 2.15 (FR-349): only called once siosia_config advertises "chats" (V89). */
+  chats() {
+    return this.rpc<ChatEntry[]>("siosia_chats");
+  }
   // ---------- 2.5: session updates and heading home ----------
 
   updates(appointmentId: string, seen = false) {
@@ -707,7 +712,10 @@ export class SupabaseBackend implements Backend {
     return this.rpc<{ net: number }>("siosia_remind_payment", { p_party: party });
   }
 
-  settleUp(party: string) {
+  settleUp(party: string, expect?: { net: number; count: number }) {
+    // 2.15 (FR-361): the checked form only when asked (feature settleCheck); an older database keeps the one-argument one.
+    if (expect)
+      return this.rpc<{ count: number; net: number }>("siosia_settle_up", { p_party: party, p_expect_net: expect.net, p_expect_count: expect.count });
     return this.rpc<{ count: number; net: number }>("siosia_settle_up", { p_party: party });
   }
 

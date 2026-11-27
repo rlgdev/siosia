@@ -459,12 +459,12 @@ describe("master profiles (shared rider link, fixed fare)", () => {
     const ROLES = [
       {
         id: "toria", token: "tok-toria-0123456789", nickname: "Toria", icon: null, fixedFare: 18, role: "rider" as const,
-        pickup: { lat: 52.2504843, lng: 20.8253459, label: "Warszawsa 269, Stare Babice" },
-        dropoff: { lat: 52.2663135, lng: 20.814317, label: "Husarska 16, Lipków" }
+        pickup: { lat: 52.2318, lng: 21.006, label: "Plac Defilad 1, Warszawa" },
+        dropoff: { lat: 52.24, lng: 21.017, label: "Krakowskie Przedmieście 26, Warszawa" }
       },
       {
         id: "roman", token: "tok-roman-0123456789", nickname: "Roman", icon: "taycan-ct-green", fixedFare: 18, role: "driver" as const,
-        vehicle: { make: "Porsche", model: "Taycan Cross Turismo", colour: "Green", seats: 4 }
+        vehicle: { make: "Skoda", model: "Octavia", colour: "Grey", seats: 4 }
       },
       {
         id: "plated", token: "tok-plated-0123456789", nickname: "Plated", icon: null, fixedFare: null, role: "driver" as const,
@@ -474,16 +474,16 @@ describe("master profiles (shared rider link, fixed fare)", () => {
     const R = <T>(fn: (e: Engine) => T): T => fn(new Engine(db, { ...CFG, masters: ROLES }, now));
     expect(R((e) => e.joinMaster("t1", "tok-toria-0123456789", "dev-t1", "pl"))).toMatchObject({
       nickname: "Toria", masterRole: "rider", fixedFare: 18, masterVehicle: null,
-      defaultPickup: { label: "Warszawsa 269, Stare Babice" }, defaultDropoff: { label: "Husarska 16, Lipków" }
+      defaultPickup: { label: "Plac Defilad 1, Warszawa" }, defaultDropoff: { label: "Krakowskie Przedmieście 26, Warszawa" }
     });
     // Roman: driver only — no fixed fare, no default places; the preset car without a plate.
     expect(R((e) => e.joinMaster("r1", "tok-roman-0123456789", "dev-r1", "pl"))).toMatchObject({
       nickname: "Roman", masterRole: "driver", icon: "taycan-ct-green", fixedFare: null, defaultPickup: null,
-      masterVehicle: { make: "Porsche", model: "Taycan Cross Turismo", colour: "Green", seats: 4 }
+      masterVehicle: { make: "Skoda", model: "Octavia", colour: "Grey", seats: 4 }
     });
     expect(code(() => R((e) => e.requestRide("r1", trip(5, 10))))).toBe("driver_only");
     expect(code(() => R((e) => e.setOnline("r1", true)))).toBe("no_vehicle"); // the phone adds the plate once
-    R((e) => e.saveVehicle("r1", { make: "Porsche", model: "Taycan Cross Turismo", colour: "Green", plate: "wx 5555", seats: 4 }));
+    R((e) => e.saveVehicle("r1", { make: "Skoda", model: "Octavia", colour: "Grey", plate: "wx 5555", seats: 4 }));
     // Toria rides at the fixed fare; Roman takes it and she sees his icon, car and plate.
     const ride = R((e) => e.requestRide("t1", trip(30, 45)));
     expect(ride.fare).toBe(18);

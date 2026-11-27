@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { formatMoney } from "../core/fare";
 import { Icon } from "./Icon";
+import { MessagesButton } from "./MessagesButton";
 import { NotificationsBell } from "./Notifications";
 import type { RatingSummary } from "../core/types";
 import { errorMessage, useI18n } from "../i18n";
@@ -134,6 +135,8 @@ export function TopBar({ title, right, onBack }: { title: string; right?: ReactN
       <h1 className="topbar-title">{title}</h1>
       {app.cfg?.backend === "mock" && <span className="badge badge-demo">DEMO</span>}
       {right}
+      {/* 2.15: no Messages icon here — on a 375 px phone it squeezed the Keep-screen-on pill to
+          nothing; over the map the chat is on the ride's own card, the bell and S1 lead to the rest. */}
       <NotificationsBell />
     </header>
   );
@@ -150,6 +153,7 @@ export function Page({ title, children, testId }: { title: string; children: Rea
           <Icon name="back" />
         </button>
         <h1>{title}</h1>
+        <MessagesButton />
         <NotificationsBell />
         <button type="button" className="icon-btn page-menu" aria-label={t("common.menu")} onClick={() => store.openPanel("profile")}>
           <Icon name="menu" />
@@ -169,6 +173,7 @@ export function Panel({ title, children, onClose }: { title: string; children: R
           <Icon name="back" />
         </button>
         <h2>{title}</h2>
+        <MessagesButton />
         <NotificationsBell />
       </header>
       <div className="panel-body">{children}</div>

@@ -103,7 +103,7 @@ export function ReportPanel() {
               </strong>
             </div>
           </div>
-          <DueSection report={shown} onChanged={() => void load()} />
+          <DueSection report={shown} onChanged={load} />
           {!hasAny(shown.spent) && !hasAny(shown.earned) ? (
             <p className="muted" data-testid="report-empty">
               {t("report.empty")}

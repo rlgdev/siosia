@@ -5,10 +5,14 @@
 // opens the same list as a panel.
 // 2.14 (FR-339): a done appointment with a pending change of its length shows the change chip.
 // 2.14.2 (FR-348): a done appointment's row shows its total with the tip ("120.00 + 20.00 tip").
+// 2.15 (FR-350, FR-352): an appointment with a chat has its Chat button (with the unread count) on
+// the row; a ride that had a driver opens (its receipt, actions while they run, its chat) and shows
+// its tip ("12.00 + 5.00 tip").
 
 import { Icon } from "../components/Icon";
 import { useCallback, useEffect, useState } from "react";
-import { changeChip, otherName, partyText, statusChip } from "../components/apptWords";
+import { apptRoom, changeChip, otherName, partyText, statusChip } from "../components/apptWords";
+import { ChatButton } from "../components/ChatSheet";
 import { HistoryFeed } from "../components/SessionFeed";
 import { Money, Page, Panel } from "../components/ui";
 import { formatMoney } from "../core/fare";
@@ -127,6 +131,7 @@ function AppointmentRow({ a }: { a: AppointmentView }) {
   // An open request that nobody took reads so (V37); the other endings keep their words.
   const word = status === "expired" ? statusChip(a, lang, t).text : t(`appt.status.${status}` as MessageKey);
   const change = changeChip(a, t);
+  const room = apptRoom(a);
   return (
     <li className="history-item" data-testid="history-appointment">
       <button type="button" className="planned-open" onClick={() => store.openPanel("appointment", a.id)}>
@@ -164,10 +169,15 @@ function AppointmentRow({ a }: { a: AppointmentView }) {
           </span>
         )}
       </button>
-      {canRate && (
-        <button type="button" className="btn btn-secondary btn-small" onClick={() => store.openPanel("appointment", a.id)} data-testid="history-rate">
-          {t("history.rate", { name: otherName(a, t) })}
-        </button>
+      {(canRate || room) && (
+        <div className="row wrap">
+          {room && <ChatButton room={room} unread={a.unread} small />}
+          {canRate && (
+            <button type="button" className="btn btn-secondary btn-small" onClick={() => store.openPanel("appointment", a.id)} data-testid="history-rate">
+              {t("history.rate", { name: otherName(a, t) })}
+            </button>
+          )}
+        </div>
       )}
       {a.updateCount > 0 && <HistoryFeed a={a} />}
     </li>
@@ -175,22 +185,49 @@ function AppointmentRow({ a }: { a: AppointmentView }) {
 }
 
 function RideRow({ r }: { r: RideView }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const store = useStore();
   const date = useDate();
-  return (
-    <li className="history-item" data-testid="history-ride">
-      <div className="row spread">
+  const body = (
+    <>
+      <span className="row spread">
         <small className="muted">{date(r.scheduledFor ?? r.requestedAt)}</small>
         <span className={`status status-${r.status}`}>{t(`status.${r.status}` as MessageKey)}</span>
-      </div>
+      </span>
       <strong>
         <Icon name="car" className="ico-inline" /> {t(r.role === "driver" ? "history.drove" : "history.rode")}
       </strong>
       <Route r={r} />
-      <div className="row spread">
+      <span className="row spread">
         <small className="muted">{r.role === "driver" ? r.rider.nickname : (r.driver?.nickname ?? "")}</small>
-        <Money amount={r.fare} currency={r.currency} />
-      </div>
+        <span>
+          <Money amount={r.fare} currency={r.currency} />
+          {/* 2.15: the tip on top, as on an appointment's row */}
+          {r.tip != null && r.tip > 0 && (
+            <small className="muted" data-testid="history-ride-tip">
+              {" "}
+              {t("payment.plusTip", { amount: formatMoney(r.tip, r.currency, locale) })}
+            </small>
+          )}
+        </span>
+      </span>
+    </>
+  );
+  // 2.15 (FR-352): a ride that had a driver opens — its receipt and its chat; one without stays a line.
+  return (
+    <li className="history-item" data-testid="history-ride">
+      {r.driver ? (
+        <button type="button" className="planned-open" onClick={() => store.openPanel("ride", r.id)} data-testid="history-ride-open">
+          {body}
+        </button>
+      ) : (
+        <div className="stack">{body}</div>
+      )}
+      {r.driver && (
+        <div className="row wrap">
+          <ChatButton room={`ride:${r.id}`} unread={r.unread} small />
+        </div>
+      )}
     </li>
   );
 }

@@ -56,7 +56,7 @@ function fmtLocal(v: string, locale: string): string {
 }
 
 export function RiderHome(p: Props) {
-  const { t, lang } = useI18n();
+  const { t, locale } = useI18n();
   const fixed = useApp().profile?.fixedFare ?? null;
   const canRequest = !!p.pickup && !!p.dropoff && !!p.est && !p.est.loading && !p.blockReason && !p.busy;
   return (
@@ -155,7 +155,7 @@ export function RiderHome(p: Props) {
         </>
       ) : (
         <button type="button" className="btn btn-primary btn-block" disabled={!canRequest || !p.laterValid} onClick={p.onBook} data-testid="book-ride">
-          {p.laterValid ? t("book.submit", { time: fmtLocal(p.laterAt, lang) }) : t("book.pickTime", { min: p.minLeadMin })}
+          {p.laterValid ? t("book.submit", { time: fmtLocal(p.laterAt, locale) }) : t("book.pickTime", { min: p.minLeadMin })}
         </button>
       )}
     </Sheet>

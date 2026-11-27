@@ -148,6 +148,8 @@ export interface PushParams {
   /** 2.14: change kind ("move" | "length") and, for a driver, whether the booking was dropped. */
   change?: string;
   dropped?: boolean;
+  /** 2.15 (FR-354): why a booking was cancelled — "rider", "appointment_cancelled", "appointment_changed" (none = neutral words). */
+  reason?: string;
 }
 
 export interface PushText {
@@ -273,7 +275,7 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     booking_new: ["New booking {when}", "{pickup} → {dropoff}. Take it in Siosia → Booked rides."],
     booking_taken: ["{driver} will drive you", "Your ride {when} has a driver."],
     booking_released: ["Your booking needs a new driver", "{when}: we offer it to other drivers again."],
-    booking_cancelled: ["Booking cancelled", "{when} from {pickup} was cancelled by the rider."],
+    booking_cancelled: ["Booking cancelled", "{when} from {pickup} was cancelled."],
     time_to_go: ["Time to go", "Pickup {time}: {rider} at {pickup}. Open Siosia."],
     driver_coming: ["{driver} is on the way", "Your driver is heading to the pickup."],
     driver_departed: ["{driver} has set off", "The car is moving towards your pickup — see it on the map."],
@@ -325,7 +327,7 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} → {dropoff}. Weź ją w Siosi → Rezerwacje."],
     booking_taken: ["{driver} Cię zawiezie", "Twój kurs {when} ma kierowcę."],
     booking_released: ["Rezerwacja szuka nowego kierowcy", "{when}: proponujemy ją ponownie innym kierowcom."],
-    booking_cancelled: ["Rezerwacja anulowana", "{when} z {pickup} — pasażer anulował."],
+    booking_cancelled: ["Rezerwacja anulowana", "{when} z {pickup} — rezerwacja anulowana."],
     time_to_go: ["Czas jechać", "Odbiór {time}: {rider}, {pickup}. Otwórz Siosię."],
     driver_coming: ["{driver} jest w drodze", "Kierowca jedzie do miejsca odbioru."],
     driver_departed: ["{driver} ruszył(a)", "Auto jedzie do Twojego miejsca odbioru — zobacz je na mapie."],
@@ -346,8 +348,8 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     chat_message: ["{sender}", "{text}"],
     session_update: ["{sender}{about}", "{update}"],
     client_coming: ["{client} wraca do domu", "Za około {minutes} min — na miejscu ok. {eta}."],
-    family_invite: ["{sender} zaprasza Cię do rodziny", "Wspólne dzieci i wizyty. Otwórz Siosię, aby dołączyć."],
-    family_joined: ["{sender} dołącza do Twojej rodziny", "Widzicie teraz nawzajem swoje dzieci i wizyty."],
+    family_invite: ["{sender} zaprasza Cię do rodziny", "Wspólne dzieci i terminy. Otwórz Siosię, aby dołączyć."],
+    family_joined: ["{sender} dołącza do Twojej rodziny", "Widzicie teraz nawzajem swoje dzieci i terminy."],
     contract_proposed: ["{sender} proponuje umowę", "Stawki za godzinę: zaakceptuj lub odrzuć w Siosi."],
     contract_accepted: ["{sender} akceptuje umowę", "Stawki obowiązują dla nowych próśb."],
     contract_declined: ["{sender} odrzuca umowę", "Nic się nie zmienia; możesz zaproponować inne stawki."],
@@ -424,6 +426,20 @@ const DROPPED_TEXTS: Record<Lang, [string, string]> = {
   pl: ["Rezerwacja nie jest już Twoja", "{when} z {pickup}: nowy termin koliduje z Twoimi innymi planami, więc wraca do innych kierowców."]
 };
 
+/** 2.15 (FR-354): a cancelled booking says why, when the sender knew (older rows: the neutral words). */
+const CANCELLED_TEXTS: Record<Lang, Record<string, [string, string]>> = {
+  en: {
+    rider: ["Booking cancelled", "{when} from {pickup} was cancelled by the rider."],
+    appointment_cancelled: ["Booking cancelled", "{when} from {pickup}: the appointment it was for was cancelled."],
+    appointment_changed: ["Booking cancelled", "{when} from {pickup}: the appointment was changed and the new pickup is too soon, so the ride is off."]
+  },
+  pl: {
+    rider: ["Rezerwacja anulowana", "{when} z {pickup} — pasażer anulował."],
+    appointment_cancelled: ["Rezerwacja anulowana", "{when} z {pickup}: termin, na który był ten kurs, został odwołany."],
+    appointment_changed: ["Rezerwacja anulowana", "{when} z {pickup}: termin zmieniono, a nowa godzina odbioru jest zbyt bliska, więc kurs odpada."]
+  }
+};
+
 /** 2.11 (FR-323): what a dobry Pancio did, for the side that did not press it. */
 const SETTLED: Record<Lang, Record<"received" | "paid" | "even", (total: string) => string>> = {
   en: {
@@ -455,7 +471,8 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
   // "No answer from " or "With  · " (V37).
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || (!params.provider && params.role !== "provider"));
   const [title, body] =
-    (open ? OPEN_TEXTS[l][kind] : undefined) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : undefined) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+    (open ? OPEN_TEXTS[l][kind] : undefined) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : undefined) ??
+    (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : undefined) ?? TEXTS[l][kind] ?? UNKNOWN[l];
   const ms = toMs(params.at);
   const series =
     !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
@@ -527,7 +544,7 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     remaining:
       params.left !== undefined && params.from !== undefined
         ? l === "pl"
-          ? ` Od ${dayMonth(toMs(params.from), l, tz)}, ${params.left} ${params.left === 1 ? "termin" : "pozostałe"}.`
+          ? ` Pozostałe terminy od ${dayMonth(toMs(params.from), l, tz)}: ${params.left}.`
           : ` From ${dayMonth(toMs(params.from), l, tz)}, ${params.left} left.`
         : ""
   };
@@ -576,8 +593,9 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
 /**
  * Where a notification opens (the push's URL and the bell's link, 2.9 FR-312): a chat its thread, an
  * appointment's update, notice, summary or tip that appointment (C3), family and contract news the
- * Family panel, a weekly report its week, other appointment and booking news Planned, a ride tip
- * History; anything else the app's start ("./": the ride in progress, if any).
+ * Family panel, a weekly report its week, every other appointment kind that appointment (2.15),
+ * booking news Planned, a ride tip History; anything else the app's start ("./": the ride in
+ * progress, if any).
  */
 export function pushUrl(kind: PushKind, params?: PushParams, appointmentId?: string | null): string {
   if (kind === "chat_message") return params?.room ? `./?chat=${params.room}` : "./";
@@ -597,5 +615,9 @@ export function pushUrl(kind: PushKind, params?: PushParams, appointmentId?: str
   if (kind === "sign_in") return "./?open=account";
   // 2.12.3: a reaction opens what it is on — the thread (a room), else the appointment's feed (C3).
   if (kind === "reaction") return params?.room ? `./?chat=${params.room}` : appointmentId ? `./?appointment=${appointmentId}` : "./";
-  return kind.startsWith("appt_") || kind.startsWith("booking_") ? "./?open=planned" : "./";
+  // 2.15 (FR-355, V100): every other appointment kind opens that appointment (C3) — a declined,
+  // cancelled or expired one too, which Planned no longer lists; a candidate of an open request takes
+  // it from there (I can do it). Planned only without an id; booking news stays on Planned.
+  if (kind.startsWith("appt_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
+  return kind.startsWith("booking_") ? "./?open=planned" : "./";
 }

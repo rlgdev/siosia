@@ -165,6 +165,8 @@ export interface AttachedRide {
   dropoff?: Place;
   fare?: number;
   currency?: string;
+  /** 2.15 (FR-350): the passenger's unread messages in this ride's room (once it has a driver; mine only). */
+  unread?: number;
 }
 
 export interface RideTemplate {
@@ -614,7 +616,8 @@ export interface DeploymentConfig {
 
 /** The parts of the app that need a newer database (see DeploymentConfig.features). */
 /** 2.14: changes = change proposals (appointment_changes, siosia_propose_change …); 2.14.1: pastMoves = moves into the past (FR-342). */
-export type ServerFeature = "customPrice" | "reactions" | "changes" | "pastMoves";
+/** 2.15: chats = the Messages list (siosia_chats, FR-349). */
+export type ServerFeature = "customPrice" | "reactions" | "changes" | "pastMoves" | "chats" | "settleCheck";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);
@@ -782,6 +785,40 @@ export interface ChatThread {
 
 /** Unread counts per room the viewer belongs to (badges). */
 export type ChatUnread = Record<string, number>;
+
+/**
+ * 2.15 (FR-349, V99): what a room is about — an appointment (its service and start) or a ride (its
+ * booked or request time). The app words it in the viewer's language ("Childcare · Tue 3 Nov").
+ */
+export interface ChatTopic {
+  kind: "appt" | "ride";
+  /** The appointment's catalog entry (null for a ride). */
+  serviceId: string | null;
+  /** The appointment's start, the ride's booked pickup (else when it was requested). */
+  at: number;
+}
+
+/** 2.15: one room of a person in the Messages list. */
+export interface ChatRoomEntry {
+  room: ChatRoom;
+  topic: ChatTopic;
+  /** The newest message in it. */
+  at: number;
+  unread: number;
+  /** Sending still allowed (live, or within 24 h after the end). */
+  open: boolean;
+}
+
+/** 2.15 (FR-349): one person I have threads with — every room with them (all their phones), newest first. */
+export interface ChatEntry {
+  /** Their public id (null once their profile is gone) — never a user id. */
+  party: string | null;
+  other: PublicParty;
+  /** Unread over all their rooms. */
+  unread: number;
+  last: { text: string; at: number; mine: boolean; room: ChatRoom; topic: ChatTopic };
+  rooms: ChatRoomEntry[];
+}
 
 /** 2.5 (FR-230): one session update as a party sees it. */
 export interface SessionUpdate {
@@ -1047,7 +1084,9 @@ export type ServerErrorCode =
   | "code_wait"
   // 2.14 change proposals
   | "no_change"
-  | "ride_started";
+  | "ride_started"
+  // 2.15 dobry Pancio checks what the dialog showed
+  | "changed";
 
 export class ServerError extends Error {
   readonly code: ServerErrorCode;

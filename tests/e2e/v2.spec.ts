@@ -145,7 +145,10 @@ test("a weekly series: one request, three dates on both sides; All remaining can
   await expect(toria.getByTestId("series-marker").first()).toHaveText("↻ every week · 1/3");
 
   await ewa.getByTestId("start-planned").click();
-  await expect(ewa.getByTestId("to-answer")).toContainText("To answer (3)", { timeout: 8000 });
+  // 2.15 (APT-1): a requested series is ONE To answer card that counts once.
+  await expect(ewa.getByTestId("to-answer")).toContainText("To answer (1)", { timeout: 8000 });
+  await expect(ewa.getByTestId("to-answer")).toContainText("every week · 3 dates");
+  await expect(ewa.getByTestId("answer-decline-all")).toHaveText("Decline all 3");
   await ewa.getByTestId("answer-accept").first().click();
   await ewa.getByTestId("accept-confirm").click();
   await expect(ewa.getByTestId("appt-status")).toHaveText("Confirmed");
@@ -220,7 +223,7 @@ test("an open request: nobody offers Learning → Anyone who can → Ewa sees it
   await expect(toria.getByTestId("request-open-note")).toContainText("Everyone in the group sees this request");
   // The place by address search — inside the request form, this used to submit the whole page (B7).
   await toria.getByTestId("request-place-search").click();
-  await toria.getByTestId("request-place-query").fill("Husarska 16, Lipków");
+  await toria.getByTestId("request-place-query").fill("Krakowskie Przedmieście 26, Warszawa");
   await toria.getByTestId("request-place-go").click();
   await expect(toria.getByTestId("request-form")).toBeVisible(); // still here: nothing was submitted
   await toria.getByTestId("request-place-here").click(); // the geocoder is blocked in e2e: Here gives the pin
@@ -253,18 +256,18 @@ test("an open request: nobody offers Learning → Anyone who can → Ewa sees it
   await expect(toria.getByTestId("push-toast")).toContainText("Ewa", { timeout: 8000 });
 });
 
-test("the car icon picks the car's colour: the Roman link → plate → Red → his icon and car are red, for riders too (FR-170)", async ({ context }) => {
+test("the car icon picks the car's colour: the Marek link → plate → Red → his icon and car are red, for riders too (FR-170)", async ({ context }) => {
   await isolate(context);
   const roman = await context.newPage();
-  await roman.goto("/?launch=0&robots=0&siosia=0#master=demo-roman");
+  await roman.goto("/?launch=0&robots=0&siosia=0#master=demo-driver");
   await roman.bringToFront(); // GPS for going online
-  await expect(roman.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Roman.");
+  await expect(roman.getByTestId("link-toast")).toHaveText("This phone now uses the shared profile Marek.");
   await roman.getByTestId("start-siosia").click();
   await roman.getByTestId("catalog-drive").click();
   await roman.getByLabel("Plate").fill("WX 5555");
   await roman.getByRole("button", { name: "Save" }).click();
   const chip = roman.getByTestId("master-chip");
-  await expect(chip.getByRole("img", { name: "Green Taycan Cross Turismo" })).toBeVisible();
+  await expect(chip.getByRole("img", { name: "Car" })).toBeVisible();
   await expect(chip.getByTestId("car-icon")).toHaveAccessibleName("Change car colour");
 
   await chip.getByTestId("car-icon").click();
@@ -272,16 +275,16 @@ test("the car icon picks the car's colour: the Roman link → plate → Red → 
   await expect(sheet.getByTestId("paint-red")).toHaveText("Red");
   await sheet.getByTestId("paint-red").click();
   await expect(sheet).toHaveCount(0);
-  const icon = chip.getByRole("img", { name: "Red Taycan Cross Turismo" });
+  const icon = chip.getByRole("img", { name: "Red car" });
   await expect(icon.locator('[data-part="body"]')).toHaveAttribute("fill", "#c62828");
-  await expect(roman.getByTestId("vehicle-line")).toHaveText("Red Porsche Taycan Cross Turismo · WX 5555");
+  await expect(roman.getByTestId("vehicle-line")).toHaveText("Red Skoda Octavia · WX 5555");
 
   // Saved with the car: after a reload S1's icon is red too, and so is the form's colour.
   await roman.reload();
   await expect(roman.getByTestId("car-icon").locator('[data-part="body"]')).toHaveAttribute("fill", "#c62828");
   await roman.getByTestId("start-siosia").click();
   await roman.getByTestId("catalog-drive").click();
-  await expect(roman.getByTestId("vehicle-line")).toContainText("Red Porsche");
+  await expect(roman.getByTestId("vehicle-line")).toContainText("Red Skoda");
   await roman.bringToFront();
   await roman.getByTestId("toggle-online").click();
   await expect(roman.getByTestId("driver-state")).toHaveText("Online");
@@ -295,8 +298,8 @@ test("the car icon picks the car's colour: the Roman link → plate → Red → 
   await expect(roman.getByTestId("offer-card")).toBeVisible({ timeout: 5000 });
   await roman.getByTestId("accept-offer").click();
   const card = rider.getByTestId("driver-card");
-  await expect(card).toContainText("Red Porsche Taycan Cross Turismo");
-  await expect(card.getByRole("img", { name: "Red Taycan Cross Turismo" }).locator('[data-part="body"]')).toHaveAttribute("fill", "#c62828");
+  await expect(card).toContainText("Red Skoda Octavia");
+  await expect(card.getByRole("img", { name: "Red car" }).locator('[data-part="body"]')).toHaveAttribute("fill", "#c62828");
 });
 
 // ---------- 2.3: kids, photos, chat ----------

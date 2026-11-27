@@ -71,9 +71,9 @@ Cancel any time before the trip starts (☰ isn't needed — *Cancel ride* on th
 after the driver has arrived counts as a late cancellation (no fee).
 
 **Got a master-profile link?** Open it on your phone: you use that shared profile straight away —
-no invite code, no nickname. A **rider** link (e.g. *Toria*) opens *Ride* with the usual pickup
+no invite code, no nickname. A **rider** link (e.g. *Lena*) opens *Ride* with the usual pickup
 and destination already filled in, and every ride costs the fixed fare shown under the name. A
-**driver** link (e.g. *Roman*) opens *Drive* with the car already filled in — add the plate once
+**driver** link (e.g. *Marek*) opens *Drive* with the car already filled in — add the plate once
 and go online. If your phone already has its own profile, Siosia asks first — saying yes replaces
 it on that phone.
 
@@ -175,8 +175,10 @@ pick you up there. Only you see it.
    in Siosia. (Rides are offered by adding a car and going online, not here.)
 2. A request arrives as a notification and in **Planned → To answer**. **Accept** — and tick
    *I need a ride there / back* if you go by car — or **Decline**.
-3. A repeating request is answered as a whole: Accept confirms every date that fits your schedule
-   and declines the clashing ones; both of you see which.
+3. A repeating request is answered as a whole and shows as **one card** in To answer (*every week ·
+   8 dates, 3 Nov – 22 Dec*): Accept confirms every date that fits your schedule and declines the
+   clashing ones; both of you see which. **Decline all 8** (and Decline on the appointment of a
+   series) asks first, naming how many dates; a single request is declined with one tap.
 4. **Open requests.** When someone asks *Anyone who can* (or for a service nobody offers yet),
    every member gets *Can you help?* and sees it in **Planned → You could help (N)** — the
    service, time, who asks, place and note. Tap **I can do it** (and tick a ride if you need one):
@@ -187,13 +189,15 @@ pick you up there. Only you see it.
 ## Reminders, changes and rating
 
 - Both sides get a reminder **a day** and **two hours** before, with the place, the other person
-  and every ride — *Ride there: Roman ✓* or *no driver yet*. Without notifications **Planned**
+  and every ride — *Ride there: Marek ✓* or *no driver yet*. Without notifications **Planned**
   shows the same (*Tomorrow*, *In 2 h*, the status and the ride lines).
 - The rides of a repeating appointment are booked as each date comes within 30 days (*booked when
   within 30 days*).
 - Either side can **Cancel** until the start; on a repeating one *This one* or *All remaining*.
   The other side is told, the rides booked for it are cancelled, and nothing is counted against
   anyone.
+- *Remove ride there / back* on an appointment cancels that booking after a *Yes*; a ride already
+  on its way (looking for a driver, or with its driver coming or driving) has no Remove.
 - When it's done, both may give 1–5 stars within 24 hours (in **History**).
 
 ## Moving or changing an appointment
@@ -241,9 +245,10 @@ is a copy: **it doesn't update by itself** — open the link again after a chang
 ## Your kids
 
 ☰ → **My kids**: add a child's first name, optionally a photo, year of birth and a note (allergies,
-what helps). Only you see this list. When you ask for *Childcare* (or any help), tick the kids it
-is about; the person who takes it sees their names, photos, ages and notes — nobody else does
-(someone deciding whether to take an open request sees only "2 kids", and a driver sees nothing).
+what helps). Only you and your family see this list. When you ask for *Childcare* (or any help),
+tick the kids it is about; the person who takes it and the people in both your families see their
+names, photos, ages and notes — nobody else does (someone deciding whether to take an open request
+sees only "2 kids", and a driver sees nothing).
 After the appointment, the person who helped can give each kid 1–5 stars with a few words; you see
 every rating on the kid's card, and the next person who looks after that kid sees the stars.
 
@@ -251,7 +256,8 @@ every rating on the kid's card, and the next person who looks after that kid see
 
 ☰ → tap the circle next to your nickname to add a photo from the camera or the gallery; the same
 on each kid's card. Photos are shrunk on your phone before they leave it, are shown only to the
-people you ride or plan with, and can be removed any time.
+people you ride or plan with and the people in both your families (kids’ and session photos
+too), and can be removed any time.
 
 ## Chat
 
@@ -265,6 +271,17 @@ again to take it back, or another one to change it. The other person sees it at 
 notification the first time you react to a message (not when you change it). Each of you has one
 reaction per message.
 
+**Messages and past rides (2.15).** The speech-bubble icon next to the bell (and the "new messages"
+line on the start screen) opens **Messages**: everyone you have chatted with, newest first, with the
+last line, what it was about ("Childcare · Tue 3 Nov", "Ride · …") and how many are unread. Tap a
+person to see each appointment or ride you talked about, and tap one to open its chat — also after
+it ended (then read-only). In **History** every appointment with a chat has its Chat button, and a
+ride that had a driver opens: the receipt, the rating you gave, the tip, paid or not, and its chat.
+For 24 hours after the ride you can still mark it paid, rate and tip there. On an appointment, the
+Chat button sits next to the other person's name, and a ride you booked for it has "Chat with
+{driver}" as soon as a driver took it. A chat whose ride got another driver, or whose booking was
+given back, says so and points to Messages.
+
 ## Session updates and heading home
 
 During childcare (or a lesson) the person with the kids can post short **session updates** — a line
@@ -272,7 +289,8 @@ and, if they like, a photo — about everyone or about one kid: open the appoint
 *Session updates* section. You get a notification for each one (unless you are already looking at
 it) and see them live; you can answer there too. The section opens 30 minutes before the start and
 takes posts until 7 days after the end; afterwards it stays under the appointment in History,
-read-only. Only the two of you see it, and each of you can delete your own posts.
+read-only. The two of you and the people in both your families see it, and each of you can delete
+your own posts.
 
 You can **react** to every update — a photo included — with the same ☺ as in the chat (while the
 section takes posts); its author is told once. **Save a photo**: tap it to see it full size, then
@@ -289,15 +307,15 @@ the minutes yourself. Repeating it updates the estimate.
 **Family.** ☰ Profile → **Family & contracts** → *Invite someone*: pick a person who already uses
 Siosia (your partner, say). They get a notification and a line on the start screen and tap *Join*.
 From then on you share the kids (either of you edits them and attaches them to a request) and you
-see each other's appointments in Planned and History, marked with whose they are ("Roman with
-Toria"). You can read and add to the session updates of each other's childcare, but cancelling,
+see each other's appointments in Planned and History, marked with whose they are ("Marek with
+Lena"). You can read and add to the session updates of each other's childcare, but cancelling,
 answering, rating and the chat stay with whoever made the appointment. Anyone may *Leave the family*;
 their own kids go with them. A family has at most 6 people.
 
 **Contracts.** In the same place, *Propose a contract*: the person who looks after your kids and a
 rate per hour for each service (childcare 40 PLN/h, say), or — if you offer services — the family
 you work for. It binds once the other side taps *Accept*. Every new request between your family and
-that person then takes the contract's rate ("Contract rate with Toria: 40.00 PLN/h" on the request
+that person then takes the contract's rate ("Contract rate with Lena: 40.00 PLN/h" on the request
 form); requests already sent keep their price — except those still without one, which take the
 contract's rate when it becomes active. *Propose new rates* replaces it once accepted; either
 side may *End contract*.
@@ -368,13 +386,16 @@ nanny somewhere sees those rides next to the childcare. If they owe you, **Ask t
 a reminder (once every 12 hours). Once the money has changed hands, tap **dobry Pancio** and
 confirm: everything between you is marked paid, the balance drops to zero, the week's lines stop
 showing it as due, and the other side gets a notification — from which they can open the report
-and answer with a comment. Siosia moves no money; these are marks you both see.
+and answer with a comment. The dialog names the amount, and exactly that is settled: if something
+changed in the meantime (a tip, a corrected time), nothing is marked and the line says *The amount
+changed to … — check and confirm again*; afterwards the note says what was settled and how many
+items were marked paid. Siosia moves no money; these are marks you both see.
 
 ## The round *i*
 
 Where a screen used to explain itself in a paragraph, there is now a small round **i** next to the
-heading or setting. Tap it: the explanation pops up for 5 seconds (tap again, or anywhere, to close
-it sooner). Nothing was removed — it just takes less room.
+heading or setting. Tap it: the explanation pops up and stays until you tap it again, tap anywhere
+else or press Escape (since 2.15 it no longer disappears by itself, so long ones can be read). Nothing was removed — it just takes less room.
 
 ## Privacy
 
@@ -382,8 +403,8 @@ it sooner). Nothing was removed — it just takes less room.
   driver, **only** with that other person, and never stored. The green bar is always visible while
   sharing, with a Stop button.
 - A ride keeps: pickup, dropoff, distance, duration, price, times, statuses, ratings.
-- An appointment keeps: the service, time, place, note, statuses and ratings — seen only by its two
-  people. A driver taking a ride to it sees just the ride. *My place* is seen only by you.
+- An appointment keeps: the service, time, place, note, statuses and ratings — seen by its two
+  people and the people in their families. A driver taking a ride to it sees just the ride. *My place* is seen only by you.
 - Your nickname is the only personal information other people see; the email you sign in with stays with the sign-in service. ☰ → *Delete my profile* cancels your upcoming
   appointments (the other side is told) and anonymises your rides and appointments.
 
@@ -476,9 +497,9 @@ Anulować możesz do rozpoczęcia kursu (*Anuluj kurs*). Anulowanie po przyjeźd
 jako późne (bez opłat).
 
 **Masz link do profilu Master?** Otwórz go w telefonie: od razu używasz tego wspólnego profilu —
-bez kodu zaproszenia i pseudonimu. Link **pasażera** (np. *Toria*) otwiera *Jadę* z wypełnionym
+bez kodu zaproszenia i pseudonimu. Link **pasażera** (np. *Lena*) otwiera *Jadę* z wypełnionym
 zwykłym miejscem odbioru i celem, a każdy kurs kosztuje stałą cenę podaną pod nazwą. Link
-**kierowcy** (np. *Roman*) otwiera *Wożę* z wypełnionym samochodem — wpisz raz numer
+**kierowcy** (np. *Marek*) otwiera *Wożę* z wypełnionym samochodem — wpisz raz numer
 rejestracyjny i przejdź online. Jeśli telefon ma już własny profil, Siosia najpierw zapyta —
 potwierdzenie zastępuje go na tym telefonie.
 
@@ -584,8 +605,10 @@ przejazd na termin. Widzisz je tylko Ty.
    Siosi. (Przejazdy oferuje się, dodając auto i przechodząc online, nie tutaj.)
 2. Prośba przychodzi jako powiadomienie i w **Zaplanowane → Do odpowiedzi**. **Przyjmij** — i
    zaznacz *Potrzebuję przejazdu tam / z powrotem*, jeśli jedziesz autem — albo **Odrzuć**.
-3. Prośbę powtarzaną odpowiada się w całości: Przyjmij potwierdza każdy termin, który pasuje do
-   Twojego planu, a kolidujące odrzuca; oboje widzicie które.
+3. Prośbę powtarzaną odpowiada się w całości i widać ją jako **jedną kartę** w Do odpowiedzi (*co
+   tydzień · terminy: 8, 3 lis – 22 gru*): Przyjmij potwierdza każdy termin, który pasuje do Twojego
+   planu, a kolidujące odrzuca; oboje widzicie które. **Odrzuć wszystkie (8)** (i Odrzuć w terminie
+   z serii) najpierw pyta, podając liczbę terminów; pojedynczą prośbę odrzucasz jednym dotknięciem.
 4. **Otwarte prośby.** Gdy ktoś prosi *Każdego, kto może* (albo o usługę, której nikt jeszcze
    nie oferuje), każdy dostaje *Możesz pomóc?* i widzi prośbę w **Zaplanowane → Możesz pomóc: N**
    — usługę, czas, kto prosi, miejsce i notatkę. Dotknij **Mogę to zrobić** (i zaznacz przejazd,
@@ -596,13 +619,15 @@ przejazd na termin. Widzisz je tylko Ty.
 ## Przypomnienia, zmiany i oceny
 
 - Obie strony dostają przypomnienie **dzień** i **dwie godziny** przed, z miejscem, drugą osobą i
-  każdym przejazdem — *Przejazd tam: Roman ✓* albo *jeszcze bez kierowcy*. Bez powiadomień to samo
+  każdym przejazdem — *Przejazd tam: Marek ✓* albo *jeszcze bez kierowcy*. Bez powiadomień to samo
   pokazują **Zaplanowane** (*Jutro*, *Za 2 godz.*, status i przejazdy).
 - Przejazdy terminu powtarzanego rezerwujemy, gdy do terminu zostanie 30 dni (*zarezerwujemy, gdy
   zostanie 30 dni*).
 - Każda strona może **Odwołać** do początku; przy powtarzanym *Tylko ten* albo *Wszystkie
   pozostałe*. Druga strona dostaje wiadomość, zarezerwowane przejazdy są odwołane i nikomu nic się
   nie liczy.
+- *Usuń przejazd tam / powrotny* w terminie odwołuje tę rezerwację po *Tak*; przejazd, który już
+  jedzie (szuka kierowcy albo kierowca jest w drodze lub wiezie), nie ma Usuń.
 - Po wszystkim obie strony mogą w ciągu 24 godzin wystawić 1–5 gwiazdek (w **Historii**).
 
 ## Przesunięcie lub zmiana terminu
@@ -651,9 +676,9 @@ terminów. Wpis w kalendarzu to kopia: **sam się nie aktualizuje** — po zmian
 ## Twoje dzieci
 
 ☰ → **Moje dzieci**: dodaj imię dziecka, opcjonalnie zdjęcie, rok urodzenia i notatkę (alergie, co
-pomaga). Listę widzisz tylko Ty. Prosząc o *Opiekę nad dziećmi* (lub inną pomoc), zaznacz, których
-dzieci dotyczy; osoba, która się podejmie, zobaczy ich imiona, zdjęcia, wiek i notatki — nikt
-inny (ktoś, kto rozważa otwartą prośbę, widzi tylko „2 dzieci”, a kierowca nic). Po terminie osoba,
+pomaga). Listę widzisz tylko Ty i Twoja rodzina. Prosząc o *Opiekę nad dziećmi* (lub inną pomoc),
+zaznacz, których dzieci dotyczy; osoba, która się podejmie, i osoby z obu Waszych rodzin zobaczą
+ich imiona, zdjęcia, wiek i notatki — nikt inny (ktoś, kto rozważa otwartą prośbę, widzi tylko „2 dzieci”, a kierowca nic). Po terminie osoba,
 która pomogła, może dać każdemu dziecku 1–5 gwiazdek z kilkoma słowami; każdą ocenę widzisz na
 karcie dziecka, a kolejna osoba opiekująca się tym dzieckiem widzi gwiazdki.
 
@@ -661,7 +686,8 @@ karcie dziecka, a kolejna osoba opiekująca się tym dzieckiem widzi gwiazdki.
 
 ☰ → dotknij kółka obok pseudonimu, by dodać zdjęcie z aparatu lub galerii; tak samo na karcie
 każdego dziecka. Zdjęcia są zmniejszane w telefonie, zanim go opuszczą, widzą je tylko osoby, z
-którymi jedziesz lub planujesz, i można je usunąć w każdej chwili.
+którymi jedziesz lub planujesz, oraz osoby z obu Waszych rodzin (także zdjęcia dzieci i z
+relacji), i można je usunąć w każdej chwili.
 
 ## Czat
 
@@ -675,14 +701,25 @@ jeszcze raz, żeby ją cofnąć, albo inną, żeby ją zmienić. Druga osoba wid
 jedno powiadomienie, gdy pierwszy raz zareagujesz na wiadomość (nie przy zmianie). Każde z was ma
 jedną reakcję na wiadomość.
 
+**Wiadomości i minione przejazdy (2.15).** Ikona dymku obok dzwonka (i wiersz „nowe wiadomości” na
+ekranie startowym) otwiera **Wiadomości**: wszystkie osoby, z którymi pisałeś/aś, od najnowszych, z
+ostatnim zdaniem, tematem („Opieka nad dziećmi · wt., 3 lis”, „Przejazd · …”) i liczbą
+nieprzeczytanych. Stuknij osobę, żeby zobaczyć każdy termin albo przejazd, o którym rozmawialiście,
+i stuknij jeden, żeby otworzyć jego czat — także po zakończeniu (wtedy tylko do czytania). W
+**Historii** każdy termin z czatem ma przycisk Czat, a przejazd z kierowcą się otwiera: paragon,
+Twoja ocena, napiwek, czy zapłacone, i czat. Przez 24 godziny po przejeździe możesz tam jeszcze
+oznaczyć zapłatę, ocenić i dać napiwek. W terminie przycisk Czat jest obok imienia drugiej osoby, a
+przejazd zamówiony do niego ma „Czat: {kierowca}”, gdy tylko kierowca go weźmie. Czat przejazdu, który
+dostał innego kierowcę, albo oddanej rezerwacji mówi o tym i prowadzi do Wiadomości.
+
 ## Relacja z opieki i „Wracam do domu”
 
 W czasie opieki (albo lekcji) osoba z dziećmi może wysyłać krótkie **wiadomości z relacji** — zdanie
 i, jeśli chce, zdjęcie — o wszystkich albo o jednym dziecku: otwiera termin i pisze w sekcji
 *Relacja*. Dostajesz powiadomienie o każdej (chyba że właśnie na nią patrzysz) i widzisz je na
 żywo; możesz tam też odpowiedzieć. Sekcja otwiera się 30 minut przed początkiem i przyjmuje wpisy
-do 7 dni po zakończeniu; potem zostaje pod terminem w Historii, tylko do czytania. Widzicie ją
-tylko wy oboje, a każde z was może usunąć własne wpisy.
+do 7 dni po zakończeniu; potem zostaje pod terminem w Historii, tylko do czytania. Widzicie ją tylko
+Wy oboje oraz osoby z obu Waszych rodzin, a każde z was może usunąć własne wpisy.
 
 Na każdy wpis — także zdjęcie — możesz **zareagować** tym samym ☺ co w czacie (dopóki sekcja
 przyjmuje wpisy); autor dostaje jedno powiadomienie. **Zapisz zdjęcie**: stuknij je, żeby zobaczyć
@@ -699,14 +736,14 @@ minuty. Powtórzenie aktualizuje szacunek.
 **Rodzina.** ☰ Profil → **Rodzina i umowy** → *Zaproś kogoś*: wybierz osobę, która już używa Siosi
 (np. partnera). Dostaje powiadomienie i wiersz na ekranie startowym i dotyka *Dołącz*. Od tej chwili
 macie wspólne dzieci (każde z was je edytuje i dołącza do prośby) i widzicie nawzajem swoje terminy w
-Zaplanowanych i Historii, z oznaczeniem czyje są („Roman z: Toria”). Możecie czytać i uzupełniać
+Zaplanowanych i Historii, z oznaczeniem czyje są („Marek z: Lena”). Możecie czytać i uzupełniać
 relację z opieki drugiej osoby, ale odwołanie, odpowiedź, ocena i czat zostają przy tym, kto termin
 umówił. Każdy może *Opuścić rodzinę*; jego dzieci odchodzą z nim. Rodzina ma najwyżej 6 osób.
 
 **Umowy.** W tym samym miejscu *Zaproponuj umowę*: osoba, która zajmuje się Twoimi dziećmi, i stawka
 za godzinę dla każdej usługi (np. opieka 40 zł/godz.), albo — jeśli oferujesz usługi — rodzina, dla
 której pracujesz. Wiąże, gdy druga strona dotknie *Akceptuj*. Każda nowa prośba między Twoją rodziną a
-tą osobą ma wtedy stawkę z umowy („Stawka z umowy z: Toria — 40,00 zł/godz.” w formularzu); wysłane
+tą osobą ma wtedy stawkę z umowy („Stawka z umowy z: Lena — 40,00 zł/godz.” w formularzu); wysłane
 już prośby zachowują swoją cenę — poza tymi jeszcze bez ceny, które dostają stawkę z umowy, gdy ta
 zaczyna obowiązywać. *Zaproponuj nowe stawki* zastępuje umowę po akceptacji; każda strona
 może ją *Zakończyć*.
@@ -779,14 +816,18 @@ kierowca, który woził nianię, widzi te przejazdy obok opieki. Jeśli ktoś je
 **Poproś o zapłatę** wysyła mu przypomnienie (raz na 12 godzin). Gdy pieniądze przejdą z rąk do
 rąk, stuknij **dobry Pancio** i potwierdź: wszystko między Wami zostaje oznaczone jako zapłacone,
 saldo spada do zera, linie tygodnia przestają pokazywać to jako do zapłaty, a druga strona dostaje
-powiadomienie — z niego otworzy raport i może odpowiedzieć komentarzem. Siosia nie przesyła
+powiadomienie — z niego otworzy raport i może odpowiedzieć komentarzem. Okno podaje kwotę i
+rozliczane jest dokładnie to: jeśli w międzyczasie coś się zmieniło (napiwek, poprawiony czas), nic
+nie zostaje oznaczone, a wiersz mówi *Kwota zmieniła się na … — sprawdź i potwierdź jeszcze raz*;
+potem komunikat podaje, co rozliczono i ile pozycji oznaczono jako zapłacone. Siosia nie przesyła
 pieniędzy; to znaczniki widoczne dla obu stron.
 
 ## Okrągłe *i*
 
 Tam, gdzie ekran opisywał się akapitem, jest teraz małe okrągłe **i** obok nagłówka lub
-ustawienia. Dotknij: wyjaśnienie pokazuje się na 5 sekund (dotknij ponownie albo gdziekolwiek, by
-zamknąć wcześniej). Nic nie zniknęło — zajmuje tylko mniej miejsca.
+ustawienia. Dotknij: wyjaśnienie pojawia się i zostaje, dopóki nie dotkniesz go ponownie, nie
+dotkniesz gdziekolwiek indziej albo nie naciśniesz Escape (od 2.15 nie znika samo, więc dłuższe da
+się przeczytać). Nic nie zniknęło — zajmuje tylko mniej miejsca.
 
 ## Prywatność
 
@@ -794,7 +835,8 @@ zamknąć wcześniej). Nic nie zniknęło — zajmuje tylko mniej miejsca.
   przydzielonym kierowcą, **tylko** tej drugiej osobie, i nigdy nie jest zapisywana. Zielony pasek z
   przyciskiem Zatrzymaj jest zawsze widoczny podczas udostępniania.
 - Kurs przechowuje: odbiór, cel, dystans, czas, cenę, godziny, statusy i oceny.
-- Termin przechowuje: usługę, czas, miejsce, notatkę, statusy i oceny — widzą je tylko dwie osoby.
+- Termin przechowuje: usługę, czas, miejsce, notatkę, statusy i oceny — widzą je jego dwie osoby i
+  ich rodziny.
   Kierowca, który wiezie na termin, widzi tylko przejazd. *Moje miejsce* widzisz tylko Ty.
 - Pseudonim to jedyna informacja osobowa widoczna dla innych; e-mail, którym się logujesz, zostaje w usłudze logowania. ☰ → *Usuń mój profil* odwołuje nadchodzące terminy
   (druga strona dostaje wiadomość) i anonimizuje kursy i terminy.

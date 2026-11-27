@@ -1267,7 +1267,10 @@ returns jsonb language sql stable security definer set search_path = public as $
            || case when x.rider_id = p_viewer then jsonb_build_object(
                 'pickup',  jsonb_build_object('lat', x.pickup_lat,  'lng', x.pickup_lng,  'label', x.pickup_label),
                 'dropoff', jsonb_build_object('lat', x.dropoff_lat, 'lng', x.dropoff_lng, 'label', x.dropoff_label),
-                'fare', x.fare, 'currency', x.currency) else '{}'::jsonb end
+                'fare', x.fare, 'currency', x.currency,
+                -- 2.15 (FR-350): the passenger's own thread with the driver, from the moment one took it
+                'unread', case when x.driver_id is not null then siosia_unread('ride:' || x.id::text, p_viewer) else 0 end)
+              else '{}'::jsonb end
            order by x.scheduled_for), '[]'::jsonb)
     from (select distinct on (r.rider_id, r.leg) r.* from rides r
            where r.appointment_id = p_appt
@@ -2205,7 +2208,7 @@ returns jsonb language sql stable security definer set search_path = public as $
     'googleSignIn', google_sign_in,
     'membershipMode', membership_mode,
     -- What this database can do beyond 2.12.1: the app turns those parts on only then (V89).
-    'features', jsonb_build_array('customPrice', 'reactions', 'changes', 'pastMoves'))
+    'features', jsonb_build_array('customPrice', 'reactions', 'changes', 'pastMoves', 'chats', 'settleCheck'))
   from app_config where id = 1;
 $$;
 
@@ -2703,7 +2706,8 @@ begin
    where y.id = x.appointment_id and x.status = 'proposed' and (y.client_id = v_uid or y.provider_id = v_uid);
   for r in select id, driver_id, scheduled_for, pickup_label from rides
            where rider_id = v_uid and status = 'scheduled' and driver_id is not null loop
-    perform siosia_push(r.driver_id, 'booking_cancelled', r.id, jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label));
+    perform siosia_push(r.driver_id, 'booking_cancelled', r.id,
+                        jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'reason', 'rider'));
   end loop;
   for r in select id, rider_id, scheduled_for from rides where driver_id = v_uid and status = 'scheduled' loop
     perform siosia_push(r.rider_id, 'booking_released', r.id, jsonb_build_object('at', r.scheduled_for));
@@ -2990,7 +2994,7 @@ begin
     end if;
     perform siosia_end_ride(r.id, 'cancelled', 'rider', null, array['scheduled']);
     perform siosia_push(r.driver_id, 'booking_cancelled', r.id,
-                        jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label));
+                        jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'reason', 'rider'));
     return siosia_ok('true'::jsonb);
   elsif r.driver_id = v_uid and r.status = 'scheduled' then
     return siosia_release_booking(r.id);
@@ -3458,8 +3462,9 @@ begin
   for r in select * from rides where appointment_id = any (p_appts)
              and status in ('scheduled', 'requested', 'accepted', 'arrived') for update loop
     if r.driver_id is not null then
+      -- 2.15 (FR-354): why — not "the rider cancelled" when nobody in the car did
       perform siosia_push(r.driver_id, 'booking_cancelled', r.id,
-                          jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label));
+                          jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'reason', 'appointment_cancelled'));
     end if;
     perform siosia_end_ride(r.id, 'cancelled', 'system', 'appointment_cancelled',
                             array['scheduled', 'requested', 'accepted', 'arrived']);
@@ -3905,7 +3910,9 @@ begin
   else
     -- Every other member hears of an open request once (V36), tagged with its (first) date; their
     -- lists change (siosia_appointments_trigger).
-    for u in select user_id from profiles where not deleted and user_id <> v_uid and siosia_same_realm(v_uid, user_id) loop
+    -- 2.15 (FR-353): not the client's own family — they cannot take it (FR-254).
+    for u in select user_id from profiles where not deleted and user_id <> v_uid and siosia_same_realm(v_uid, user_id)
+                                              and not siosia_same_family(v_uid, user_id) loop
       perform siosia_push_appt(u.user_id, 'appt_open', v_first.id,
                                siosia_appt_params(v_first) || siosia_series_params(s.id) || '{"open": true}'::jsonb);
     end loop;
@@ -4403,6 +4410,21 @@ begin
   delete from member_invites where coalesce(used_at, expires_at) < now() - interval '12 months'; -- 2.8
   delete from contracts where status not in ('proposed', 'active')
      and coalesce(ended_at, answered_at, created_at) < now() - interval '12 months';
+  -- 2.15 (OPS-1, V105): pg_cron's own run history (~10,000 rows a day from the 10 s sweep) after a
+  -- day — only the runs of Siosia's own jobs (siosia-sweep, siosia-retention, siosia-push; another
+  -- job's history is not ours to trim), oldest first, at most 200,000 rows a run (a backlog drains over
+  -- a few nights, never one long delete). Only where pg_cron is; a missing table or privilege never
+  -- stops the retention above.
+  if to_regclass('cron.job_run_details') is not null and to_regclass('cron.job') is not null then
+    begin
+      execute 'delete from cron.job_run_details where runid in (select d.runid from cron.job_run_details d
+                 where d.jobid in (select j.jobid from cron.job j where j.jobname like ''siosia-%'')
+                   and coalesce(d.end_time, d.start_time) < now() - interval ''1 day''
+                 order by d.runid limit 200000)';
+    exception when others then
+      raise notice 'cron history not purged (%)', sqlerrm;
+    end;
+  end if;
 end $$;
 
 -- ---------------------------------------------------------------------------------------------
@@ -4780,6 +4802,62 @@ begin
                                                 'messageId', m.id));
   end if;
   return siosia_ok(siosia_message_json(m, v_uid));
+end $$;
+
+-- 2.15 (FR-349, V99): the Messages list — the rooms I am a party to now (siosia_room's rules: a
+-- re-dispatched driver is none, a family member never is) that have at least one message, grouped by
+-- the other person (the phones of one master profile are one person), newest first, at most 50
+-- people. Each person: their public id as seen in their newest room (never a user id), the party
+-- with their photo, the unread sum, the last message, and every room newest first with what it is
+-- about (an appointment's service and start, a ride's booked or request time). Twin of Engine.chats.
+create or replace function public.siosia_chats()
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid();
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  return siosia_ok(coalesce((
+    with mine as (
+      select 'ride:' || r.id::text as room, 'ride'::text as kind, null::text as service_id,
+             coalesce(r.scheduled_for, r.requested_at) as event_at,
+             case when r.rider_id = v_uid then r.driver_id else r.rider_id end as other,
+             r.ended_at is null or now() <= r.ended_at + interval '24 hours' as open
+        from rides r
+       where r.driver_id is not null and (r.rider_id = v_uid or r.driver_id = v_uid)
+      union all
+      select 'appt:' || a.id::text, 'appt', a.service_id, a.starts_at,
+             case when a.client_id = v_uid then a.provider_id else a.client_id end,
+             a.ended_at is null or now() <= a.ended_at + interval '24 hours'
+        from appointments a
+       where a.provider_id is not null and a.answered_at is not null and a.status not in ('declined', 'expired')
+         and (a.client_id = v_uid or a.provider_id = v_uid)
+    ), rooms as (
+      select x.*, l.text as last_text, l.sent_at as last_at, l.sender = v_uid as last_mine, l.id as last_id,
+             (select count(*) from messages u where u.room = x.room and u.sender <> v_uid and u.read_at is null)::int as unread,
+             coalesce((select p.master_id::text from profiles p where p.user_id = x.other and not p.deleted and p.master_id is not null),
+                      x.other::text) as person
+        from mine x
+        join lateral (select m.text, m.sent_at, m.sender, m.id from messages m where m.room = x.room
+                       order by m.sent_at desc, m.id desc limit 1) l on true
+    ), ranked as (
+      select r.*, row_number() over (partition by r.person order by r.last_at desc, r.last_id desc) as n from rooms r
+    ), people as (
+      select k.person, k.other, k.last_at, k.last_id from ranked k where k.n = 1
+       order by k.last_at desc, k.last_id desc limit 50
+    )
+    select jsonb_agg(jsonb_build_object(
+             'party', (select pr.public_id from profiles pr where pr.user_id = pp.other and not pr.deleted),
+             'other', siosia_party_for(pp.other, true),
+             'unread', (select sum(k.unread)::int from ranked k where k.person = pp.person),
+             'last', (select jsonb_build_object('text', k.last_text, 'at', siosia_ms(k.last_at), 'mine', k.last_mine, 'room', k.room,
+                                                'topic', jsonb_build_object('kind', k.kind, 'serviceId', k.service_id, 'at', siosia_ms(k.event_at)))
+                        from ranked k where k.person = pp.person and k.n = 1),
+             'rooms', (select jsonb_agg(jsonb_build_object('room', k.room, 'at', siosia_ms(k.last_at), 'unread', k.unread, 'open', k.open,
+                                                           'topic', jsonb_build_object('kind', k.kind, 'serviceId', k.service_id, 'at', siosia_ms(k.event_at)))
+                                        order by k.n)
+                         from ranked k where k.person = pp.person))
+           order by pp.last_at desc, pp.last_id desc)
+      from people pp), '[]'::jsonb));
 end $$;
 
 -- ---------------------------------------------------------------------------------------------
@@ -6015,6 +6093,56 @@ begin
   return siosia_ok(jsonb_build_object('count', v_n, 'net', v_net));
 end $$;
 
+-- 2.15 (FR-361, V104, PAY-2): dobry Pancio settles what the dialog showed. Inside the same pair lock,
+-- after the sweep: the item rows are locked (a tip or a paid mark landing now waits, PAY-12), then the
+-- net — summed as the To settle line sums it (siosia_due_json) — and the count are compared with the
+-- expected ones; any difference → 'changed' and nothing is settled (the client reloads the report and
+-- asks again). Otherwise exactly the one-argument settle above, which stays for cached old clients.
+-- Twin of Engine.settleUp(uid, party, expect): the engine's absent (undefined/null) expect is the
+-- one-argument function; null fields here are its bad_input; cents compared by round(·, 2) on both sides.
+create or replace function public.siosia_settle_up(p_party text, p_expect_net numeric, p_expect_count int)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_other uuid; v_me text; v_them text;
+  v_net numeric; v_shown numeric; v_n int; v_appts uuid[]; v_rides uuid[]; v_id uuid; c app_config; m uuid;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  -- A missing or non-finite expected net (numeric NaN / ±Infinity) is bad_input, first — as the engine.
+  if p_expect_net is null or p_expect_count is null or p_expect_net::text in ('NaN', 'Infinity', '-Infinity') then
+    return siosia_err('bad_input');
+  end if;
+  perform siosia_sweep();
+  select x.other, x.err into v_other, v_err from siosia_other_party(v_uid, p_party) x;
+  if v_err is not null then return siosia_err(v_err); end if;
+  v_me := siosia_side(v_uid);
+  v_them := siosia_side(v_other);
+  perform pg_advisory_xact_lock(hashtext('settle:' || least(v_me, v_them) || '|' || greatest(v_me, v_them)));
+  select array_agg(o.appt_id) filter (where o.appt_id is not null), array_agg(o.ride_id) filter (where o.ride_id is not null)
+    into v_appts, v_rides from siosia_owing(v_uid, v_them) o;
+  perform 1 from appointments x where x.id = any (coalesce(v_appts, '{}')) order by x.id for update;
+  perform 1 from rides x where x.id = any (coalesce(v_rides, '{}')) order by x.id for update;
+  select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
+         round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
+           + round(coalesce(sum(o.amount) filter (where o.they_owe and o.rides), 0), 2)
+           - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2)
+           - round(coalesce(sum(o.amount) filter (where not o.they_owe and o.rides), 0), 2),
+         array_agg(o.appt_id) filter (where o.appt_id is not null), array_agg(o.ride_id) filter (where o.ride_id is not null)
+    into v_net, v_n, v_shown, v_appts, v_rides from siosia_owing(v_uid, v_them) o;
+  if v_n = 0 then return siosia_err('illegal_transition'); end if;
+  if round(v_shown, 2) <> round(p_expect_net, 2) or v_n <> p_expect_count then return siosia_err('changed'); end if;
+  insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count)
+  values ('settle', v_uid, v_other, v_me, v_them, v_net, v_n) returning id into v_id;
+  update appointments x set settled_at = now(), settlement_id = v_id, settled_amount = siosia_appt_amount(x) where x.id = any (coalesce(v_appts, '{}'));
+  update rides x set settled_at = now(), settlement_id = v_id, settled_amount = siosia_ride_amount(x) where x.id = any (coalesce(v_rides, '{}'));
+  select * into c from app_config where id = 1;
+  foreach m in array siosia_side_people(v_other) loop
+    perform siosia_push(m, 'pay_settled', null, jsonb_build_object(
+      'sender', siosia_nick(v_uid), 'total', abs(v_net), 'currency', c.currency, 'count', v_n,
+      'status', case when v_net > 0 then 'received' when v_net < 0 then 'paid' else 'even' end));
+  end loop;
+  foreach m in array siosia_side_people(v_uid) || siosia_side_people(v_other) loop perform siosia_notify(m); end loop;
+  return siosia_ok(jsonb_build_object('count', v_n, 'net', v_net));
+end $$;
+
 -- 2.11 (FR-324, V80): the side that got a dobry Pancio answers it — once, 1–280 characters, 30 days;
 -- the side that pressed it (as it was then) hears the words.
 create or replace function public.siosia_comment_settlement(p_id uuid, p_text text)
@@ -6749,7 +6877,7 @@ begin
     if e ->> 'effect' = 'cancel' then
       if r.driver_id is not null then
         perform siosia_push(r.driver_id, 'booking_cancelled', r.id,
-                            jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label));
+                            jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'reason', 'appointment_changed'));
       end if;
       perform siosia_end_ride(r.id, 'cancelled', 'system', 'appointment_changed', array['scheduled']);
       continue;
@@ -7135,6 +7263,7 @@ grant execute on function public.siosia_contract_apply_past(uuid, text) to authe
 -- 2.11
 grant execute on function public.siosia_remind_payment(text) to authenticated;
 grant execute on function public.siosia_settle_up(text) to authenticated;
+grant execute on function public.siosia_settle_up(text, numeric, int) to authenticated; -- 2.15 (FR-361)
 grant execute on function public.siosia_comment_settlement(uuid, text) to authenticated;
 -- 2.12
 grant execute on function public.siosia_whoami(text) to authenticated;
@@ -7144,6 +7273,8 @@ grant execute on function public.siosia_absorb_preview(text) to authenticated;
 grant execute on function public.siosia_propose_change(uuid, jsonb) to authenticated;
 grant execute on function public.siosia_answer_change(uuid, text) to authenticated;
 grant execute on function public.siosia_withdraw_change(uuid) to authenticated;
+-- 2.15
+grant execute on function public.siosia_chats() to authenticated;
 -- evaluated by the Storage policies as the reading / uploading user — about themselves only (the
 -- 2-argument rules stay the server's: revoked above with everything else)
 grant execute on function public.siosia_can_see_photo(text) to authenticated;
@@ -7282,4 +7413,21 @@ begin
     'select public.siosia_kick_push() where exists (select 1 from public.push_outbox where sent_at is null and attempts < 5)');
 exception when others then
   raise notice 'pg_cron not available (%); expiry runs on read instead.', sqlerrm;
+end $$;
+
+-- 2.15 (OPS-1, V105): the run history piled up before siosia_retention purged it — the same scoped
+-- delete (Siosia's own jobs only), once per run of this file (idempotent), only where pg_cron is, and
+-- bounded to the oldest 50,000 rows so it stays short; siosia_retention drains the rest night by night.
+-- Errors become a notice, but a cancel or a statement_timeout (QUERY_CANCELED) is not caught by
+-- `when others` and would roll the whole file back — the bound is what keeps that from happening.
+do $$
+begin
+  if to_regclass('cron.job_run_details') is not null and to_regclass('cron.job') is not null then
+    execute 'delete from cron.job_run_details where runid in (select d.runid from cron.job_run_details d
+               where d.jobid in (select j.jobid from cron.job j where j.jobname like ''siosia-%'')
+                 and coalesce(d.end_time, d.start_time) < now() - interval ''1 day''
+               order by d.runid limit 50000)';
+  end if;
+exception when others then
+  raise notice 'cron history not purged (%)', sqlerrm;
 end $$;

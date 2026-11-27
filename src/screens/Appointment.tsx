@@ -31,7 +31,7 @@ import { PartyAvatar } from "../components/ProfileIcon";
 import { ComingHomeBox, ComingLine, SessionFeedSection } from "../components/SessionFeed";
 import { TipBox } from "../components/Tip";
 import { rangeTimes, timeText, whenText } from "../components/when";
-import { Money, Panel, RatingBadge, StarInput, useBusy } from "../components/ui";
+import { Confirm, Money, Panel, RatingBadge, StarInput, useBusy } from "../components/ui";
 import { computeFare } from "../core/fare";
 import { haversineKm } from "../core/geo";
 import { derivedPickup } from "../core/time";
@@ -74,16 +74,24 @@ export function AppointmentPanel() {
   useEffect(() => {
     void load();
   }, [load, listsKey]);
+  // 2.15 (APT-4): another appointment's view is never shown (or acted on) under this one's id — App
+  // also remounts the panel per argument, so no open sheet carries over.
+  useEffect(() => {
+    setA((v) => (v && v.id !== id ? null : v));
+    setFailed(false);
+    setGone(false);
+  }, [id]);
+  const shown = a && a.id === id ? a : null;
   return (
-    <Panel title={a ? localText(a.service?.name, app.lang) || a.serviceId : t("appt.title")} onClose={() => store.closePanel()}>
-      {gone || (failed && !a) ? (
+    <Panel title={shown ? localText(shown.service?.name, app.lang) || shown.serviceId : t("appt.title")} onClose={() => store.closePanel()}>
+      {gone || (failed && !shown) ? (
         <p className="form-error" data-testid="appt-gone">
-          {t(a?.role === "candidate" ? "open.gone" : "err.not_found")}
+          {t(shown?.role === "candidate" ? "open.gone" : "err.not_found")}
         </p>
-      ) : !a ? (
+      ) : !shown ? (
         <p className="muted">{t("common.loading")}</p>
       ) : (
-        <AppointmentDetails a={a} reload={load} accepting={accepting} taking={taking} changing={changing} />
+        <AppointmentDetails a={shown} reload={load} accepting={accepting} taking={taking} changing={changing} />
       )}
     </Panel>
   );
@@ -96,6 +104,8 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
   const dep = app.deployment!;
   const now = store.serverNow();
   const [busy, run, error, setError] = useBusy();
+  // 2.15 (FR-359, FR-360): what waits for a yes — declining a whole series, removing a booked ride.
+  const [ask, setAsk] = useState<{ kind: "decline" } | { kind: "ride"; rideId: string } | null>(null);
   // 2.14 (FR-339): a party may propose a change (a pending one of the other side is countered by it);
   // only once the database does changes (V89: the app may go live before the SQL).
   const changes = hasFeature(dep, "changes");
@@ -183,10 +193,12 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
               ` · ${t("appt.declinedDates", { dates: a.series.declined.map((d) => new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(d)).join(", ") })}`}
           </p>
         )}
-        <p className="row" data-testid="appt-party">
+        <p className="row wrap" data-testid="appt-party">
           <PartyAvatar p={other} />
           <span>{partyText(a, t)}</span>
           {other && <RatingBadge rating={other.rating} />}
+          {/* 2.15 (FR-350): the chat with them right here, never below the feed */}
+          {room && <ChatButton room={room} unread={a.unread} small />}
         </p>
         <p data-testid="appt-place">
           <Icon name="place" className="ico-inline" /> {a.place ? a.place.label : t("appt.noPlace")}{" "}
@@ -274,10 +286,24 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
               {l}
             </p>
           ))}
+          {/* 2.15 (FR-350): my ride's thread with its driver, from the moment one took it (not only once it is live) */}
           {a.rides
-            .filter((r) => r.mine && (r.status === "pending" || r.status === "confirmed"))
+            .filter((r) => r.mine && r.driver)
             .map((r) => (
-              <button key={r.rideId} type="button" className="btn btn-link btn-small" disabled={busy} onClick={() => void act(() => store.api.cancelRide(r.rideId))} data-testid={`remove-ride-${r.leg}`}>
+              <ChatButton
+                key={`chat-${r.rideId}`}
+                room={`ride:${r.rideId}`}
+                unread={r.unread}
+                small
+                label={t("chat.withName", { name: r.driver!.nickname })}
+                testId={`ride-chat-${r.leg}`}
+              />
+            ))}
+          {/* 2.15 (FR-360, APT-5): asked first like a booking's Cancel; none while that ride is under way */}
+          {a.rides
+            .filter((r) => r.mine && (r.status === "pending" || r.status === "confirmed") && !r.underway)
+            .map((r) => (
+              <button key={r.rideId} type="button" className="btn btn-link btn-small" disabled={busy} onClick={() => setAsk({ kind: "ride", rideId: r.rideId })} data-testid={`remove-ride-${r.leg}`}>
                 {t("appt.removeRide", { leg: t(`appt.leg.${r.leg}` as MessageKey) })}
               </button>
             ))}
@@ -294,6 +320,23 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
           {error}
         </p>
       )}
+      <Confirm
+        open={ask !== null}
+        danger
+        message={
+          ask?.kind === "decline"
+            ? t("appt.declineSeriesConfirm", { n: a.series?.remaining ?? 1, name: otherName(a, t) })
+            : t("book.cancelConfirm")
+        }
+        confirmLabel={ask?.kind === "decline" ? t("planned.declineAll", { n: a.series?.remaining ?? 1 }) : undefined}
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          const what = ask;
+          setAsk(null);
+          if (what?.kind === "decline") void act(() => store.api.answerAppointment(a.id, "decline"));
+          else if (what?.kind === "ride") void act(() => store.api.cancelRide(what.rideId));
+        }}
+      />
 
       {mode === "accept" && <AcceptSheet a={a} onDone={() => setMode("view")} reload={reload} />}
       {mode === "take" && <AcceptSheet a={a} take onDone={() => setMode("view")} reload={reload} />}
@@ -331,8 +374,18 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
               <button type="button" className="btn btn-primary grow" disabled={busy} onClick={() => setMode("accept")} data-testid="appt-accept">
                 {t("appt.accept")}
               </button>
-              <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => void act(() => store.api.answerAppointment(a.id, "decline"))} data-testid="appt-decline">
-                {t("appt.decline")}
+              <button
+                type="button"
+                className="btn btn-secondary grow"
+                disabled={busy}
+                // 2.15 (FR-359): a series' Decline declines every date — asked first; a single one (or the
+                // last open date of a series, as in Planned) stays one tap
+                onClick={() =>
+                  a.series && a.series.remaining > 1 ? setAsk({ kind: "decline" }) : void act(() => store.api.answerAppointment(a.id, "decline"))
+                }
+                data-testid="appt-decline"
+              >
+                {a.series && a.series.remaining > 1 ? t("planned.declineAll", { n: a.series.remaining }) : t("appt.decline")}
               </button>
             </div>
           )}
@@ -347,12 +400,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
                 ))}
             </div>
           )}
-          {room && (
-            <div className="row wrap">
-              <ChatButton room={room} unread={a.unread} />
-              <ComingHomeBox a={a} reload={reload} />
-            </div>
-          )}
+          {room && <ComingHomeBox a={a} reload={reload} />}
           {a.status === "accepted" && <AddToCalendar appointment={a} />}
           {a.status === "accepted" && a.series && a.series.remaining > 0 && <AddToCalendar appointment={a} wholeSeries />}
           {canRate && <RateBox a={a} onRated={reload} />}
@@ -779,6 +827,11 @@ function AcceptSheet({ a, take, onDone, reload }: { a: AppointmentView; take?: b
     <section className="card stack" data-testid={take ? "take-sheet" : "accept-sheet"}>
       <h3>{t(take ? "open.takeTitle" : "appt.acceptTitle")}</h3>
       {take && a.series && <p className="muted small">{t("open.takeSeries")}</p>}
+      {!take && a.series && (
+        <p className="muted small" data-testid="accept-series-hint">
+          {t("appt.acceptSeries")}
+        </p>
+      )}
       {a.place &&
         (["there", "back"] as const).map((leg) => (
           <div key={leg} className="stack">

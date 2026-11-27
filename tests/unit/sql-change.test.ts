@@ -23,10 +23,10 @@ const NAMES: Record<Who, string> = {
   client: "Toria", siosia: "Siosia", driver: "Roman", driver2: "Karol", other: "Ewa", fam: "Ań", gone: "Gosia", alt: "Alt", alt2: "Alt2"
 };
 
-const HOME = { lat: 52.2504843, lng: 20.8253459, label: "Warszawska 269" };
-const SCHOOL = { lat: 52.2663135, lng: 20.814317, label: "Husarska 16" };
-const PARK = { lat: 52.2301, lng: 20.8012, label: "Park" };
-const NEWHOME = { lat: 52.24, lng: 20.83, label: "Nowa 1" };
+const HOME = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
+const SCHOOL = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
+const PARK = { lat: 52.2116, lng: 20.9825, label: "Park" };
+const NEWHOME = { lat: 52.2215, lng: 21.0113, label: "Nowa 1" };
 const MIN = 60_000;
 const at = (min: number) => new Date(Date.now() + min * MIN).toISOString();
 const iso = (t: number) => new Date(t).toISOString();
@@ -142,7 +142,7 @@ describe("who and when (FR-334–336, V90)", () => {
     expect([ms(p.fromAt), ms(p.fromEnd), ms(p.at), ms(p.end)]).toEqual([
       start, start + 180 * MIN, start + 60 * MIN, start + 240 * MIN
     ]);
-    expect(p).toMatchObject({ change: "move", who: "Toria", text: "later, please", place: "Husarska 16", service: "Childcare" });
+    expect(p).toMatchObject({ change: "move", who: "Toria", text: "later, please", place: "Krakowskie Przedmieście 26", service: "Childcare" });
     expect(p).not.toHaveProperty("fromPlace");
     expect(p).not.toHaveProperty("minutes");
     // only the other party answers
@@ -171,7 +171,7 @@ describe("who and when (FR-334–336, V90)", () => {
     expect(await code(propose("client", a.id, { kind: "move", place: { lat: 1, lng: 2, label: "  " } }))).toBe("bad_input");
     expect(await code(propose("client", a.id, { kind: "move", durationMin: 120, note: "x".repeat(201) }))).toBe("bad_input");
     expect(await code(propose("client", a.id, { kind: "move" }))).toBe("no_change");
-    expect(await code(propose("client", a.id, { kind: "move", startsAt: start, durationMin: 180, place: { ...SCHOOL, label: " Husarska 16 " }, note: "hi" }))).toBe("no_change");
+    expect(await code(propose("client", a.id, { kind: "move", startsAt: start, durationMin: 180, place: { ...SCHOOL, label: " Krakowskie Przedmieście 26 " }, note: "hi" }))).toBe("no_change");
     // a new place is stored cleaned (V33)
     const moved = await propose("client", a.id, { kind: "move", place: { ...PARK, label: `  ${PARK.label}  `, extra: 1 } });
     expect((moved.change as Json).place).toEqual(PARK);
@@ -270,7 +270,7 @@ describe("accepting (FR-337, V91)", () => {
     const v = await propose("client", a.id, { kind: "move", startsAt: newStart, durationMin: 240, place: PARK });
     expect((v.change as Json).price).toBe(160);
     const p = (await outbox()).find((r) => r.kind === "appt_change_proposed")!.params;
-    expect(p).toMatchObject({ fromPlace: "Husarska 16", place: "Park" });
+    expect(p).toMatchObject({ fromPlace: "Krakowskie Przedmieście 26", place: "Park" });
     await clearOutbox();
     const ok = await answerCh("siosia", a.id, "accept");
     expect(ok).toMatchObject({ status: "accepted", durationMin: 240, endsAt: Number(ok.startsAt) + 240 * MIN, place: PARK, price: 160, change: null });
@@ -279,7 +279,7 @@ describe("accepting (FR-337, V91)", () => {
     expect(await changes(a.id)).toEqual(["accepted:client"]);
     expect(await sent()).toEqual(["appt_change_accepted>client"]);
     const acc = (await outbox())[0].params;
-    expect(acc).toMatchObject({ who: "Siosia", change: "move", place: "Park", fromPlace: "Husarska 16" });
+    expect(acc).toMatchObject({ who: "Siosia", change: "move", place: "Park", fromPlace: "Krakowskie Przedmieście 26" });
     expect(ms(acc.fromAt)).toBe(Number(a.startsAt));
     await clearOutbox();
     await sweep(); // no burst of the 24-hour reminder for the new start
@@ -410,7 +410,7 @@ describe("rides follow (FR-337, V92)", () => {
       { rideId: there.id, leg: "there", passenger: "client", mine: false, from: s - 30 * MIN, to: s - 30 * MIN, effect: "move" }
     ]);
     await answerCh("siosia", a.id, "accept");
-    expect(await ride(there.id)).toMatchObject({ pickup_label: "Nowa 1", pickup_lat: NEWHOME.lat, dropoff_label: "Husarska 16", est_min: 12, fare_is_estimate: false });
+    expect(await ride(there.id)).toMatchObject({ pickup_label: "Nowa 1", pickup_lat: NEWHOME.lat, dropoff_label: "Krakowskie Przedmieście 26", est_min: 12, fare_is_estimate: false });
     expect(Number((await ride(there.id)).est_km)).toBe(Math.max(5, Math.round((await km(NEWHOME, SCHOOL)) * 10) / 10));
     expect(Number((await ride(there.id)).fare)).toBe(f);
   });
@@ -426,10 +426,10 @@ describe("rides follow (FR-337, V92)", () => {
     const k = (await km(HOME, PARK)) * ratio;
     const m = Math.max(1, Math.round((8 * k) / 3));
     const t = await ride(there.id);
-    expect(t).toMatchObject({ pickup_label: "Warszawska 269", dropoff_label: "Park", dropoff_lat: PARK.lat, est_min: m, fare_is_estimate: true });
+    expect(t).toMatchObject({ pickup_label: "Plac Defilad 1", dropoff_label: "Park", dropoff_lat: PARK.lat, est_min: m, fare_is_estimate: true });
     expect(Number(t.est_km)).toBe(Math.round(k * 10) / 10);
     expect(Number(t.fare)).toBe(await fare(k, m));
-    expect(await ride(back.id)).toMatchObject({ pickup_label: "Park", dropoff_label: "Warszawska 269", fare_is_estimate: true });
+    expect(await ride(back.id)).toMatchObject({ pickup_label: "Park", dropoff_label: "Plac Defilad 1", fare_is_estimate: true });
     expect(ms((await ride(back.id)).scheduled_for)).toBe(s + 180 * MIN);
   });
 
@@ -445,7 +445,7 @@ describe("rides follow (FR-337, V92)", () => {
     const moved = (await outbox()).filter((r) => r.kind === "booking_moved");
     expect(moved.map((r) => r.who)).toEqual(["driver"]);
     expect(moved[0].ride_id).toBe(there.id);
-    expect(moved[0].params).toMatchObject({ pickup: "Warszawska 269", dropped: false });
+    expect(moved[0].params).toMatchObject({ pickup: "Plac Defilad 1", dropped: false });
     expect([ms(moved[0].params.at), ms(moved[0].params.fromAt)]).toEqual([s + 30 * MIN, s - 30 * MIN]);
     // another booking of the driver's at the new time: dropped, offered again
     const busy = await call<Json>("other", "siosia_book_ride", [HOME, SCHOOL, 3, 8, false, iso(s + 90 * MIN), null, null]);
@@ -468,14 +468,14 @@ describe("more of the engine's cases (V19)", () => {
     const s = Number(a.startsAt);
     await h.admin("update public.appointments set rate = null, price = 100 where id = $1", [a.id]);
     // ~1 km from SCHOOL: does not follow the place
-    const AWAY = { lat: SCHOOL.lat + 0.009, lng: SCHOOL.lng, label: "Lazurowa 1" };
+    const AWAY = { lat: SCHOOL.lat + 0.009, lng: SCHOOL.lng, label: "Plac Zamkowy 4" };
     const far = await book("client", iso(s - 30 * MIN), a.id, "there", HOME, AWAY);
     const v = await propose("siosia", a.id, { kind: "move", durationMin: 120, place: PARK });
     expect((v.change as Json).price).toBe(100);
     expect(((v.change as Json).rides as Json[])[0]).toMatchObject({ rideId: far.id, effect: "keep" });
     const ok = await answerCh("client", a.id, "accept");
     expect(ok).toMatchObject({ durationMin: 120, price: 100 });
-    expect(await ride(far.id)).toMatchObject({ dropoff_label: "Lazurowa 1", fare_is_estimate: false });
+    expect(await ride(far.id)).toMatchObject({ dropoff_label: "Plac Zamkowy 4", fare_is_estimate: false });
     expect(ms((await ride(far.id)).scheduled_for)).toBe(s - 30 * MIN);
     // the driver provides an accepted appointment at the ride's new time → dropped
     await call("driver", "siosia_claim_booking", [far.id]);

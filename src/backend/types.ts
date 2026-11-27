@@ -19,6 +19,7 @@ import type {
   ChatMessage,
   ChatRoom,
   ChatThread,
+  ChatEntry,
   ContractInput,
   ContractView,
   FamilyView,
@@ -221,6 +222,8 @@ export interface Backend {
   /** A room's thread as the viewer sees it; marks it read when `markRead`. */
   chat(room: ChatRoom, markRead?: boolean): Promise<ChatThread>;
   sendMessage(room: ChatRoom, text: string): Promise<ChatMessage>;
+  /** 2.15 (FR-349): the Messages list — my threads grouped by person, newest first (feature "chats"). */
+  chats(): Promise<ChatEntry[]>;
   /** Live messages of a room (both directions) while subscribed. */
   onMessage(room: ChatRoom, cb: (m: ChatMessage) => void): Unsub;
   /** 2.5 (FR-230–233): the session feed of an appointment I am a party of; `seen` stamps my presence in it. */
@@ -270,8 +273,12 @@ export interface Backend {
   report(week: string | null, scope: "me" | "family"): Promise<WeeklyReport>;
   /** 2.11 (FR-322): ask the side of this public id to pay what they owe my side (once per 12 h). */
   remindPayment(party: string): Promise<{ net: number }>;
-  /** 2.11 (FR-323): dobry Pancio — everything still to pay between my side and theirs is paid. */
-  settleUp(party: string): Promise<{ count: number; net: number }>;
+  /**
+   * 2.11 (FR-323): dobry Pancio — everything still to pay between my side and theirs is paid.
+   * 2.15 (FR-361): with `expect` (the dialog's net and count; feature settleCheck) nothing is settled
+   * when they differ now — ServerError "changed".
+   */
+  settleUp(party: string, expect?: { net: number; count: number }): Promise<{ count: number; net: number }>;
   /** 2.11 (FR-324): the side that got a dobry Pancio comments on it, once. */
   commentSettlement(id: string, text: string): Promise<SettlementView>;
   /** 2.9 (FR-312): my recent notifications (the bell), newest first, and how many are unread. */

@@ -12,9 +12,9 @@ const AT = Date.UTC(2026, 9, 12, 12, 30); // 14:30 in Warsaw (CEST)
 
 describe("notification texts", () => {
   it("names the driver, the place and the booked time in the deployment's time zone", () => {
-    expect(pushText("time_to_go", { at: AT, pickup: "Husarska 16, Lipków", rider: "Toria" }, "en", "Europe/Warsaw", "r1")).toEqual({
+    expect(pushText("time_to_go", { at: AT, pickup: "Krakowskie Przedmieście 26, Warszawa", rider: "Toria" }, "en", "Europe/Warsaw", "r1")).toEqual({
       title: "Time to go",
-      body: "Pickup 14:30: Toria at Husarska 16, Lipków. Open Siosia.",
+      body: "Pickup 14:30: Toria at Krakowskie Przedmieście 26, Warszawa. Open Siosia.",
       tag: "time_to_go:r1"
     });
     expect(pushText("booking_taken", { at: new Date(AT).toISOString(), driver: "Roman" }, "pl", "Europe/Warsaw").title).toBe("Roman Cię zawiezie");
@@ -34,7 +34,7 @@ describe("notification texts", () => {
 describe("2.0 appointment texts (§8, V8)", () => {
   const TZ = "Europe/Warsaw";
   const H = 3600_000;
-  const base = { service: "Childcare", at: AT, end: AT + 3 * H, client: "Toria", provider: "Siosia", place: "Husarska 16" };
+  const base = { service: "Childcare", at: AT, end: AT + 3 * H, client: "Toria", provider: "Siosia", place: "Krakowskie Przedmieście 26" };
 
   it("asks the provider, with the time range in the deployment's time zone", () => {
     expect(pushText("appt_new", base, "en", TZ, "a1")).toEqual({
@@ -63,13 +63,13 @@ describe("2.0 appointment texts (§8, V8)", () => {
     const r = { ...base, lead: 1440, other: "Siosia", status: "confirmed", rides: [{ leg: "there", status: "confirmed", driver: "Roman" }] };
     expect(pushText("appt_reminder", r, "en", TZ, "a1")).toEqual({
       title: "Tomorrow: Childcare Mon 12 Oct, 14:30–17:30",
-      body: "With Siosia · Husarska 16. Confirmed. Ride there: Roman ✓",
+      body: "With Siosia · Krakowskie Przedmieście 26. Confirmed. Ride there: Roman ✓",
       tag: "appt_reminder:a1"
     });
     expect(pushText("appt_reminder", { ...r, service: "Opieka", lead: 120, rides: [{ leg: "back", status: "pending", driver: null }] }, "pl", TZ).body).toBe(
-      "Z Siosia · Husarska 16. Potwierdzone. Przejazd powrotny: jeszcze bez kierowcy"
+      "Z Siosia · Krakowskie Przedmieście 26. Potwierdzone. Przejazd powrotny: jeszcze bez kierowcy"
     );
-    expect(pushText("appt_reminder", { ...r, status: "waiting", rides: [] }, "en", TZ).body).toBe("With Siosia · Husarska 16. Waiting for an answer from Siosia.");
+    expect(pushText("appt_reminder", { ...r, status: "waiting", rides: [] }, "en", TZ).body).toBe("With Siosia · Krakowskie Przedmieście 26. Waiting for an answer from Siosia.");
     expect(apptStatusText("answer", "Siosia", "pl")).toBe("Odpowiedz, proszę");
     expect(rideLineText({ leg: "there", status: "failed" }, "en")).toBe("Ride there: no driver found");
     expect([leadText(1440, "en"), leadText(120, "pl"), leadText(30, "en"), leadText(180, "pl")]).toEqual(["Tomorrow", "Za 2 godziny", "In 30 min", "Za 3 godz."]);
@@ -88,29 +88,54 @@ describe("2.1 open request texts (FR-162, FR-164, V36, V37)", () => {
   const TZ = "Europe/Warsaw";
   const H = 3600_000;
   // As the backends send it: no provider ("" from siosia_nick, or nothing), open: true.
-  const open = { service: "Childcare", at: AT, end: AT + 3 * H, client: "Toria", provider: "", place: "Husarska 16", open: true };
+  const open = { service: "Childcare", at: AT, end: AT + 3 * H, client: "Toria", provider: "", place: "Krakowskie Przedmieście 26", open: true };
   const series = { ...open, service: "Learning", end: AT + H, rule: "weekly" as const, count: 8, first: AT, last: AT + 49 * 24 * H };
 
   it("asks every other member to take it, with the range and the place, opening Planned", () => {
     expect(pushText("appt_open", open, "en", TZ, "a1")).toEqual({
       title: "Can you help? Childcare",
-      body: "Toria asks: Childcare Mon 12 Oct, 14:30–17:30 · Husarska 16. Open Siosia to take it.",
+      body: "Toria asks: Childcare Mon 12 Oct, 14:30–17:30 · Krakowskie Przedmieście 26. Open Siosia to take it.",
       tag: "appt_open:a1"
     });
     expect(pushText("appt_open", { ...open, service: "Opieka nad dziećmi" }, "pl", TZ, "a1")).toMatchObject({
       title: "Możesz pomóc? Opieka nad dziećmi",
-      body: expect.stringMatching(/^Toria prosi o pomoc: Opieka nad dziećmi .*12 paź, 14:30–17:30 · Husarska 16\. Otwórz Siosię, aby się tego podjąć\.$/)
+      body: expect.stringMatching(/^Toria prosi o pomoc: Opieka nad dziećmi .*12 paź, 14:30–17:30 · Krakowskie Przedmieście 26\. Otwórz Siosię, aby się tego podjąć\.$/)
     });
     expect(pushText("appt_open", { ...open, place: "" }, "en", TZ).body).toBe("Toria asks: Childcare Mon 12 Oct, 14:30–17:30. Open Siosia to take it.");
     expect(openUrl("appt_open")).toBe("./?open=planned");
+    expect(openUrl("appt_open", open, "a1")).toBe("./?appointment=a1");
+  });
+
+  it("2.15 (FR-355): every appointment kind with an id opens that appointment, even a declined, cancelled or expired one", () => {
+    const kinds = ["appt_new", "appt_open", "appt_accepted", "appt_declined", "appt_cancelled", "appt_expired", "appt_reminder", "appt_ride_added", "appt_ride_taken", "appt_ride_lost", "appt_ride_failed", "appt_summary", "appt_tip", "appt_change_proposed"] as const;
+    for (const k of kinds) expect(openUrl(k, {}, "a7")).toBe("./?appointment=a7");
+    for (const k of ["appt_declined", "appt_cancelled", "appt_expired", "appt_reminder"] as const) expect(openUrl(k, {})).toBe("./?open=planned");
+    expect(openUrl("booking_cancelled", {}, "a7")).toBe("./?open=planned");
+  });
+
+  it("2.15 (FR-354): a cancelled booking says why — neutral without a reason", () => {
+    const p = { at: AT, pickup: "Krakowskie Przedmieście 26" };
+    expect(pushText("booking_cancelled", p, "en", TZ, "r1").body).toBe("Mon 12 Oct, 14:30 from Krakowskie Przedmieście 26 was cancelled.");
+    expect(pushText("booking_cancelled", { ...p, reason: "rider" }, "en", TZ, "r1").body).toBe("Mon 12 Oct, 14:30 from Krakowskie Przedmieście 26 was cancelled by the rider.");
+    expect(pushText("booking_cancelled", { ...p, reason: "appointment_cancelled" }, "en", TZ).body).toBe(
+      "Mon 12 Oct, 14:30 from Krakowskie Przedmieście 26: the appointment it was for was cancelled."
+    );
+    expect(pushText("booking_cancelled", { ...p, reason: "appointment_changed" }, "pl", TZ).body).toMatch(/termin zmieniono/);
+    // (a shortened session cancels the back ride too: the words say changed, not moved)
+    expect(pushText("booking_cancelled", { ...p, reason: "appointment_changed" }, "en", TZ).body).toBe(
+      "Mon 12 Oct, 14:30 from Krakowskie Przedmieście 26: the appointment was changed and the new pickup is too soon, so the ride is off."
+    );
+    expect(pushText("booking_cancelled", { ...p, reason: "appointment_cancelled" }, "pl", TZ)).toMatchObject({ title: "Rezerwacja anulowana", tag: "booking_cancelled:" });
+    expect(pushText("booking_cancelled", p, "pl", TZ).body).not.toMatch(/pasażer/);
+    expect(pushText("booking_cancelled", { ...p, reason: "whatever" }, "en", TZ).body).toBe("Mon 12 Oct, 14:30 from Krakowskie Przedmieście 26 was cancelled.");
   });
 
   it("names a series' rule, span and count, like appt_new", () => {
     expect(pushText("appt_open", series, "en", TZ).body).toBe(
-      "Toria asks: Learning every Mon 14:30–15:30, 12 Oct – 30 Nov (8×) · Husarska 16. Open Siosia to take it."
+      "Toria asks: Learning every Mon 14:30–15:30, 12 Oct – 30 Nov (8×) · Krakowskie Przedmieście 26. Open Siosia to take it."
     );
     expect(pushText("appt_open", { ...series, service: "Nauka" }, "pl", TZ).body).toBe(
-      "Toria prosi o pomoc: Nauka co poniedziałek 14:30–15:30, 12 paź – 30 lis (8×) · Husarska 16. Otwórz Siosię, aby się tego podjąć."
+      "Toria prosi o pomoc: Nauka co poniedziałek 14:30–15:30, 12 paź – 30 lis (8×) · Krakowskie Przedmieście 26. Otwórz Siosię, aby się tego podjąć."
     );
     expect(pushText("appt_open", { ...series, rule: "biweekly", first: AT + 2 * 24 * H }, "pl", TZ).body).toMatch(/co drugą środę/);
   });
@@ -143,17 +168,17 @@ describe("2.1 open request texts (FR-162, FR-164, V36, V37)", () => {
     const r = { ...open, lead: 1440, role: "client" as const, other: "", status: "open", rides: [] };
     expect(pushText("appt_reminder", r, "en", TZ, "a1")).toEqual({
       title: "Tomorrow: Childcare Mon 12 Oct, 14:30–17:30",
-      body: "Your open request · Husarska 16. Waiting for someone to take it.",
+      body: "Your open request · Krakowskie Przedmieście 26. Waiting for someone to take it.",
       tag: "appt_reminder:a1"
     });
-    expect(pushText("appt_reminder", { ...r, lead: 120 }, "pl", TZ).body).toBe("Twoja otwarta prośba · Husarska 16. Czeka, aż ktoś się podejmie.");
+    expect(pushText("appt_reminder", { ...r, lead: 120 }, "pl", TZ).body).toBe("Twoja otwarta prośba · Krakowskie Przedmieście 26. Czeka, aż ktoś się podejmie.");
     expect(pushText("appt_reminder", { ...r, place: "" }, "en", TZ).body).toBe("Your open request. Waiting for someone to take it.");
     // Status "waiting" with no provider and no flag (a backend that does not say open) reads the same.
     expect(pushText("appt_reminder", { ...r, open: undefined, status: "waiting", provider: undefined }, "en", TZ).body).toBe(
-      "Your open request · Husarska 16. Waiting for someone to take it."
+      "Your open request · Krakowskie Przedmieście 26. Waiting for someone to take it."
     );
     // No other party for any other reason: the place and the status, never "With  ·".
-    expect(pushText("appt_reminder", { ...r, open: undefined, status: "confirmed" }, "en", TZ).body).toBe("Husarska 16. Confirmed.");
+    expect(pushText("appt_reminder", { ...r, open: undefined, status: "confirmed" }, "en", TZ).body).toBe("Krakowskie Przedmieście 26. Confirmed.");
     expect(pushText("appt_reminder", { ...r, open: undefined, status: "confirmed", place: "" }, "pl", TZ).body).toBe("Potwierdzone.");
   });
 
@@ -201,7 +226,7 @@ describe("2.1 open request texts (FR-162, FR-164, V36, V37)", () => {
 describe("2.3 chat and kids texts (FR-202, FR-222, V48)", () => {
   const TZ = "Europe/Warsaw";
   const H = 3600_000;
-  const base = { service: "Childcare", at: AT, end: AT + 3 * H, client: "Toria", provider: "Siosia", place: "Husarska 16" };
+  const base = { service: "Childcare", at: AT, end: AT + 3 * H, client: "Toria", provider: "Siosia", place: "Krakowskie Przedmieście 26" };
   const kids = ["Zosia", "Kuba"];
 
   it("shows a chat message as sender / text, tagged by the room so the newest replaces the rest", () => {
@@ -256,10 +281,10 @@ describe("2.3 chat and kids texts (FR-202, FR-222, V48)", () => {
     const r = { ...base, lead: 1440, role: "provider" as const, other: "Toria", status: "confirmed", kids, rides: [{ leg: "there", status: "confirmed", driver: "Roman" }] };
     expect(pushText("appt_reminder", r, "en", TZ, "a1")).toEqual({
       title: "Tomorrow: Childcare Mon 12 Oct, 14:30–17:30",
-      body: "With Toria · Husarska 16, with Zosia and Kuba. Confirmed. Ride there: Roman ✓",
+      body: "With Toria · Krakowskie Przedmieście 26, with Zosia and Kuba. Confirmed. Ride there: Roman ✓",
       tag: "appt_reminder:a1"
     });
-    expect(pushText("appt_reminder", { ...r, service: "Opieka", lead: 120, rides: [] }, "pl", TZ).body).toBe("Z Toria · Husarska 16, z: Zosia i Kuba. Potwierdzone.");
+    expect(pushText("appt_reminder", { ...r, service: "Opieka", lead: 120, rides: [] }, "pl", TZ).body).toBe("Z Toria · Krakowskie Przedmieście 26, z: Zosia i Kuba. Potwierdzone.");
     expect(pushText("appt_reminder", { ...r, place: "" }, "en", TZ).body).toBe("With Toria, with Zosia and Kuba. Confirmed. Ride there: Roman ✓");
     // One kid, three kids: "and" / "i" only before the last.
     expect(pushText("appt_new", { ...base, kids: ["Zosia"] }, "en", TZ).body).toContain(", with Zosia. Answer");
@@ -273,7 +298,7 @@ describe("2.3 chat and kids texts (FR-202, FR-222, V48)", () => {
 
   it("never names kids to the client, and prints nothing (no undefined) when none are attached", () => {
     const client = { ...base, lead: 1440, role: "client" as const, other: "Siosia", status: "confirmed", kids: ["Zosia"], rides: [] };
-    expect(pushText("appt_reminder", client, "en", TZ).body).toBe("With Siosia · Husarska 16. Confirmed.");
+    expect(pushText("appt_reminder", client, "en", TZ).body).toBe("With Siosia · Krakowskie Przedmieście 26. Confirmed.");
     expect(pushText("appt_accepted", { ...base, role: "client", kids: ["Zosia"] }, "pl", TZ).body).toMatch(/— potwierdzone\.$/);
     expect(pushText("appt_new", { ...base, role: "client", kids: ["Zosia"] }, "en", TZ).body).not.toContain("Zosia");
     for (const none of [undefined, [], [""], ["  "]])
@@ -345,22 +370,22 @@ describe("push-dispatch", () => {
     return { deps, log };
   }
 
-  it("tags appointment notifications with the appointment and opens Planned", async () => {
+  it("tags appointment notifications with the appointment and opens it (2.15: FR-355)", async () => {
     const { deps, log } = fake([{ ...row(9, "rider", 1), kind: "appt_accepted", ride_id: null, appointment_id: "a9", params: { provider: "Siosia", service: "Childcare", at: AT } }], { rider: [sub("https://push/a")] }, {});
     await dispatch(deps);
-    expect(JSON.parse(log.payloads[0])).toMatchObject({ title: "Siosia accepted", tag: "appt_accepted:a9", url: "./?open=planned" });
+    expect(JSON.parse(log.payloads[0])).toMatchObject({ title: "Siosia accepted", tag: "appt_accepted:a9", url: "./?appointment=a9" });
     expect(openUrl("driver_coming")).toBe("./");
   });
 
-  it("sends an open request to a member as appt_open, tagged by the appointment, opening Planned (V36)", async () => {
-    const params = { service: "Childcare", at: AT, end: AT + 3 * 3600_000, client: "Toria", provider: "", place: "Husarska 16", open: true };
+  it("sends an open request to a member as appt_open, tagged by the appointment, opening it (V36; 2.15: C3 with I can do it)", async () => {
+    const params = { service: "Childcare", at: AT, end: AT + 3 * 3600_000, client: "Toria", provider: "", place: "Krakowskie Przedmieście 26", open: true };
     const { deps, log } = fake([{ ...row(11, "ewa", 1), kind: "appt_open", ride_id: null, appointment_id: "a11", params }], { ewa: [sub("https://push/e")] }, {});
     expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
     expect(JSON.parse(log.payloads[0])).toEqual({
       title: "Can you help? Childcare",
-      body: "Toria asks: Childcare Mon 12 Oct, 14:30–17:30 · Husarska 16. Open Siosia to take it.",
+      body: "Toria asks: Childcare Mon 12 Oct, 14:30–17:30 · Krakowskie Przedmieście 26. Open Siosia to take it.",
       tag: "appt_open:a11",
-      url: "./?open=planned",
+      url: "./?appointment=a11",
       kind: "appt_open"
     });
   });
@@ -690,6 +715,36 @@ describe("push service worker (public/push-sw.js): a chat message for a thread t
     await closed.click(undefined);
     expect(closed.opened).toEqual([SCOPE]);
   });
+
+  it("2.15 (FR-356): prefers the app's window over the in-app guide; the guide alone goes to the link; a failed focus opens a window", async () => {
+    // The guide first in the list, the app behind it: the app gets the link.
+    const guide = Object.assign(win("visible", undefined, `${SCOPE}guide.html`), { navigate: vi.fn(async () => null) });
+    const app = win("hidden");
+    const both = loadWorker(CHROME, [guide, app]);
+    await both.click("./?appointment=a1");
+    expect(app.posted).toEqual([{ type: "siosia-open", url: `${SCOPE}?appointment=a1` }]);
+    expect(guide.posted).toEqual([]);
+    expect(guide.navigate).not.toHaveBeenCalled();
+    // Only the guide is open: it navigates to the link (and is focused).
+    const alone = Object.assign(win("visible", undefined, `${SCOPE}guide.html#pl`), { navigate: vi.fn() });
+    alone.navigate.mockImplementation(async () => alone);
+    const only = loadWorker(CHROME, [alone]);
+    await only.click("./?appointment=a1");
+    expect(alone.navigate).toHaveBeenCalledWith(`${SCOPE}?appointment=a1`);
+    expect(alone.focus).toHaveBeenCalled();
+    expect(only.opened).toEqual([]);
+    // The guide cannot be navigated (uncontrolled): a new window.
+    const stuck = Object.assign(win("visible", undefined, `${SCOPE}guide.html`), { navigate: vi.fn(async () => Promise.reject(new TypeError("not controlled"))) });
+    const third = loadWorker(CHROME, [stuck]);
+    await third.click("./?open=planned");
+    expect(third.opened).toEqual([`${SCOPE}?open=planned`]);
+    // The app's window refuses focus: a new window on the link.
+    const sulky = win("hidden");
+    sulky.focus = vi.fn(async () => Promise.reject(new Error("no user gesture")));
+    const fourth = loadWorker(CHROME, [sulky]);
+    await fourth.click("./?chat=appt:a1");
+    expect(fourth.opened).toEqual([`${SCOPE}?chat=appt:a1`]);
+  });
 });
 
 describe("turning notifications on and off (demo backend)", () => {
@@ -723,6 +778,19 @@ describe("turning notifications on and off (demo backend)", () => {
     stubNotification("default", "granted");
     vi.stubGlobal("PushManager", function PushManager() {});
     expect(await pushState({ kind: "supabase" } as Backend, "")).toBe("not-configured");
+  });
+
+  it("2.15 (V103): a live subscription is saved again by the check, never by a read-only look (the prompts)", async () => {
+    stubNotification("granted", "granted");
+    vi.stubGlobal("PushManager", function PushManager() {});
+    const sub = { endpoint: "https://push/x", toJSON: () => ({ keys: { p256dh: "p", auth: "a" } }) };
+    Object.defineProperty(navigator, "serviceWorker", { value: { getRegistration: async () => ({ pushManager: { getSubscription: async () => sub } }) }, configurable: true });
+    const savePush = vi.fn(async () => undefined);
+    const api = { kind: "supabase", savePush } as unknown as Backend;
+    expect(await pushState(api, "BKey", { save: false })).toBe("on");
+    expect(savePush).not.toHaveBeenCalled();
+    expect(await pushState(api, "BKey")).toBe("on");
+    expect(savePush).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -818,7 +886,7 @@ describe("2.14 change texts (FR-338, V94)", () => {
     change: "move",
     fromAt: AT,
     fromEnd: AT + 2 * H,
-    fromPlace: "Husarska 16",
+    fromPlace: "Krakowskie Przedmieście 26",
     at: AT + 24 * H + 30 * 60_000,
     end: AT + 26 * H + 30 * 60_000,
     place: "Parkowa 3"
@@ -850,7 +918,7 @@ describe("2.14 change texts (FR-338, V94)", () => {
   });
 
   it("proposes a new length as lengths with the new end", () => {
-    const len = { ...move, change: "length", fromPlace: null, at: AT, end: AT + 3 * H, minutes: 180, place: "Husarska 16" };
+    const len = { ...move, change: "length", fromPlace: null, at: AT, end: AT + 3 * H, minutes: 180, place: "Krakowskie Przedmieście 26" };
     expect(pushText("appt_change_proposed", len, "en", TZ, "a1").body).toBe("Toria proposes 3 h (until 17:30) instead of 2 h.");
     expect(pushText("appt_change_proposed", len, "pl", TZ, "a1").body).toBe("Toria proponuje 3 godz. (do 17:30) zamiast 2 godz.");
     expect(pushText("appt_change_accepted", { ...len, who: "Siosia" }, "en", TZ, "a1")).toEqual({
@@ -873,17 +941,17 @@ describe("2.14 change texts (FR-338, V94)", () => {
   });
 
   it("tells a driver their booking moved, or that it went back to other drivers, tagged per ride, opening Planned", () => {
-    const p = { at: AT + H, fromAt: AT, pickup: "Husarska 16", dropped: false };
+    const p = { at: AT + H, fromAt: AT, pickup: "Krakowskie Przedmieście 26", dropped: false };
     expect(pushText("booking_moved", p, "en", TZ, "r1")).toEqual({
       title: "Booking moved",
-      body: "From Husarska 16: now Mon 12 Oct, 15:30 (was Mon 12 Oct, 14:30).",
+      body: "From Krakowskie Przedmieście 26: now Mon 12 Oct, 15:30 (was Mon 12 Oct, 14:30).",
       tag: "booking_moved:r1"
     });
     expect(pushText("booking_moved", p, "pl", TZ, "r1").title).toBe("Rezerwacja przesunięta");
-    expect(pushText("booking_moved", { ...p, fromAt: AT + H }, "en", TZ, "r1").body).toBe("From Husarska 16: now Mon 12 Oct, 15:30.");
+    expect(pushText("booking_moved", { ...p, fromAt: AT + H }, "en", TZ, "r1").body).toBe("From Krakowskie Przedmieście 26: now Mon 12 Oct, 15:30.");
     expect(pushText("booking_moved", { ...p, dropped: true }, "en", TZ, "r1")).toEqual({
       title: "Booking no longer yours",
-      body: "Mon 12 Oct, 15:30 from Husarska 16: the new time clashes with your other plans, so it went back to other drivers.",
+      body: "Mon 12 Oct, 15:30 from Krakowskie Przedmieście 26: the new time clashes with your other plans, so it went back to other drivers.",
       tag: "booking_moved:r1"
     });
     expect(pushText("booking_moved", { ...p, dropped: true }, "pl", TZ, "r1").title).toBe("Rezerwacja nie jest już Twoja");

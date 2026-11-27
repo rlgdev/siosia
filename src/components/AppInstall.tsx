@@ -77,15 +77,18 @@ export function AppSection() {
   );
 }
 
-function usePush(): [PushState | null, () => Promise<void>, () => Promise<void>] {
+/** `save`: re-save a live subscription while reading (Profile); the prompts only read (2.15, V103). */
+function usePush(save = true): [PushState | null, () => Promise<void>, () => Promise<void>] {
   const app = useApp();
   const store = useStore();
   const [state, setState] = useState<PushState | null>(null);
   // From the site config if set there, else the key the server's push sender made.
   const key = app.cfg?.vapidPublicKey || app.deployment?.vapidPublicKey || "";
   useEffect(() => {
-    void pushState(store.api, key).then(setState, () => setState("unsupported"));
-  }, [store, key]);
+    // (no backend yet — a screen shown before boot finished: nothing to offer)
+    if (!store.backend) return setState("unsupported");
+    void pushState(store.backend, key, { save }).then(setState, () => setState("unsupported"));
+  }, [store, key, save]);
   return [
     state,
     async () => setState(await enablePush(store.api, key)),
@@ -133,12 +136,16 @@ function Notifications() {
   );
 }
 
-/** Ride / Drive sheets: one tap to turn notifications on where they can work (not dismissed). */
+/**
+ * Ride / Drive sheets, 2.15 also S1 and Planned: one tap to turn notifications on where they can
+ * work (not dismissed). Never for someone who turned them off in Profile (push.off: a deliberate
+ * off); it only reads the state — re-saving the subscription is store.checkPush's job (throttled).
+ */
 export function PushPrompt() {
   const { t } = useI18n();
-  const [state, enable] = usePush();
+  const [state, enable] = usePush(false);
   const [busy, run] = useBusy();
-  const [hidden, setHidden] = useState(() => readPref<boolean>("pushPrompt.dismissed", false));
+  const [hidden, setHidden] = useState(() => readPref<boolean>("pushPrompt.dismissed", false) || readPref<boolean>("push.off", false));
   if (hidden || state !== "off") return null;
   return (
     <Notice kind="info">
