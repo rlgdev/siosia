@@ -647,3 +647,19 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   moment passes after the re-run now tell their proposer. A pending move proposed while its
   appointment ran gets the new lapse rule too: the file moves every such one to its booked end, so one
   already past it lapses at the next sweep (its proposer told) instead of failing Accept for good.
+
+## 2.19: one plain chat, and the waiting sheet
+
+- **Conversation** (`src/screens/Conversation.tsx`, FR-410, V146): the data is unchanged — pages of
+  topics from `siosia_conversation` / `Engine.conversation`, merged by `mergePage` — but the view no
+  longer shows topics. `buildTimeline(topics, now, q)` turns them into rows: each message once, by
+  time; a start label for each topic whose event started (not cancelled), a series once (by the new
+  `topic.seriesId`, both twins: the appointment's `series_id`, a ride's through `rides.appointment_id`);
+  a day divider before each day's first row. The writing target is still `defaultTarget` (no picker;
+  `chat-input` carries it as `data-target`). Event lines and session notes are no longer fetched here.
+- **Waiting sheet** (`Sheet` in `src/components/ui.tsx`, FR-411, V147): `min` / `onMin` give a sheet a
+  handle button and a one-line `summary`; the body stays mounted under `hidden` (`display: contents`
+  otherwise, so the sheet's layout is unchanged). `RiderApp` keeps the lowered state per ride id +
+  status (a new status raises it) and passes a 96 px map inset with a refit key while lowered.
+- **Live upgrade:** the app first (V89: no `seriesId` → each date labelled), then the whole
+  `0001_siosia.sql` (only `siosia_conversation` changed). No Edge Function changed.

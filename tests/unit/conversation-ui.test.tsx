@@ -1,9 +1,9 @@
-// 2.17 part 2 — the screens of one conversation per person (FR-388–393, V127–V130): the conversation
-// view (topics, headers, folded topics, event lines and session notes, Show earlier, search), the
-// input's topic chip (default, picker, Reply on a closed topic into General with an about tag, General
-// made on first use, why one cannot write), the entry points (Messages, chat buttons, a link to a room
-// and a gone room, Message on a family member), APT-14 (C3 stays mounted under its chat) and History
-// in pages with its search. A fake backend, EN and PL.
+// 2.17 part 2 → 2.19 — the screens of one conversation per person (FR-388–393, FR-410, V127–V130,
+// V146): the conversation as one chat (day dividers, a label where an event started, a series
+// labelled once, Show earlier, search), where the input writes (the room I came from, the nearest
+// open event, General about a closed one, General made on first use, why one cannot write), the entry
+// points (Messages, chat buttons, a link to a room and a gone room, Message on a family member),
+// APT-14 (C3 stays mounted under its chat) and History in pages with its search. A fake backend, EN and PL.
 
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -29,7 +29,7 @@ import type {
 } from "../../src/core/types";
 import { ServerError } from "../../src/core/types";
 import { I18nProvider } from "../../src/i18n";
-import { ConversationPanel, defaultTarget, eventText, mergePage, orderTopics } from "../../src/screens/Conversation";
+import { buildTimeline, ConversationPanel, defaultTarget, eventText, mergePage, orderTopics } from "../../src/screens/Conversation";
 import { FamilyPanel } from "../../src/screens/Family";
 import { HistoryScreen, mergeHistory } from "../../src/screens/HistoryScreen";
 import { MessagesPanel } from "../../src/screens/Messages";
@@ -151,88 +151,98 @@ function convBackend(c: Conversation = conversation(), over: Partial<Backend> = 
   } as Partial<Backend> & { conversation: ReturnType<typeof vi.fn>; sendMessage: ReturnType<typeof vi.fn> };
 }
 
-const topicsShown = () => screen.findAllByTestId("conv-topic");
-const byRoom = (room: string) => screen.getAllByTestId("conv-topic").find((el) => el.getAttribute("data-room") === room)!;
+const shown = () => screen.findByTestId("conv-thread");
+const target = () => screen.getByTestId("chat-input").getAttribute("data-target");
+const rowsOf = () =>
+  [...screen.getByTestId("conv-thread").children].map((el) => {
+    const id = el.getAttribute("data-testid");
+    return id === "conv-day" ? `day:${el.textContent}` : id === "conv-start" ? `start:${el.getAttribute("data-room")}` : `msg:${el.querySelector(".chat-bubble")?.textContent}`;
+  });
 
-describe("the conversation view (FR-388, FR-390)", () => {
-  it("one scroll, oldest on top: headers like a subject, a status chip, the arrow; a closed topic folded to one line", async () => {
+describe("the conversation as one chat (FR-410, V146)", () => {
+  it("one scroll, oldest on top: a divider per day, a label where an event started, messages of every room in time order", async () => {
     const b = convBackend();
     const { store } = setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia" });
-    const list = await topicsShown();
-    expect(list.map((el) => el.getAttribute("data-room"))).toEqual(["appt:a0", "appt:a1", "dm:g1", "ride:r1"]);
+    await shown();
     expect(await screen.findByRole("dialog", { name: "Siosia" })).toBeInTheDocument();
-    // the closed one: one line, with its counts
-    expect(within(list[0]).getByTestId("conv-fold")).toHaveTextContent("Childcare · 26 Oct — 5 messages, 2 photos");
-    expect(within(list[0]).queryByTestId("conv-thread")).toBeNull();
-    // an open one: the subject, the chip, the arrow to C3
-    expect(within(list[1]).getByTestId("conv-title")).toHaveTextContent("Childcare · Tue 3 Nov 16:00–19:00");
-    expect(within(list[1]).getByTestId("conv-status")).toHaveTextContent("Planned");
-    expect(within(list[2]).getByTestId("conv-title")).toHaveTextContent("General");
-    expect(within(list[2]).queryByTestId("conv-status")).toBeNull();
-    expect(within(list[3]).getByTestId("conv-title")).toHaveTextContent(/^Ride · /);
+    const rows = rowsOf();
+    // both appointments started (a label each, in time order); the ride (in 2 h) has not started yet
+    expect(rows.filter((r) => r.startsWith("start:"))).toEqual(["start:appt:a0", "start:appt:a1"]);
+    expect(rows.filter((r) => r.startsWith("msg:"))).toEqual(["msg:See you at four", "msg:Is 4 ok?", "msg:Thanks for everything"]);
+    expect(rows.indexOf("start:appt:a0")).toBeLessThan(rows.indexOf("msg:See you at four"));
+    expect(rows[0]).toMatch(/^day:Mon,? 26 Oct/);
+    expect(screen.getAllByTestId("conv-day").at(-1)).toHaveTextContent("Today");
+    expect(screen.getAllByTestId("conv-start")[0]).toHaveTextContent("Childcare · 16:00–19:00");
+    // no topics, folds or chips any more
+    expect(screen.queryByTestId("conv-topic")).toBeNull();
+    expect(screen.queryByTestId("conv-topic-chip")).toBeNull();
     // read while in front: every room at once
     expect(b.conversation).toHaveBeenCalledWith("pub-siosia", { markRead: true, limit: undefined, focus: null });
-    await userEvent.click(within(list[1]).getByTestId("conv-open"));
+    // the label opens the appointment
+    await userEvent.click(within(screen.getAllByTestId("conv-start")[0]).getByRole("button"));
     expect(store.get().panel).toBe("appointment");
-    expect(store.get().panelArg).toBe("a1");
+    expect(store.get().panelArg).toBe("a0");
     expect(store.get().under).toEqual([{ panel: "conversation", arg: "p:pub-siosia" }]);
   });
 
-  it("a folded topic opens on tap: its messages, the thin lines of what happened and the session notes with photos", async () => {
-    const b = convBackend();
-    setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia" });
-    await topicsShown();
-    expect(b.updates).not.toHaveBeenCalled(); // folded: nothing fetched yet
-    await userEvent.click(screen.getByTestId("conv-fold"));
-    const a0 = byRoom("appt:a0");
-    expect(within(a0).getByText("See you at four")).toBeInTheDocument();
-    const lines = within(a0).getAllByTestId("conv-event");
-    expect(lines.map((l) => l.getAttribute("data-kind"))).toEqual(["requested", "accepted", "change", "settled"]);
-    expect(lines[0]).toHaveTextContent("You sent the request “Zosia has a cold”");
-    expect(lines[1]).toHaveTextContent("Siosia accepted");
-    expect(lines[2]).toHaveTextContent(/Moved to .*“bus is late”/);
-    expect(lines[3]).toHaveTextContent(/Settled \d+ Nov/);
-    expect(b.updates).toHaveBeenCalledWith("a0", false);
-    const note = await within(a0).findByTestId("conv-update");
-    expect(note).toHaveTextContent("Siosia · Zosia");
-    expect(note).toHaveTextContent("Ate all her lunch");
-    expect(within(note).getByTestId("conv-photo")).toHaveAttribute("src", "data:image/jpeg;base64,AAAA");
-    // tapping the header folds it again
-    await userEvent.click(within(a0).getByTestId("conv-unfold"));
-    expect(within(byRoom("appt:a0")).getByTestId("conv-fold")).toBeInTheDocument();
+  it("buildTimeline: a series is labelled once, at its first started appointment (its rides too); cancelled and future events are not", () => {
+    const D = 24 * H;
+    const t0 = new Date(2026, 9, 5, 16).getTime();
+    const s = (room: ConversationTopic["room"], kind: "appointment" | "ride", at: number, over: Partial<ConversationTopic> = {}) =>
+      topic({ room, kind, startsAt: at, open: false, status: "done", seriesId: "s1", ...over });
+    const rows = buildTimeline(
+      [
+        s("ride:r0", "ride", t0 - H),
+        s("appt:l1", "appointment", t0, { messages: [msg("x1", "appt:l1", "lesson one", t0 + H)] }),
+        s("appt:l2", "appointment", t0 + 7 * D, { messages: [msg("x2", "appt:l2", "lesson two", t0 + 7 * D + H)] }),
+        topic({ room: "appt:c1", kind: "appointment", startsAt: t0 + D, status: "cancelled", open: false }),
+        topic({ room: "appt:f1", kind: "appointment", startsAt: now + D })
+      ],
+      now
+    );
+    expect(rows.filter((r) => r.kind === "start").map((r) => (r.kind === "start" ? [r.topic.room, r.series] : null))).toEqual([["appt:l1", true]]);
+    expect(rows.map((r) => r.kind)).toEqual(["day", "start", "msg", "day", "msg"]);
+    // a search: messages only
+    expect(buildTimeline([s("appt:l2", "appointment", t0, { messages: [msg("x2", "appt:l2", "lesson two", t0 + H)] })], now, "two").map((r) => r.kind)).toEqual(["day", "msg"]);
   });
 
-  it("Show earlier pages back before the oldest message shown, and the older topics join the scroll", async () => {
+  it("a series label in words, EN and PL", async () => {
+    const at = now - 2 * H;
+    const c = conversation({ topics: [topic({ room: "appt:l1", kind: "appointment", appointmentId: "l1", startsAt: at, status: "now", seriesId: "s1", title: { kind: "appt", serviceId: "learning", at } })] });
+    const first = setup("en", <ConversationPanel />, convBackend(c), { panel: "conversation", panelArg: "p:pub-siosia" });
+    expect(await screen.findByTestId("conv-start")).toHaveTextContent(/^Learning · series · /);
+    first.unmount();
+    setup("pl", <ConversationPanel />, convBackend(c), { panel: "conversation", panelArg: "p:pub-siosia" });
+    expect(await screen.findByTestId("conv-start")).toHaveTextContent(/^Nauka · seria · /);
+  });
+
+  it("Show earlier pages back before the oldest message shown, and the older messages join the top", async () => {
     const older = conversation({
       more: false,
       topics: [topic({ room: "appt:a9", kind: "appointment", appointmentId: "a9", startsAt: OLD - 30 * 24 * H, status: "done", open: false, count: 1, messages: [msg("m9", "appt:a9", "long ago", now - 40 * 24 * H)] })]
     });
     const conv = vi.fn(async (_p: string, o: { before?: number }) => (o?.before ? older : conversation({ more: true })));
     setup("en", <ConversationPanel />, convBackend(conversation(), { conversation: conv as unknown as Backend["conversation"] }), { panel: "conversation", panelArg: "p:pub-siosia" });
-    await topicsShown();
+    await shown();
     await userEvent.click(screen.getByTestId("conv-earlier"));
     expect(conv).toHaveBeenLastCalledWith("pub-siosia", { before: now - 10 * 24 * H });
-    await waitFor(() => expect(screen.getAllByTestId("conv-topic")[0]).toHaveAttribute("data-room", "appt:a9"));
+    await waitFor(() => expect(rowsOf().filter((r) => r.startsWith("msg:"))[0]).toBe("msg:long ago"));
     expect(screen.queryByTestId("conv-earlier")).toBeNull();
   });
 
-  it("search filters what is loaded (messages, notes, event notes); Search everything fetches the rest first; PL words", async () => {
+  it("search filters the messages loaded; Search everything fetches the rest first; PL words", async () => {
     const conv = vi.fn(async (_p: string, o: { before?: number }) =>
       o?.before
         ? conversation({ more: false, topics: [topic({ room: "appt:a9", kind: "appointment", appointmentId: "a9", startsAt: OLD - 30 * 24 * H, open: false, status: "done", messages: [msg("m9", "appt:a9", "cztery godziny", now - 40 * 24 * H)] })] })
         : conversation({ more: true })
     );
     setup("pl", <ConversationPanel />, convBackend(conversation(), { conversation: conv as unknown as Backend["conversation"] }), { panel: "conversation", panelArg: "p:pub-siosia" });
-    await topicsShown();
+    await shown();
     await userEvent.type(screen.getByTestId("conv-search"), "cztery");
     expect(await screen.findByTestId("conv-no-match")).toHaveTextContent("Nic nie pasuje.");
     await userEvent.click(screen.getByTestId("conv-load-all"));
-    await waitFor(() => expect(screen.getAllByTestId("conv-topic")).toHaveLength(1));
-    expect(screen.getByText("cztery godziny")).toBeInTheDocument();
-    await userEvent.clear(screen.getByTestId("conv-search"));
-    await userEvent.type(screen.getByTestId("conv-search"), "cold");
-    // an event's note matches: the folded topic opens to show it
-    expect(within(byRoom("appt:a0")).getAllByTestId("conv-event")).toHaveLength(1);
+    await waitFor(() => expect(rowsOf().filter((r) => r.startsWith("msg:"))).toEqual(["msg:cztery godziny"]));
+    expect(screen.queryByTestId("conv-start")).toBeNull();
   });
 
   it("event lines in words, from either side", () => {
@@ -253,41 +263,34 @@ describe("the conversation view (FR-388, FR-390)", () => {
   });
 });
 
-describe("writing: the topic chip (FR-389)", () => {
-  it("defaults to the topic I came from; the picker lists the writable topics and General", async () => {
-    setup("en", <ConversationPanel />, convBackend(), { panel: "conversation", panelArg: "p:pub-siosia@appt:a1" });
-    const chip = (await screen.findByTestId("conv-topic-chip")) as HTMLSelectElement;
-    expect(chip.value).toBe("appt:a1|");
-    const opts = within(chip).getAllByRole("option").map((o) => o.textContent);
-    expect(opts).toHaveLength(3);
-    expect(opts[0]).toMatch(/^Re: Childcare · /);
-    expect(opts[1]).toMatch(/^Re: Ride · today /);
-    expect(opts[2]).toBe("General");
-  });
-
-  it("else the open topic nearest to now; sending goes into the chosen room and shows at once", async () => {
+describe("writing (FR-389): where the input writes", () => {
+  it("into the room I came from while it is open", async () => {
     const b = convBackend();
-    setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia" });
-    const chip = (await screen.findByTestId("conv-topic-chip")) as HTMLSelectElement;
-    expect(chip.value).toBe("ride:r1|");
-    await userEvent.selectOptions(chip, "appt:a1|");
+    setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia@appt:a1" });
+    await shown();
+    expect(target()).toBe("appt:a1|");
     await userEvent.type(screen.getByTestId("chat-input"), "See you{Enter}");
     expect(b.sendMessage).toHaveBeenCalledWith("appt:a1", "See you", null);
-    await waitFor(() => expect(within(byRoom("appt:a1")).getByText("See you")).toBeInTheDocument());
+    expect(await screen.findByText("See you")).toBeInTheDocument();
   });
 
-  it("Reply on a closed topic writes into General with the about tag — shown under that topic as a later reply", async () => {
+  it("else the open event nearest to now", async () => {
     const b = convBackend();
     setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia" });
-    await topicsShown();
-    await userEvent.click(screen.getByTestId("conv-fold"));
-    await userEvent.click(within(byRoom("appt:a0")).getByTestId("conv-reply"));
-    const chip = screen.getByTestId("conv-topic-chip") as HTMLSelectElement;
-    expect(chip.selectedOptions[0].textContent).toBe("Re: Childcare · 26 Oct (in General)");
+    await shown();
+    expect(target()).toBe("ride:r1|");
+    await userEvent.type(screen.getByTestId("chat-input"), "On my way{Enter}");
+    expect(b.sendMessage).toHaveBeenCalledWith("ride:r1", "On my way", null);
+  });
+
+  it("came from a closed appointment: General about it — and the message shows in the chat", async () => {
+    const b = convBackend();
+    setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia@appt:a0" });
+    await shown();
+    expect(target()).toBe("general|appt:a0");
     await userEvent.type(screen.getByTestId("chat-input"), "Forgot her scarf{Enter}");
     expect(b.sendMessage).toHaveBeenCalledWith("dm:g1", "Forgot her scarf", "appt:a0");
-    const later = await within(byRoom("appt:a0")).findByTestId("conv-later");
-    expect(later).toHaveTextContent("later, in General");
+    expect(await screen.findByText("Forgot her scarf")).toBeInTheDocument();
   });
 
   it("General made on first use (siosia_direct_room); not allowed → the server's reason", async () => {
@@ -295,13 +298,12 @@ describe("writing: the topic chip (FR-389)", () => {
     const directRoom = vi.fn(async () => "dm:new" as const);
     const b = convBackend(c, { directRoom });
     setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia@general" });
-    const chip = (await screen.findByTestId("conv-topic-chip")) as HTMLSelectElement;
-    expect(chip.value).toBe("general|");
-    expect(chip.selectedOptions[0].textContent).toBe("General (new thread)");
+    await shown();
+    expect(target()).toBe("general|");
     await userEvent.type(screen.getByTestId("chat-input"), "Hello{Enter}");
     expect(directRoom).toHaveBeenCalledWith("pub-siosia");
     expect(b.sendMessage).toHaveBeenCalledWith("dm:new", "Hello", null);
-    await waitFor(() => expect(b.conversation).toHaveBeenCalledTimes(2)); // the new topic comes with the next page
+    await waitFor(() => expect(b.conversation).toHaveBeenCalledTimes(2)); // the new room comes with the next page
     directRoom.mockRejectedValueOnce(new ServerError("no_thread"));
     await userEvent.type(screen.getByTestId("chat-input"), "Again{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("You can write to this person once you share");
@@ -312,7 +314,6 @@ describe("writing: the topic chip (FR-389)", () => {
     const first = setup("en", <ConversationPanel />, convBackend(closed), { panel: "conversation", panelArg: "p:pub-siosia" });
     expect(await screen.findByTestId("conv-why")).toHaveTextContent("You can write to this person once you share an appointment");
     expect(screen.getByTestId("chat-input")).toBeDisabled();
-    expect(screen.queryByTestId("conv-topic-chip")).toBeNull();
     first.unmount();
     setup("pl", <ConversationPanel />, convBackend({ ...closed, canDirect: true }), { panel: "conversation", panelArg: "p:pub-siosia", deployment: without("direct") });
     expect(await screen.findByTestId("conv-why")).toHaveTextContent("Nic w rozmowie z: Siosia nie jest teraz otwarte do pisania");
@@ -352,9 +353,9 @@ describe("entry points (FR-391)", () => {
   it("r:<room>: asks the room whose it is, opens that person at the topic; a gone room says so; no person → the room's own thread", async () => {
     const b = convBackend();
     const first = setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "r:appt:a1" });
-    const chip = (await screen.findByTestId("conv-topic-chip")) as HTMLSelectElement;
+    await shown();
     expect(b.chat).toHaveBeenCalledWith("appt:a1", false);
-    expect(chip.value).toBe("appt:a1|");
+    expect(target()).toBe("appt:a1|");
     first.unmount();
     const gone = setup("en", <ConversationPanel />, convBackend(conversation(), { chat: vi.fn(async () => Promise.reject(new ServerError("not_found"))) }), { panel: "conversation", panelArg: "r:ride:r7" });
     expect(await screen.findByTestId("chat-gone")).toHaveTextContent("the ride got another driver");
@@ -364,18 +365,16 @@ describe("entry points (FR-391)", () => {
     expect(await screen.findByTestId("chat-sheet")).toBeInTheDocument();
   });
 
-  it("a chat button for a closed appointment with no message: its topic (asked for as the focus), the input on General about it", async () => {
+  it("a chat button for a closed appointment with no message: its label (asked for as the focus), the input on General about it", async () => {
     const done = topic({ room: "appt:a5", kind: "appointment", appointmentId: "a5", startsAt: OLD, status: "done", open: false, messages: [] });
     const c = conversation({ writable: ["dm:g1"], topics: [done, conversation().topics[2]] });
     const b = convBackend(c);
     setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "r:appt:a5" });
-    const chip = (await screen.findByTestId("conv-topic-chip")) as HTMLSelectElement;
+    await shown();
     expect(b.conversation).toHaveBeenCalledWith("pub-siosia", { markRead: true, limit: undefined, focus: "appt:a5" });
     expect(screen.queryByTestId("conv-focus-gone")).toBeNull();
-    expect(within(byRoom("appt:a5")).getByTestId("conv-status")).toHaveTextContent("Done");
-    expect(within(byRoom("appt:a5")).getByTestId("conv-topic-empty")).toBeInTheDocument();
-    expect(chip.value).toBe("general|appt:a5");
-    expect(chip.selectedOptions[0].textContent).toBe("Re: Childcare · 26 Oct (in General)");
+    expect(screen.getByTestId("conv-start")).toHaveAttribute("data-room", "appt:a5");
+    expect(target()).toBe("general|appt:a5");
     await userEvent.type(screen.getByTestId("chat-input"), "Thank you!{Enter}");
     expect(b.sendMessage).toHaveBeenCalledWith("dm:g1", "Thank you!", "appt:a5");
   });
@@ -479,7 +478,7 @@ describe("APT-14: C3 stays mounted under what opens over it (FR-393)", () => {
     const box = within(rate).getByRole("textbox");
     await userEvent.type(box, "Lovely afternoon");
     act(() => store.openChat("appt:a1"));
-    await screen.findAllByTestId("conv-topic");
+    await shown();
     // C3 is still there, hidden
     expect(screen.getByTestId("panel-under")).toContainElement(box);
     expect(screen.getByTestId("panel-under")).not.toBeVisible();
@@ -491,24 +490,35 @@ describe("APT-14: C3 stays mounted under what opens over it (FR-393)", () => {
   });
 });
 
-describe("review of 2.17: folds, links, the live feed, one copy, panels, the feed under a panel", () => {
-  it("an older closed topic with a message I had not seen stays open on the first open (unreadBefore)", async () => {
-    const c = conversation();
-    c.topics[0] = { ...c.topics[0], unread: 0, unreadBefore: 1 };
-    setup("en", <ConversationPanel />, convBackend(c), { panel: "conversation", panelArg: "p:pub-siosia" });
-    await topicsShown();
-    expect(within(byRoom("appt:a0")).queryByTestId("conv-fold")).toBeNull();
-    expect(within(byRoom("appt:a0")).getByText("See you at four")).toBeInTheDocument();
-  });
-
+describe("review of 2.17: links, the live feed, one copy, panels, the feed under a panel", () => {
   it("a General link opens at the event its newest reply is about, and the reply goes there too", async () => {
     const c = conversation();
     c.topics[0] = { ...c.topics[0], messages: [...c.topics[0].messages, msg("m7", "dm:g1", "Forgot her scarf?", now - 5 * 60_000, { later: true })] };
     setup("en", <ConversationPanel />, convBackend(c), { panel: "conversation", panelArg: "p:pub-siosia@dm:g1" });
-    const chip = (await screen.findByTestId("conv-topic-chip")) as HTMLSelectElement;
-    expect(chip.value).toBe("general|appt:a0");
-    expect(chip.selectedOptions[0].textContent).toBe("Re: Childcare · 26 Oct (in General)");
-    expect(within(byRoom("appt:a0")).queryByTestId("conv-fold")).toBeNull(); // the topic linked to is never folded
+    await shown();
+    expect(target()).toBe("general|appt:a0");
+    expect(screen.getByText("Forgot her scarf?")).toBeInTheDocument();
+  });
+
+  it("review of 2.19: a General link scrolls to the newest message of theirs there — not the event's label above", async () => {
+    const seen: Element[] = [];
+    // jsdom has no scrollIntoView: one that records what was scrolled to
+    const had = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      value: function (this: Element) {
+        seen.push(this);
+      },
+      configurable: true,
+      writable: true
+    });
+    const spy = { mockRestore: () => (had ? Object.defineProperty(Element.prototype, "scrollIntoView", had) : delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView) };
+    const c = conversation();
+    c.topics[0] = { ...c.topics[0], messages: [...c.topics[0].messages, msg("m7", "dm:g1", "Forgot her scarf?", now - 5 * 60_000, { later: true })] };
+    setup("en", <ConversationPanel />, convBackend(c), { panel: "conversation", panelArg: "p:pub-siosia@dm:g1" });
+    await shown();
+    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
+    expect(seen[0].textContent).toContain("Forgot her scarf?");
+    spy.mockRestore();
   });
 
   it("live: one small page of the whole conversation per change (no thread per room); a message of theirs is announced", async () => {
@@ -521,14 +531,14 @@ describe("review of 2.17: folds, links, the live feed, one copy, panels, the fee
     const conv = vi.fn(async (_p: string, o: { limit?: number } = {}) => (o.limit === 20 ? live : conversation()));
     const b = convBackend(conversation(), { conversation: conv as unknown as Backend["conversation"], onMyChanges });
     setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia" });
-    await topicsShown();
+    await shown();
     expect(onMyChanges).toHaveBeenCalledTimes(1);
     expect(b.onMessage).not.toHaveBeenCalled();
     act(() => changed());
-    expect(await within(byRoom("appt:a1")).findByText("Running late")).toBeInTheDocument();
+    expect(await screen.findByText("Running late")).toBeInTheDocument();
     expect(conv).toHaveBeenCalledWith("pub-siosia", { markRead: true, limit: 20, focus: null });
     await waitFor(() => expect(screen.getByTestId("conv-announce")).toHaveTextContent("Siosia: Running late"));
-    expect(screen.getByTestId("conv-topics")).not.toHaveAttribute("aria-live");
+    expect(screen.getByTestId("conv-thread")).not.toHaveAttribute("aria-live");
   });
 
   it("a chat button for a room of the conversation already open (or under C3) comes back to it — never a second copy", async () => {
@@ -536,7 +546,7 @@ describe("review of 2.17: folds, links, the live feed, one copy, panels, the fee
     const b = { ...convBackend(), notifications: async () => ({ items: [], unread: 0 }), getAppointment: vi.fn(async () => Promise.reject(new ServerError("not_found"))) };
     const { store } = setup("en", <PanelStack />, b);
     act(() => store.openPanel("conversation", "p:pub-siosia"));
-    await topicsShown();
+    await shown();
     act(() => store.openChat("appt:a1"));
     expect(store.get().panel).toBe("conversation");
     expect(store.get().panelArg).toBe("p:pub-siosia");

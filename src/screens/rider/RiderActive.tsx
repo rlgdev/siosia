@@ -23,9 +23,12 @@ interface Props {
   onCancel: () => void;
   /** 2.18 (FR-395, feature riderEnd): End ride — Complete was never pressed. */
   onEnd?: () => void;
+  /** 2.19 (FR-411): the sheet lowered to one line, so the whole map shows. */
+  min?: boolean;
+  onMin?: (min: boolean) => void;
 }
 
-export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd }: Props) {
+export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd, min, onMin }: Props) {
   const { t } = useI18n();
   const app = useApp();
   const store = useStore();
@@ -49,11 +52,30 @@ export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd }: P
   // 2.18 (FR-395, RIDE-2): in progress for max(3 × estimate, 60 min) — the rider may end it (server clock).
   const endAt = riderEndAt(ride);
   const canEnd = !!onEnd && endAt !== null && hasFeature(app.deployment, "riderEnd") && store.serverNow() >= endAt;
+  const statusText = status === "accepted" && ride.departedAt ? t("active.departed") : status === "accepted" && ride.scheduledFor !== null ? t("active.willDepart") : t(`active.${status}`);
+  const eta = status !== "arrived" && route.min !== null && rt.driverPos && !stale ? t("active.eta", { min: fmtMin(route.min) }) : null;
   return (
-    <Sheet>
-      <p className="status-line" role="status" aria-live="polite" data-testid="ride-status">
-        {status === "accepted" && ride.departedAt ? t("active.departed") : status === "accepted" && ride.scheduledFor !== null ? t("active.willDepart") : t(`active.${status}`)}
-        {status !== "arrived" && route.min !== null && rt.driverPos && !stale && <strong> · {t("active.eta", { min: fmtMin(route.min) })}</strong>}
+    <Sheet
+      min={min}
+      onMin={onMin}
+      live={onMin ? `${statusText}${eta ? ` · ${eta}` : ""}` : undefined}
+      summary={
+        <span className="grow" data-testid="ride-summary">
+          <strong>{statusText}</strong>
+          {eta && <> · {eta}</>}
+          {d && (
+            <>
+              {" "}
+              · {d.nickname}
+              {d.vehicle ? ` · ${d.vehicle.plate}` : ""}
+            </>
+          )}
+        </span>
+      }
+    >
+      <p className="status-line" aria-hidden={onMin ? true : undefined} role={onMin ? undefined : "status"} aria-live={onMin ? undefined : "polite"} data-testid="ride-status">
+        {statusText}
+        {eta && <strong> · {eta}</strong>}
       </p>
       {rt.driverPresent === false && status === "in_progress" && <p className="hint">{t("active.reconnecting")}</p>}
       {paused && status !== "in_progress" && (

@@ -62,7 +62,10 @@ the driving screen while online asks to go offline first.
    meanwhile get it too. Keep Siosia open to see the acceptance. Nobody by then → *Try again*.
 5. When a driver accepts you see their **nickname, rating, car and plate**, the car moving on the
    map and the arrival time. A green bar shows you are **sharing your location** with your driver —
-   tap **Stop** any time (the driver then goes to your pickup pin).
+   tap **Stop** any time (the driver then goes to your pickup pin). While you wait (and on the
+   ride) the **handle** at the top of the panel lowers it to one line — status, arrival time,
+   driver and plate — so you see the whole map; tap the line or the handle to raise it again. It
+   comes back up by itself when something changes (the driver accepted, arrived).
 6. Get in, enjoy the ride. Sharing stops automatically when the trip starts.
 7. At the end: **pay the driver directly** (Siosia does not handle money), tap *Mark as paid*,
    give 1–5 stars. Your rides are in **History**.
@@ -319,24 +322,22 @@ Chat button sits next to the other person's name, and a ride you booked for it h
 {driver}" as soon as a driver took it. A chat whose ride got another driver, or whose booking was
 given back, says so and points to Messages.
 
-**One conversation per person (2.17).** Tap a person in Messages — or any Chat button, or a chat
-notification — and you get **one conversation** with them: everything you wrote to each other,
-oldest on top, grouped into *topics*: each appointment and ride you share, and *General*. A topic's
-header reads like an email subject ("Childcare · Tue 3 Nov 16:00–19:00") with a chip — *Planned*,
-*Now*, *Done* or *Cancelled* — and an arrow that opens the appointment or the ride. Inside a topic
-you also see what happened: the request's note, *Siosia accepted*, a change and its note ("Moved to Wed 4
-Nov, 16:00"), *Settled 16 Nov*, and the session notes and photos. Finished topics older than a day
-are folded to one line ("Childcare · 3 Nov — 5 messages, 2 photos"); tap to open one. *Show earlier*
-goes further back; the search box finds a word in what is shown (*Search everything* fetches the
-older part first).
+**One conversation per person (2.17, simpler in 2.19).** Tap a person in Messages — or any Chat
+button, or a chat notification — and you get **one conversation** with them: everything you wrote to
+each other, as one chat, oldest on top. A line with the date divides the days (*Today*,
+*Yesterday*, *Tue 3 Nov*), and a small label shows where an appointment or a ride started
+("Childcare · 16:00–19:00") — tap it to open the appointment or the ride. A series (say a weekly
+Learning, with its rides) is labelled once, as its main event ("Learning · series · 16:00–17:00").
+*Show earlier* goes further back; the search box finds a word in what is shown (*Search everything*
+fetches the older part first).
 
-**Writing.** The chip above the box ("Re: Childcare · today 16:00") says where your message goes: the
-topic you came from, else the appointment or ride nearest to now, else General — tap it to choose.
-An appointment's or a ride's own thread still closes a day after the end; *Reply* on such a topic
-writes into **General** and shows your message under that topic as a later reply, so you can always
-answer. General is there for two people who in the last 12 months shared an appointment or a
-completed ride, or who have a contract or a family together; with anyone else one line says why you
-cannot write. *Message* on a family member or on an active contract card opens General with them.
+**Writing.** Your message goes to the appointment or ride you came from while its chat is open, else
+the one nearest to now, else General. An appointment's or a ride's own chat still closes a day after
+the end; coming from one that is closed, your message goes to **General** (tagged with that
+appointment), so you can always answer. General is there for two people who in the last 12 months
+shared an appointment or a completed ride, or who have a contract or a family together; with anyone
+else one line says why you cannot write. *Message* on a family member or on an active contract card
+opens General with them.
 
 **History in pages (2.17).** History shows the newest 50 first; *Show more* brings older ones. The
 search box finds a service, a person or a place (*Search everything* looks through the whole history).
@@ -579,7 +580,10 @@ wyjście z ekranu kierowcy online najpierw pyta o przejście offline.
    czasu → *Spróbuj ponownie*.
 5. Po przyjęciu widzisz **pseudonim, ocenę, samochód i numer rejestracyjny** kierowcy, auto na
    mapie i czas przyjazdu. Zielony pasek oznacza, że **udostępniasz lokalizację** kierowcy — w każdej
-   chwili możesz dotknąć **Zatrzymaj** (kierowca pojedzie wtedy do pinezki odbioru).
+   chwili możesz dotknąć **Zatrzymaj** (kierowca pojedzie wtedy do pinezki odbioru). Gdy czekasz
+   (i w trakcie kursu), **uchwyt** u góry panelu opuszcza go do jednego wiersza — stan, czas
+   przyjazdu, kierowca i rejestracja — żeby widzieć całą mapę; stuknij wiersz albo uchwyt, żeby go
+   podnieść. Panel podnosi się sam, gdy coś się zmieni (kierowca przyjął, dojechał).
 6. Wsiadasz i jedziesz. Udostępnianie wyłącza się samo, gdy kurs się zaczyna.
 7. Na końcu **zapłać kierowcy bezpośrednio** (Siosia nie obsługuje pieniędzy), dotknij *Oznacz
    jako zapłacone*, wystaw 1–5 gwiazdek. Kursy są w **Historii**.
@@ -842,25 +846,22 @@ oznaczyć zapłatę, ocenić i dać napiwek. W terminie przycisk Czat jest obok 
 przejazd zamówiony do niego ma „Czat: {kierowca}”, gdy tylko kierowca go weźmie. Czat przejazdu, który
 dostał innego kierowcę, albo oddanej rezerwacji mówi o tym i prowadzi do Wiadomości.
 
-**Jedna rozmowa z osobą (2.17).** Stuknij osobę w Wiadomościach — albo dowolny przycisk Czat, albo
-powiadomienie z czatu — a otworzy się **jedna rozmowa** z nią: wszystko, co do siebie pisaliście, od
-najstarszych, w *tematach*: każdy wspólny termin i przejazd oraz *Ogólne*. Nagłówek tematu wygląda jak
-temat maila („Opieka nad dziećmi · wt., 3 lis 16:00–19:00”), ze znaczkiem — *Zaplanowane*, *Teraz*,
-*Odbyło się* albo *Odwołane* — i strzałką, która otwiera termin albo przejazd. W temacie widać też, co
-się działo: notatkę z prośby, *Przyjęte przez: Siosia*, zmianę z notatką („Przeniesione na śr., 4 lis, 16:00”),
-*Rozliczone 16 lis* oraz notatki i zdjęcia z relacji. Zakończone tematy starsze niż dzień są zwinięte do
-jednego wiersza („Opieka nad dziećmi · 3 lis — wiadomości: 5, zdjęcia: 2”); stuknij, żeby rozwinąć.
-*Pokaż wcześniejsze* sięga dalej wstecz; pole wyszukiwania znajduje słowo w tym, co widać (*Szukaj we
-wszystkim* najpierw pobiera starszą część).
+**Jedna rozmowa z osobą (2.17, prościej w 2.19).** Stuknij osobę w Wiadomościach — albo dowolny
+przycisk Czat, albo powiadomienie z czatu — a otworzy się **jedna rozmowa** z nią: wszystko, co do siebie
+pisaliście, jako jeden czat, od najstarszych. Kreska z datą oddziela dni (*Dziś*, *Wczoraj*, *wt., 3
+lis*), a mała etykieta pokazuje, gdzie zaczął się termin albo przejazd („Opieka nad dziećmi ·
+16:00–19:00”) — stuknij, żeby go otworzyć. Seria (np. cotygodniowa Nauka z przejazdami) ma jedną
+etykietę, jako główne wydarzenie („Nauka · seria · 16:00–17:00”). *Pokaż wcześniejsze* sięga dalej
+wstecz; pole wyszukiwania znajduje słowo w tym, co widać (*Szukaj we wszystkim* najpierw pobiera
+starszą część).
 
-**Pisanie.** Znaczek nad polem („Odp.: Opieka nad dziećmi · dziś 16:00”) mówi, dokąd trafi wiadomość:
-do tematu, z którego przyszedłeś/aś, albo do terminu lub przejazdu najbliższego teraz, albo do
-Ogólnych — stuknij, żeby wybrać. Czat terminu czy przejazdu nadal zamyka się dzień po zakończeniu;
-*Odpowiedz* przy takim temacie pisze w **Ogólnych**, a wiadomość widać pod tym tematem jako późniejszą
-odpowiedź, więc zawsze można odpisać. Ogólne są dla dwóch osób, które w ostatnich 12 miesiącach miały
-wspólny termin albo zakończony przejazd, albo mają razem umowę lub rodzinę; przy innych jeden wiersz
-wyjaśnia, dlaczego nie można pisać. *Napisz* przy osobie z rodziny albo na karcie aktywnej umowy
-otwiera z nią Ogólne.
+**Pisanie.** Wiadomość trafia do terminu albo przejazdu, z którego przyszedłeś/aś, dopóki jego czat
+jest otwarty, inaczej do najbliższego teraz, inaczej do Ogólnych. Czat terminu czy przejazdu nadal
+zamyka się dzień po zakończeniu; gdy przychodzisz z zamkniętego, wiadomość trafia do **Ogólnych**
+(z oznaczeniem tego terminu), więc zawsze można odpisać. Ogólne są dla dwóch osób, które w ostatnich 12
+miesiącach miały wspólny termin albo zakończony przejazd, albo mają razem umowę lub rodzinę; przy innych
+jeden wiersz wyjaśnia, dlaczego nie można pisać. *Napisz* przy osobie z rodziny albo na karcie
+aktywnej umowy otwiera z nią Ogólne.
 
 **Historia stronami (2.17).** Historia pokazuje najpierw 50 najnowszych; *Pokaż więcej* dokłada
 starsze. Pole wyszukiwania znajduje usługę, osobę albo miejsce (*Szukaj we wszystkim* przegląda całą

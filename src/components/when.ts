@@ -5,7 +5,7 @@ import type { MessageKey } from "../i18n/en";
 
 type T = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
-const dayKey = (ms: number) => {
+export const dayKey = (ms: number) => {
   const d = new Date(ms);
   return d.getFullYear() * 10_000 + (d.getMonth() + 1) * 100 + d.getDate();
 };

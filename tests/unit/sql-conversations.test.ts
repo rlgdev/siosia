@@ -500,6 +500,25 @@ describe("2.17 part 2: what a topic shows and History in pages (FR-388, FR-390, 
     expect([rt.endsAt, rt.updates, rt.photos, (rt.events as Json[]).map((e) => e.kind)]).toEqual([null, 0, 0, ["settled"]]);
   });
 
+  it("2.19 (FR-410): a topic names its series — an appointment's own, a ride's through its appointment; null when single", async () => {
+    const a = await appt("client", "siosia", 60);
+    const room = `appt:${a.id}`;
+    await send("siosia", room, "hi");
+    expect(topics(await conv("client", "siosia")).find((x) => x.room === room)!.seriesId).toBeNull();
+    const s = await h.admin(
+      "insert into public.appointment_series (client_id, provider_id, service_id, rule, first_start, duration_min, count, until, currency) values ($1, $2, 'learning', 'weekly', now(), 60, 2, now() + interval '8 days', 'PLN') returning id",
+      [U.client, U.siosia]
+    );
+    const sid = String(s.rows[0].id);
+    await h.admin("update public.appointments set series_id = $1, seq = 1 where id = $2", [sid, a.id]);
+    expect(topics(await conv("client", "siosia")).find((x) => x.room === room)!.seriesId).toBe(sid);
+    const r = await completed("client", "d1");
+    await send("client", `ride:${r}`, "thanks");
+    expect(topics(await conv("client", "d1")).find((x) => x.room === `ride:${r}`)!.seriesId).toBeNull();
+    await h.admin("update public.rides set appointment_id = $1 where id = $2", [a.id, r]);
+    expect(topics(await conv("client", "d1")).find((x) => x.room === `ride:${r}`)!.seriesId).toBe(sid);
+  });
+
   it("History in pages: newest first, `limit` at a time, never split inside one millisecond, `more` until the end", async () => {
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) {

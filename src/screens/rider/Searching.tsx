@@ -16,9 +16,12 @@ interface Props {
   onCancel: () => void;
   onTryAgain: () => void;
   onBack: () => void;
+  /** 2.19 (FR-411): the sheet lowered to one line, so the whole map shows. */
+  min?: boolean;
+  onMin?: (min: boolean) => void;
 }
 
-export function Searching({ ride, expiresAt, expired, nearbyCount, busy, error, onCancel, onTryAgain, onBack }: Props) {
+export function Searching({ ride, expiresAt, expired, nearbyCount, busy, error, onCancel, onTryAgain, onBack, min, onMin }: Props) {
   const { t, locale } = useI18n();
   const store = useStore();
   // Local wall-clock time of the server-side expiry (server clock → this device's clock).
@@ -43,12 +46,25 @@ export function Searching({ ride, expiresAt, expired, nearbyCount, busy, error, 
   // §6 rule 1: every eligible driver pulls the request within one 4 s heartbeat, so "nobody
   // notified" soon means nobody eligible — even if idle cars show nearby (e.g. one that cancelled).
   const noDrivers = ride.notifiedCount === 0 && elapsed >= 3 && (nearbyCount === 0 || elapsed >= 10);
+  const title = t(ride.redispatchCount > 0 ? "search.again" : "search.title");
   return (
-    <Sheet>
+    <Sheet
+      min={min}
+      onMin={onMin}
+      live={onMin ? title : undefined}
+      summary={
+        <>
+          <span className="spinner" aria-hidden="true" />
+          <span className="grow">
+            <strong>{title}</strong> · {mmss(elapsed)}
+          </span>
+        </>
+      }
+    >
       <div className="searching">
         <span className="spinner" aria-hidden="true" />
         <div>
-          <h2 data-testid="searching-title">{t(ride.redispatchCount > 0 ? "search.again" : "search.title")}</h2>
+          <h2 data-testid="searching-title">{title}</h2>
           <p className="muted">
             {t("search.elapsed", { t: mmss(elapsed) })} · {t("search.notified", { n: ride.notifiedCount })}
           </p>

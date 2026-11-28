@@ -69,14 +69,15 @@ test("2.17: a message after the end → the Messages badge → Messages → the 
   await row.getByTestId("chat-open").click();
   const conv = ewa.getByTestId("conversation");
   await expect(conv.getByTestId("chat-other")).toContainText("Toria");
-  await expect(conv.getByTestId("conv-topic")).toHaveCount(1);
-  await expect(conv.getByTestId("conv-status")).toHaveText("Done");
-  await expect(conv.getByTestId("conv-topic-chip").locator("option:checked")).toHaveText(/^Re: Childcare · .* \(in General\)$/);
+  // 2.19 (FR-410): one chat — the day divider and the label where the appointment started
+  await expect(conv.getByTestId("conv-start")).toHaveCount(1);
+  await expect(conv.getByTestId("conv-start")).toContainText(/^Childcare · /);
+  await expect(conv.getByTestId("conv-day").first()).toBeVisible();
+  await expect(conv.getByTestId("chat-input")).toHaveAttribute("data-target", /^general\|appt:/);
   await conv.getByTestId("chat-input").fill("Zosia left her scarf");
   await conv.getByTestId("chat-send").click();
   const mine = conv.getByTestId("chat-msg-mine");
   await expect(mine).toContainText("Zosia left her scarf");
-  await expect(mine.getByTestId("conv-later")).toBeVisible();
 
   // Toria: the Messages badge on S1 → Messages → Ewa → the conversation: read, the badge goes.
   await toria.getByTestId("page-back").click();
@@ -88,8 +89,7 @@ test("2.17: a message after the end → the Messages badge → Messages → the 
   await person.click();
   const hers = toria.getByTestId("conversation");
   await expect(hers.getByTestId("chat-msg-theirs")).toContainText("Zosia left her scarf");
-  await expect(hers.getByTestId("conv-later")).toBeVisible();
-  await expect(hers.getByTestId("conv-topic")).toHaveCount(2); // the appointment, and General (where it was written)
+  await expect(hers.getByTestId("conv-start")).toHaveCount(1); // one chat: the appointment's label, the message after it
   await expect(ewa.getByTestId("chat-read")).toBeVisible({ timeout: 10_000 }); // Ewa sees it read
   await toria.getByRole("dialog").getByRole("button", { name: "Back", exact: true }).click();
   await toria.getByRole("dialog").getByRole("button", { name: "Back", exact: true }).click();

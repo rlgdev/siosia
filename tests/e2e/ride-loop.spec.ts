@@ -74,6 +74,14 @@ test("rider and driver complete a ride end to end", async ({ context }) => {
   await expect(rider.getByTestId("plate")).toHaveText("WX 12345");
   await expect(rider.getByTestId("ride-status")).toContainText("Your driver is on the way");
   await expect(rider.getByTestId("sharing-banner")).toContainText("with your driver");
+  // 2.19 (FR-411): the sheet lowers to one line so the whole map shows, and comes back up
+  await rider.getByTestId("sheet-toggle").click();
+  await expect(rider.getByTestId("ride-summary")).toContainText("Adam · WX 12345");
+  await expect(rider.getByTestId("driver-card")).toBeHidden();
+  const lowered = await rider.getByTestId("ride-sheet").boundingBox();
+  expect(lowered!.height).toBeLessThan(140);
+  await rider.getByTestId("sheet-summary").click();
+  await expect(rider.getByTestId("driver-card")).toBeVisible();
 
   // driver moves → rider's car marker appears (positions over the ride channel only). Chromium
   // feeds GPS only to the focused page, so focus the driver like the phone in their hand.

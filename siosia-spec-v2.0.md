@@ -1653,3 +1653,29 @@ New screen parts are gated by the server's features `notHeld` (It did not take p
   its passenger already has the most open bookings (12), that date's C3 shows them "Your ride there was
   not booked: you already have 12 bookings open. Cancel one you no longer need — Siosia tries again
   tomorrow." and they get one notification (`appt_ride_skipped`); once booked, the line goes.
+
+## Amendment 2.19 (2026-11-28): one plain chat, and a map you can see while waiting
+
+The owner, after using 2.17: "dividing it via events is too complex, just add date by day to chats
+and labels in the chat when event is starting; when there is a set of events, keep it as main one";
+and "when the passenger is waiting for the ride, they should be able to minimise and maximise the
+panel, now the map is 90% covered".
+
+- **FR-410 — The conversation is one chat (supersedes FR-388's topic headers, folds and topic chip,
+  and FR-390's event lines in the conversation).** A person's conversation shows every message of
+  every room shared with them in time order, oldest on top. A divider with the date starts each day
+  (*Today*, *Yesterday*, *Tue 3 Nov*; the year when it is not this one). Where an appointment or a ride
+  started, a small label says what it is and when ("Childcare · 16:00–19:00", "Ride · 15:30"); a tap
+  opens it. An event not started yet, or cancelled, has no label; a search shows matching messages
+  only. A series — its appointments and the rides attached to them — is labelled once, as its main
+  event, at its first started date ("Learning · series · 16:00–17:00"). The server names each topic's
+  series (`seriesId`: an appointment's own, a ride's through its appointment); without it (a database
+  before 2.19) every date is labelled. Where a message goes is unchanged (FR-389), without the picker:
+  the room one came from while open, else the open event nearest to now, else General (about the
+  closed event one came from). What happened to an appointment (request note, changes, settled,
+  session notes and photos) stays on the appointment itself.
+- **FR-411 — The waiting sheet lowers to one line.** While the rider waits (searching, the driver on
+  the way, arrived) and on the ride, the handle at the top of the sheet lowers it to one line —
+  searching and the time, or the status, arrival time, driver and plate — and the map refits to the
+  whole screen; a tap on the line or the handle raises it. A new status raises it by itself. The ride
+  form, a receipt and an expired search are unchanged.

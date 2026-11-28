@@ -101,6 +101,15 @@ export function RiderApp() {
   const [when, setWhen] = useState<"now" | "later">("now");
   const [laterAt, setLaterAt] = useState(() => toLocalInput(roundUp5(Date.now() + 60 * 60_000)));
   const [booked, setBooked] = useState<string | null>(null);
+  // 2.19 (FR-411): the waiting sheet lowered — for this ride in this status only
+  // (review of 2.19: any change of the key clears it — a ride searched for again comes back raised)
+  const sheetKey = ride ? `${ride.id}:${ride.status}:${ride.redispatchCount}` : "";
+  const [loweredFor, setLoweredFor] = useState("");
+  const [keySeen, setKeySeen] = useState(sheetKey);
+  if (keySeen !== sheetKey) {
+    setKeySeen(sheetKey);
+    if (loweredFor) setLoweredFor("");
+  }
   const bookingCfg = dep.booking;
   // The earliest offered time is on a 5-minute mark with a minute to spare (iOS ignores `min`, so
   // the button checks it too).
@@ -304,13 +313,32 @@ export function RiderApp() {
   }
   const accuracy = fix && fix.accuracy > 50 && (showDraft || ride) ? { pos: fix, radius: fix.accuracy } : null;
 
+  // 2.19 (FR-411, V147): while waiting (searching, the driver on the way, arrived, on the ride) the
+  // sheet lowers to one line so the whole map shows; a new status raises it again (what changed is seen).
+  const lowered = !!loweredFor && loweredFor === sheetKey && !!ride && !receipt && !expired;
+  const setLowered = (m: boolean) => setLoweredFor(m ? sheetKey : "");
   let sheet;
   if (receipt) sheet = <AfterRide key={receipt.id} ride={receipt} onDone={doneReceipt} />;
   else if (expired)
     sheet = <Searching ride={expired} expiresAt={expired.expiresAt} expired nearbyCount={nearby.length} busy={busy} error={error} onCancel={cancel} onTryAgain={() => void tryAgain()} onBack={() => setEnded(null)} />;
   else if (ride?.status === "requested")
-    sheet = <Searching ride={ride} expiresAt={ride.expiresAt} expired={false} nearbyCount={nearby.length} busy={busy} error={error} onCancel={() => void cancel()} onTryAgain={() => {}} onBack={() => {}} />;
-  else if (ride) sheet = <RiderActive ride={ride} rt={rt} route={live} busy={busy} error={error} onCancel={() => void cancel()} onEnd={() => void endRide()} />;
+    sheet = (
+      <Searching
+        ride={ride}
+        expiresAt={ride.expiresAt}
+        expired={false}
+        nearbyCount={nearby.length}
+        busy={busy}
+        error={error}
+        onCancel={() => void cancel()}
+        onTryAgain={() => {}}
+        onBack={() => {}}
+        min={lowered}
+        onMin={setLowered}
+      />
+    );
+  else if (ride)
+    sheet = <RiderActive ride={ride} rt={rt} route={live} busy={busy} error={error} onCancel={() => void cancel()} onEnd={() => void endRide()} min={lowered} onMin={setLowered} />;
   else
     sheet = (
       <RiderHome
@@ -359,9 +387,9 @@ export function RiderApp() {
         accuracy={accuracy}
         route={line}
         routeEstimate={lineEstimate}
-        fitKey={fitKey}
+        fitKey={lowered ? `${fitKey}:min` : fitKey}
         fitPoints={fitPoints}
-        bottomInset={320}
+        bottomInset={lowered ? 96 : 320}
         label={t("home.ride")}
         onTap={(p) => {
           if (showDraft && pickMode) setPinned(pickMode, p);

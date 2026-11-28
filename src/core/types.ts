@@ -1030,6 +1030,12 @@ export interface ConversationTopic {
   messages: ConversationMessage[];
   /** 2.17 part 2 (FR-388): an appointment's booked end (the header's "16:00–19:00"); null for a ride and General. */
   endsAt?: number | null;
+  /**
+   * 2.19 (FR-410): the series this event belongs to (an appointment's own, a ride's through its
+   * appointment); null = a single event. The conversation labels a series once, as its main event.
+   * Absent from a database before 2.19.
+   */
+  seriesId?: string | null;
   /** 2.17 part 2 (FR-388): the messages under this topic over all pages (a folded topic's "5 messages"). */
   count?: number;
   /** 2.17 part 2 (FR-390): the appointment's session updates (notes and photos) and how many of them have a photo. */

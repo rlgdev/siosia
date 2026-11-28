@@ -465,6 +465,20 @@ describe("2.17 part 2: what a topic shows and History in pages (FR-388, FR-390, 
     expect([rt.endsAt, rt.updates, rt.photos, rt.events]).toEqual([null, 0, 0, [{ kind: "settled", at: now, by: null, note: "", change: null }]]);
   });
 
+  it("2.19 (FR-410): a topic names its series — an appointment's own, a ride's through its appointment; null when single (twin of SQL)", () => {
+    const a = appt("client", "siosia", 60);
+    const room = `appt:${a.id}` as const;
+    send("siosia", room, "hi");
+    expect(conv("client", "siosia").topics.find((x) => x.room === room)!.seriesId).toBeNull();
+    db.appointments![a.id].seriesId = "s1";
+    expect(conv("client", "siosia").topics.find((x) => x.room === room)!.seriesId).toBe("s1");
+    const r = completed("client", "d1");
+    send("client", `ride:${r}`, "thanks");
+    expect(conv("client", "d1").topics.find((x) => x.room === `ride:${r}`)!.seriesId).toBeNull();
+    db.rides[r].appointmentId = a.id;
+    expect(conv("client", "d1").topics.find((x) => x.room === `ride:${r}`)!.seriesId).toBe("s1");
+  });
+
   it("History in pages: newest first, `limit` at a time, never split inside one millisecond, `more` until the end", () => {
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) {

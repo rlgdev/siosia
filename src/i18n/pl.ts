@@ -128,6 +128,9 @@ export const pl: Record<MessageKey, string> = {
   "rider.routing": "Wyznaczam trasę…",
 
   "search.title": "Szukam kierowcy…",
+  // 2.19 (FR-411)
+  "sheet.hide": "Opuść panel, żeby zobaczyć mapę",
+  "sheet.show": "Podnieś panel",
   "search.again": "Szukam innego kierowcy…",
   "search.elapsed": "Czas: {t}",
   "search.notified": "Powiadomieni kierowcy: {n}",
@@ -1019,6 +1022,10 @@ export const pl: Record<MessageKey, string> = {
   "err.no_thread": "Napisać do tej osoby można, gdy łączy was termin, zakończony przejazd, umowa albo rodzina.",
   // 2.17 część 2: jedna rozmowa z osobą (FR-388–393)
   "conv.title": "Rozmowa",
+  // 2.19 (FR-410)
+  "conv.yesterday": "Wczoraj",
+  "conv.start": "{name} · {time}",
+  "conv.startSeries": "{name} · seria · {time}",
   "conv.general": "Ogólne",
   "conv.generalNew": "Ogólne (nowy wątek)",
   "conv.search": "Szukaj w tej rozmowie",

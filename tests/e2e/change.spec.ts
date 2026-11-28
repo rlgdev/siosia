@@ -240,7 +240,7 @@ test("2.14.2: during the session, with Ewa's ride back already on its way, Toria
   // drivers — it is under way (her app shows the ride search).
   const ahead = (await toria.evaluate((s) => new Date(s).getTime() + 170 * 60_000 - Date.now(), start)) as number;
   await context.clock.fastForward(ahead);
-  await expect(ewa.getByText("Finding a driver…")).toBeVisible({ timeout: 10_000 });
+  await expect(ewa.getByTestId("searching-title")).toBeVisible({ timeout: 10_000 });
 
   // Toria proposes 4 h instead of 3 h: the sheet warns about Ewa's ride back and still sends.
   await toria.getByTestId("planned-appointment").getByTestId("open-appointment").click();

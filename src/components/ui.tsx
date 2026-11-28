@@ -1,6 +1,6 @@
 // Small shared UI pieces. Touch targets ≥ 44 px and visible focus come from theme.css (FR-072, NFR-10).
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { formatMoney } from "../core/fare";
 import { Icon } from "./Icon";
 import { MessagesButton } from "./MessagesButton";
@@ -9,8 +9,69 @@ import type { RatingSummary } from "../core/types";
 import { errorMessage, useI18n } from "../i18n";
 import { useApp, useStore } from "../state/store";
 
-export function Sheet({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`sheet ${className}`}>{children}</section>;
+export function Sheet({
+  children,
+  className = "",
+  min,
+  onMin,
+  summary,
+  live
+}: {
+  children: ReactNode;
+  className?: string;
+  /**
+   * 2.19 (FR-411, V147): a sheet the rider can lower while waiting — `min` = lowered to one line
+   * (`summary`) so the whole map shows; the handle raises it again. Its content stays mounted (a
+   * confirm), only hidden.
+   */
+  min?: boolean;
+  onMin?: (min: boolean) => void;
+  summary?: ReactNode;
+  /** Review of 2.19: the status read out — outside the hidden body, so it is announced lowered or raised. */
+  live?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const toggle = useRef<HTMLButtonElement>(null);
+  if (!onMin) return <section className={`sheet ${className}`}>{children}</section>;
+  return (
+    <section className={`sheet sheet-collapsible${min ? " sheet-min" : ""} ${className}`} data-testid="ride-sheet" data-min={min ? "1" : undefined}>
+      {live !== undefined && (
+        <span className="sr-only" role="status" aria-live="polite" data-testid="sheet-live">
+          {live}
+        </span>
+      )}
+      <button
+        ref={toggle}
+        type="button"
+        className="sheet-toggle"
+        aria-expanded={!min}
+        aria-label={t(min ? "sheet.show" : "sheet.hide")}
+        title={t(min ? "sheet.show" : "sheet.hide")}
+        onClick={() => onMin(!min)}
+        data-testid="sheet-toggle"
+      >
+        <span className="sheet-grip" aria-hidden="true" />
+        <Icon name="chevron" className="sheet-chevron" />
+      </button>
+      {min && (
+        <button
+          type="button"
+          className="sheet-summary"
+          onClick={() => {
+            onMin(false);
+            // review of 2.19: this button goes — the focus stays in the sheet, on the handle
+            requestAnimationFrame(() => toggle.current?.focus());
+          }}
+          data-testid="sheet-summary"
+        >
+          {summary}
+        </button>
+      )}
+      <div className="sheet-body" hidden={min}>
+        {children}
+      </div>
+    </section>
+  );
 }
 
 export function Notice({ kind = "info", children }: { kind?: "info" | "warn" | "error" | "ok"; children: ReactNode }) {

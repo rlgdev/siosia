@@ -126,6 +126,9 @@ export const en = {
   "rider.routing": "Calculating route…",
 
   "search.title": "Finding a driver…",
+  // 2.19 (FR-411): the waiting sheet lowers to one line
+  "sheet.hide": "Lower the panel to see the map",
+  "sheet.show": "Raise the panel",
   "search.again": "Finding another driver…",
   "search.elapsed": "Elapsed: {t}",
   "search.notified": "Drivers notified: {n}",
@@ -1026,6 +1029,10 @@ export const en = {
   "err.no_thread": "You can write to this person once you share an appointment, a completed ride, a contract or a family.",
   // 2.17 part 2: one conversation per person (FR-388–393)
   "conv.title": "Conversation",
+  // 2.19 (FR-410): one plain chat — day dividers, a label where an event starts
+  "conv.yesterday": "Yesterday",
+  "conv.start": "{name} · {time}",
+  "conv.startSeries": "{name} · series · {time}",
   "conv.general": "General",
   "conv.generalNew": "General (new thread)",
   "conv.search": "Search this conversation",

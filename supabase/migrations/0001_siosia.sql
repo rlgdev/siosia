@@ -5822,6 +5822,9 @@ begin
                                               where p.topic = s.room and m.id = any (v_page)), '[]'::jsonb),
                        -- 2.17 part 2 (FR-388, FR-390, V128): the header's end, the folded line's counts, the event lines
                        'endsAt', (select siosia_ms(a.starts_at + make_interval(mins => a.duration_min)) from appointments a where a.id = w.appointment_id),
+                       -- 2.19 (FR-410): the series it belongs to (a ride's through its appointment) — labelled once
+                       'seriesId', (select a.series_id from appointments a
+                                     where a.id = coalesce(w.appointment_id, (select r.appointment_id from rides r where r.id = w.ride_id))),
                        'count', (select count(*) from placed p where p.topic = s.room)::int,
                        'updates', (select count(*) from appointment_updates u where u.appointment_id = w.appointment_id)::int,
                        'photos', (select count(*) from appointment_updates u where u.appointment_id = w.appointment_id and u.photo_path is not null)::int,

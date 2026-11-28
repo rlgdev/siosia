@@ -959,6 +959,77 @@ body:has(.sharing-banner):has(.wake-hint) .leaflet-top {
 .sheet-tall {
   max-height: 88vh;
 }
+/* 2.19 (FR-411): the rider's waiting sheet lowers to one line — the handle is a button */
+.sheet-collapsible::before {
+  display: none;
+}
+.sheet-collapsible {
+  padding-top: 0;
+}
+.sheet-toggle {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 32px;
+  margin: 0 0 -4px;
+  padding: 8px 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.sheet-grip {
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+}
+.sheet-chevron {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translateY(-40%) rotate(90deg);
+  transition: transform 0.2s ease;
+}
+.sheet-min .sheet-chevron {
+  transform: translateY(-40%) rotate(-90deg);
+}
+.sheet-body {
+  display: contents;
+}
+.sheet-body[hidden] {
+  display: none;
+}
+.sheet-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  width: 100%;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sheet-summary .grow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-chevron {
+    transition: none;
+  }
+}
 
 /* place fields (R1) */
 .place-field {
@@ -2964,67 +3035,51 @@ html[data-launch] .mode-card:nth-child(4) {
 .conv-earlier {
   align-self: center;
 }
-.conv-topics {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.conv-topic {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  scroll-margin-top: 8px;
-}
-.conv-head {
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  padding: 8px 0 6px;
-  border-bottom: 1px solid var(--line);
-}
-.conv-title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.conv-title-btn {
-  padding: 0;
-  font: inherit;
-  font-weight: inherit;
-  color: inherit;
-  text-align: left;
-}
-.conv-head-actions {
-  margin-left: auto;
-  gap: 4px;
-}
+/* 2.19 (FR-410): one plain chat — day dividers and a label where an event starts */
 .conv-thread {
   overflow: visible;
 }
-.conv-event {
+.conv-day {
   align-self: center;
-  max-width: 90%;
-  text-align: center;
-  padding: 2px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3, var(--ink-2));
+  scroll-margin-top: 8px;
+}
+.conv-day::before,
+.conv-day::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.conv-start {
+  align-self: center;
+  max-width: 92%;
+  scroll-margin-top: 8px;
+}
+.conv-start-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  min-height: 32px;
   border-radius: 999px;
+  border: 1px solid var(--line);
   background: var(--chip-bg);
   color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
   overflow-wrap: anywhere;
+  text-align: center;
+  cursor: pointer;
 }
-.conv-update {
-  align-self: flex-start;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-width: 85%;
-  padding: 8px 12px;
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius-sm);
-  background: var(--surface-solid);
-}
-.chat-msg.later .chat-bubble {
-  border-style: dashed;
+.conv-start-btn:disabled {
+  cursor: default;
 }
 .conv-compose {
   display: flex;
@@ -3034,16 +3089,4 @@ html[data-launch] .mode-card:nth-child(4) {
 .conv-compose .row input {
   flex: 1;
   min-width: 0;
-}
-/* review of 2.17: 16px — iOS zooms the page into any focused field smaller than that */
-.conv-chip select {
-  max-width: 100%;
-  border-radius: 999px;
-  padding: 2px 12px;
-  min-height: 32px;
-  font-size: 16px;
-  line-height: 1.2;
-  background: var(--chip-bg);
-  color: var(--ink-2);
-  border: 1px solid var(--line);
 }

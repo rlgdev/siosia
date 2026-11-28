@@ -3519,9 +3519,12 @@ export class Engine {
    * (requested with its note, accepted, each change proposed / accepted / declined with its note,
    * cancelled with the reason, settled), oldest first. A ride: settled only. Twin of siosia_topic_events.
    */
-  private topicExtras(s: SharedRoom, uid: string, count: number): Pick<ConversationTopic, "endsAt" | "count" | "updates" | "photos" | "events"> {
+  private topicExtras(s: SharedRoom, uid: string, count: number): Pick<ConversationTopic, "endsAt" | "count" | "updates" | "photos" | "events" | "seriesId"> {
     const a = s.appointmentId ? this.db.appointments?.[s.appointmentId] : null;
     const r = s.rideId ? this.db.rides[s.rideId] : null;
+    // 2.19 (FR-410): the series it belongs to — an appointment's own, a ride's through its appointment
+    const owner = a ?? (r?.appointmentId ? this.db.appointments?.[r.appointmentId] : null);
+    const seriesId = owner?.seriesId ?? null;
     const events: (ConversationEvent & { n: number })[] = [];
     const side = (role: "client" | "provider"): "me" | "them" => ((role === "client" ? a?.clientId : a?.providerId) === uid ? "me" : "them");
     if (a) {
@@ -3552,6 +3555,7 @@ export class Engine {
     const ups = a ? (this.db.updates ?? []).filter((u) => u.appointmentId === a.id) : [];
     return {
       endsAt: a ? this.endOf(a) : null,
+      seriesId,
       count,
       updates: ups.length,
       photos: ups.filter((u) => !!u.photoPath).length,
