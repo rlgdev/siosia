@@ -20,7 +20,7 @@ import { CUSTOM_PRICE_MAX } from "../core/fare";
 import { priceFor } from "../core/money";
 import { hasFeature, type CatalogItem, type Place, type RepeatInput } from "../core/types";
 import { useI18n } from "../i18n";
-import { useApp, useStore } from "../state/store";
+import { useApp, useStore, usePanelArg } from "../state/store";
 
 type Repeat = "none" | "weekly" | "biweekly";
 
@@ -29,7 +29,7 @@ const ANYONE = "*anyone";
 
 export function RequestPanel() {
   const { t, lang, locale } = useI18n();
-  const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
   const [entry, setEntry] = useState<CatalogItem | null>(null);
   // Never Loading for ever: a failed load offers Retry; an entry gone from the catalog says so.
@@ -40,7 +40,7 @@ export function RequestPanel() {
     store.api.catalog().then(
       (all) => {
         if (!live) return;
-        const e = all.find((x) => x.id === app.panelArg && x.kind === "time" && x.duration) ?? null;
+        const e = all.find((x) => x.id === panelArg && x.kind === "time" && x.duration) ?? null;
         setEntry(e);
         setState(e ? "ready" : "gone");
       },
@@ -51,7 +51,7 @@ export function RequestPanel() {
     return () => {
       live = false;
     };
-  }, [store, app.panelArg, attempt]);
+  }, [store, panelArg, attempt]);
   return (
     <Panel title={entry ? localText(entry.name, lang) : t("request.title")} onClose={() => store.closePanel()}>
       {state === "ready" && entry ? (

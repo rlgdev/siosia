@@ -1418,3 +1418,103 @@ APP-2). The new questions are gated by the server's features `familyPreview` and
   and how to continue there, and offers Sign out on this phone.
 - **FR-381 — The weekly report's latest answer wins (APP-2).** Quick taps on ‹ › or Me / Family
   show only the answer to the last question; an older one arriving later is dropped.
+
+## Amendment 2.17 (2026-11-28): one conversation per person
+
+Review of 2026-11-27 (`docs/plans/2026-11-27-review-fix-evolution-plan.md` §1.3, §3.3, §4 phase 2),
+the owner's point 3: all chat with one person in one place, events as topics. Part 1 of 2 of the
+release: the server and the `Backend` methods; the conversation view comes in part 2. Owner
+decisions: (1) the 24 h writing window per event stays, and a General thread with an "about" tag
+lets one always write; (2) a General thread only between two members of the same realm who share an
+appointment, a completed ride or a contract within the last 12 months, or a family; (3) Messages keeps
+its own icon and badge — chat stays out of the bell. Gated by the server's features `conversations`
+and `direct` (V89): without them the app behaves as 2.16.
+
+- **FR-382 — The General thread.** Two people have at most one General thread (room `dm:<id>`,
+  table `direct_threads`): it belongs to the PERSON, so every phone of a master profile reads and
+  writes it, and its messages from any of my phones are mine. It never closes (no 24 h window); the
+  rest is as in every room — 500 characters, 30 messages in 10 minutes, read marks, presence (no
+  notification for what is on screen), reactions, and one notification per message to every phone of
+  the other person (none while driving or looking at it). A link `./?chat=dm:<id>` opens it.
+- **FR-383 — Who may start one.** `siosia_direct_room(p_party)` / `Backend.directRoom(party)` gives
+  the General thread with that person, made on first use: allowed between two people of the same
+  realm (never a test account with a real one) who share an appointment (an accepted one, that ended
+  within 12 months or is still to come), a ride completed within 12 months (a driver who was
+  replaced, or a ride not yet done, does not count), a contract between one's family and the other
+  (active, or ended within 12 months; a proposal does not count), or a family. Anyone else:
+  `no_thread` ("You can write to this person once you share an appointment, a completed ride, a
+  contract or a family."). A thread once made stays while it is used.
+- **FR-384 — About an event.** `Backend.sendMessage(room, text, about)`: a General message may name
+  the appointment or ride it is about (`appt:<id>` / `ride:<id>`), one that I and that person are the
+  two parties of; anything else is refused (`bad_input`). This is how one answers after an event's
+  own thread closed: the message is shown under that event as a later reply. An app before 2.17
+  keeps its two-argument call.
+- **FR-385 — One conversation.** `siosia_conversation(p_party, p_before, p_limit, p_mark_read, p_focus)` /
+  `Backend.conversation(party, {before, limit, markRead, focus})`: every room I share with that person (all
+  their phones) as topics — each appointment and each ride with a room, and General — each with what
+  its header needs (service or ride, date, a status chip Planned / Now / Done / Cancelled, the
+  appointment or ride it opens), whether one may write in it now, its unread count and its messages.
+  Paged by time across topics: the newest 50 messages, then "Show earlier" (`more`, `before`);
+  the first page lists every open topic even when empty, so one can start writing, and the topic
+  I came from (`focus`: the room a chat button or a link named) even when closed and empty — only
+  when it is one of the rooms shared; any other room named is ignored. A driver
+  replaced on a ride loses that ride's topic; family members do not read each other's chats; a
+  person of the other realm is not found. Opening it read (`markRead`) marks every room read and
+  stamps my presence in each.
+- **FR-386 — The notification.** A message in General reads "Roman" / its first words, like any
+  chat; about an event it names the event after the sender ("Roman · Childcare 20 Nov", "Roman ·
+  Ride 20 Nov"). Tag and link stay per room (`chat:<room>`, `./?chat=<room>`).
+- **FR-387 — Messages.** The Messages list (2.15, same shape) includes General threads: one line per
+  person, the last line with its topic (General, or the event a General message is about), the
+  unread sum over all their rooms. The Home badge (`unreadChats`) counts General too.
+- **Retention, accounts.** General messages are deleted after 12 months, like the rest; a thread
+  left empty that long goes. A merged or moved account brings its General threads; two threads with
+  the same person become one (the messages join); a thread between the two merged accounts goes.
+  Deleting a profile deletes its General threads.
+
+### Amendment 2.17, part 2 (2026-11-28): the conversation view
+
+Plan §4.1, §4.4, §4.6 phases 2 and 3, plus APT-14 and APP-5. Gated by `conversations` (the view and
+every chat entry point), `direct` (General, Reply on a closed topic, Message on a person) and the new
+`historyPages` (History in pages); without them the app behaves as 2.16 (V89).
+
+- **FR-388 — One conversation, topics.** Every Chat button, every `./?chat=<room>` link or chat
+  notification and every person in Messages opens one panel: the conversation with that person,
+  scrolled to the topic it came from. One scroll, oldest on top, grouped into topics — each
+  appointment and ride shared with them, and General. A topic header reads like an email subject:
+  icon, "Childcare · Tue 3 Nov 16:00–19:00" (a ride: its time; General: "General"), a status chip
+  (Planned / Now / Done / Cancelled), the unread count, Reply, and an arrow that opens the
+  appointment or the ride over the conversation. A finished topic with nothing written in it for a
+  day is folded to one line ("Childcare · 3 Nov — 5 messages, 2 photos") and opens on tap. "Show
+  earlier" pages back by time. New messages in the rooms one can write in appear live; while the
+  conversation is in front every room is marked read and my presence stamped (every 20 s), and the
+  app answers the service worker's "is this room in front?" with yes for any of its rooms — no
+  notification for what is on screen. The topic header's end time and the folded line's counts come
+  with each topic (`endsAt`, `count`, `updates`, `photos`).
+- **FR-389 — Writing.** The input carries a topic chip ("Re: Childcare · today 16:00"): the topic I
+  came from when it can be written in; when it is closed, General about it; else the open topic
+  nearest to now; else General. Tapping it lists the open topics and General. Reply on an open topic
+  switches to it; on a closed one it writes into General with the about tag, and the message shows
+  under that topic as a later reply ("later, in General"). General is made on first use
+  (`directRoom`); where the server does not allow it (`no_thread`), or without `direct`, one line
+  says why one cannot write.
+- **FR-390 — What happened, inside a topic.** Besides the messages: thin read-only lines —
+  requested (with the request's note), accepted, each change proposed / accepted / declined with its
+  note ("Moved to Wed 4 Nov, 16:00 “bus is late”"), cancelled (by whom, why), settled ("Settled 16
+  Nov", with the comment the other side answered the dobry Pancio with: "“cash, thanks”" — review
+  of 2.17, plan §3.3) — from `siosia_conversation` (`events`, both twins); and the session notes and photos of an
+  appointment, fetched from its 2.5 feed (`Backend.updates`) when the topic shows. Choice: events on
+  the server (their history — past changes — is not in any other answer), notes and photos on the
+  client (the feed exists, with its signed photo URLs). A search box filters what is loaded
+  (messages, notes, event notes); "Search everything" fetches the older pages first.
+- **FR-391 — Entry points.** `store.openChat(room)` everywhere a chat used to open; a room names its
+  person (`siosia_chat` answers `party`); a room whose person is gone keeps its 2.15 thread, a gone
+  room says so. "Message" on a family member and on an active contract card opens General with them.
+- **FR-392 — History in pages (APP-5).** `siosia_timeline_page(p_before, p_limit)` /
+  `Backend.timelinePage`: the newest 50 finished appointments and rides together, "Show more" for
+  older ones (never split inside one millisecond). A search box over service, person and place;
+  "Search everything" loads the rest first. A reload refreshes the pages shown and keeps the older
+  ones.
+- **FR-393 — Panels stay put (APT-14).** A panel opened over another (the chat or a bell item over an
+  appointment) leaves the one beneath mounted but hidden: a draft there survives, and ← shows it as
+  it was. A hidden chat or conversation marks nothing read.

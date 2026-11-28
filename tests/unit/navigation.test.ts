@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend, PushMessage } from "../../src/backend/types";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
+/** 2.17 (V89): these cases are the app before the features "conversations", "direct" and "historyPages" (tests/unit/conversation-ui.test.tsx has them). */
+const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
 import type { MyState, OfferView, Profile, RideView, Vehicle } from "../../src/core/types";
 import { ServerError } from "../../src/core/types";
 import { AppStore, parseSettleArg, PROFILE_MAX_AGE_MS, settleArg } from "../../src/state/store";
@@ -64,6 +66,8 @@ async function settle(): Promise<void> {
 }
 
 const stores: AppStore[] = [];
+/** The features the app starts with (2.17's own cases switch them on). */
+const nav = { deployment: BEFORE_217 as typeof DEFAULT_CONFIG };
 
 /** Every store listens to the one window: a store whose page is gone must not react any more. */
 function unload(s: AppStore): void {
@@ -88,7 +92,7 @@ async function start(backend: Partial<Backend> = {}, my: Partial<MyState> = {}):
     myState: async () => ({ ...MY, ...my, serverNow: Date.now() }),
     ...backend
   } as Backend;
-  (store as unknown as { snap: object }).snap = { ...store.get(), uid: "u", deployment: DEFAULT_CONFIG, cfg: { backend: "mock" } };
+  (store as unknown as { snap: object }).snap = { ...store.get(), uid: "u", deployment: nav.deployment, cfg: { backend: "mock" } };
   await (store as unknown as { afterMember(): Promise<void> }).afterMember();
   return store;
 }
@@ -882,5 +886,89 @@ describe("2.16 a ride's and a contract's notifications open them (FR-377, CH-15)
     await settle();
     store.openFromUrl("./?open=family");
     expect(store.get()).toMatchObject({ panel: "family", panelArg: null });
+  });
+});
+
+describe("2.17: a chat link opens the conversation of the person (FR-391, FR-393, V127, V130)", () => {
+  type SwMessage = { data: unknown; ports: Array<{ postMessage(m: unknown): void }> };
+  afterEach(() => {
+    nav.deployment = BEFORE_217;
+  });
+
+  it("./?chat=<room> opens the conversation at that room's topic; ← closes it, then leaves", async () => {
+    nav.deployment = DEFAULT_CONFIG;
+    const store = await launch("/?chat=appt:a1");
+    expect(store.get().panel).toBe("conversation");
+    expect(store.get().panelArg).toBe("r:appt:a1");
+    expect(location.search).toBe("");
+    expect(history.state).toEqual({ panel: "conversation", arg: "r:appt:a1", screen: "home", depth: 1 });
+    history.back();
+    await settle();
+    expect(store.get().panel).toBeNull();
+    expect(history.state).toEqual({ screen: "home" });
+    history.back();
+    await settle();
+    expect(history.state).toEqual({ outside: true });
+  });
+
+  it("a toast or a tapped notification of a chat opens the conversation; a dm: room too", async () => {
+    nav.deployment = DEFAULT_CONFIG;
+    const store = await launch("/");
+    store.openFromUrl("./?chat=dm%3At1");
+    expect(store.get().panel).toBe("conversation");
+    expect(store.get().panelArg).toBe("r:dm:t1");
+    store.openFromUrl("./?chat=ride:bad%20room");
+    expect(store.get().panelArg).toBe("r:dm:t1"); // not a room: nothing happens
+  });
+
+  it("C3 stays mounted under its conversation; ← shows it again and drops it from the stack (APT-14)", async () => {
+    nav.deployment = DEFAULT_CONFIG;
+    const store = await launch("/");
+    store.openPanel("appointment", "a1");
+    store.openChat("appt:a1");
+    expect(store.get().panel).toBe("conversation");
+    expect(store.get().under).toEqual([{ panel: "appointment", arg: "a1" }]);
+    // the arrow back to the same C3 from its conversation steps back instead of stacking a second one
+    store.openPanel("appointment", "a1");
+    await settle();
+    expect(store.get().panel).toBe("appointment");
+    expect(store.get().panelArg).toBe("a1");
+    expect(store.get().under).toEqual([]);
+    store.openChat("appt:a1");
+    history.back();
+    await settle();
+    expect(store.get().panel).toBe("appointment");
+    expect(store.get().under).toEqual([]);
+    store.go("planned");
+    expect(store.get().under).toEqual([]);
+  });
+
+  it("the service worker hears yes for any room of the conversation in front, never for one under another panel (V130)", async () => {
+    const listeners: Array<(ev: SwMessage) => void> = [];
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: { addEventListener: (_type: string, cb: (ev: SwMessage) => void) => listeners.push(cb) },
+      configurable: true
+    });
+    nav.deployment = DEFAULT_CONFIG;
+    const store = await launch("/");
+    const ask = (room: string): unknown => {
+      const port = { postMessage: vi.fn() };
+      listeners[0]({ data: { type: "siosia-chat-open?", room }, ports: [port] });
+      return port.postMessage.mock.calls[0]?.[0];
+    };
+    const key = {};
+    store.openPanel("conversation", "p:pub-ewa");
+    store.showRooms(key, ["appt:a1", "ride:r1", "dm:t1"]);
+    expect(ask("ride:r1")).toEqual({ open: true });
+    expect(ask("dm:t1")).toEqual({ open: true });
+    expect(ask("appt:a9")).toEqual({ open: false });
+    store.openPanel("appointment", "a1"); // C3 over the conversation: it is not looked at
+    expect(ask("ride:r1")).toEqual({ open: false });
+    store.showRooms({}, null); // another view's key clears nothing
+    history.back();
+    await settle();
+    expect(ask("ride:r1")).toEqual({ open: true });
+    store.showRooms(key, null);
+    expect(ask("ride:r1")).toEqual({ open: false });
   });
 });

@@ -19,7 +19,7 @@ import { clearGoogleStart, markGoogleStart, takeAuthReturn, type GoogleError } f
 import { loadConfig, type AppConfig } from "../config";
 import { CADENCE } from "../core/defaults";
 import type { ChatRoom, DeploymentConfig, Lang, Mode, MyState, NotificationItem, Profile, Vehicle, WhoAmI } from "../core/types";
-import { ServerError } from "../core/types";
+import { hasFeature, ServerError } from "../core/types";
 import { browserLang } from "../i18n";
 import { setGeocodeUrl } from "../services/geocode";
 import { setRoutingUrl } from "../services/routing";
@@ -50,6 +50,7 @@ export type LinkNotice =
 /** 2.6: "family" = Family & contracts; "report" = the weekly report (panelArg = its Monday, or null). */
 /** 2.15: "messages" = the Messages list (panelArg = a person, or null); "ride" = a past ride (panelArg = its id). */
 /** 2.16: "settle" = Settle up (panelArg = settleArg(party, week): a side and the week the user came from, or null). */
+/** 2.17: "conversation" = one conversation with a person (panelArg = conversationArg(party, room)). */
 export type Panel =
   | "profile"
   | "history"
@@ -64,10 +65,16 @@ export type Panel =
   | "messages"
   | "ride"
   | "settle"
+  | "conversation"
   | null;
-const PANELS: readonly Exclude<Panel, null>[] = ["profile", "history", "vehicle", "bookings", "request", "appointment", "chat", "family", "report", "yolo", "messages", "ride", "settle"];
-/** A chat room as a link or a notification names it: ride:<id> | appt:<id>, nothing else (FR-220). */
-export const chatRoomOf = (s: string | null | undefined): ChatRoom | null => (s && /^(ride|appt):[\w-]+$/.test(s) ? (s as ChatRoom) : null);
+const PANELS: readonly Exclude<Panel, null>[] = ["profile", "history", "vehicle", "bookings", "request", "appointment", "chat", "family", "report", "yolo", "messages", "ride", "settle", "conversation"];
+/** 2.17 (FR-393, APT-14): an open panel and its argument — one of the stack (the lower ones stay mounted, hidden). */
+export interface PanelSlot {
+  panel: Exclude<Panel, null>;
+  arg: string | null;
+}
+/** A chat room as a link or a notification names it: ride:<id> | appt:<id> (FR-220); 2.17: dm:<id> (FR-382), nothing else. */
+export const chatRoomOf = (s: string | null | undefined): ChatRoom | null => (s && /^(ride|appt|dm):[\w-]+$/.test(s) ? (s as ChatRoom) : null);
 /** 2.5: an appointment id as a link or a notification names it (./?appointment=<id>), nothing else. */
 export const appointmentIdOf = (s: string | null | undefined): string | null => (s && /^[\w-]+$/.test(s) ? s : null);
 /** 2.6: a report's week from a link ("YYYY-MM-DD"), else null (this week). */
@@ -86,6 +93,27 @@ export const parseSettleArg = (arg: string | null | undefined): { party: string 
   const [p, w] = String(arg ?? "").split("@");
   const party = p && /^[\w-]{1,64}$/.test(p) ? p : null;
   return { party, week: party ? reportWeekOf(w ?? null) : null };
+};
+/**
+ * 2.17 (FR-388, FR-391): the conversation panel's argument — "p:<party>" (a person, from Messages or
+ * a person card), "r:<room>" (a chat button or link: the person is asked from the room), or
+ * "p:<party>@<room>" / "p:<party>@general" (that person, at that topic). Only well-formed parts pass.
+ */
+export const conversationArg = (party: string | null | undefined, room?: string | null): string | null => {
+  const p = party && /^[\w-]{1,64}$/.test(party) ? party : null;
+  const r = room === "general" ? "general" : chatRoomOf(room);
+  if (p) return r ? `p:${p}@${r}` : `p:${p}`;
+  return r && r !== "general" ? `r:${r}` : null;
+};
+export const parseConversationArg = (arg: string | null | undefined): { party: string | null; room: ChatRoom | null; general: boolean } => {
+  const s = String(arg ?? "");
+  if (s.startsWith("r:")) return { party: null, room: chatRoomOf(s.slice(2)), general: false };
+  if (!s.startsWith("p:")) return { party: null, room: null, general: false };
+  const at = s.indexOf("@");
+  const p = at < 0 ? s.slice(2) : s.slice(2, at);
+  const rest = at < 0 ? "" : s.slice(at + 1);
+  const party = /^[\w-]{1,64}$/.test(p) ? p : null;
+  return { party, room: party ? chatRoomOf(rest) : null, general: !!party && rest === "general" };
 };
 /** S1 Home, C1 Catalog ("Siosia"), P1 Planned, H1 History, the v1 rider (R) and driver (D) screens. */
 export type Screen = "home" | "catalog" | "planned" | "history" | "ride" | "drive";
@@ -115,6 +143,11 @@ export interface AppSnapshot {
   panel: Panel;
   /** What the panel shows: the catalog entry of C2, the appointment of C3. */
   panelArg: string | null;
+  /**
+   * 2.17 (FR-393, APT-14): the panels under the open one, lowest first (C3 under its chat) — they stay
+   * mounted, hidden, so a draft survives; ← shows the one beneath again as it was.
+   */
+  under: PanelSlot[];
   /** A driver who is online tried to leave D1 for this screen: ask before going offline. */
   leaveDrive: Screen | null;
   my: MyState | null;
@@ -165,6 +198,7 @@ const INITIAL: AppSnapshot = {
   mode: null,
   panel: null,
   panelArg: null,
+  under: [],
   leaveDrive: null,
   my: null,
   changes: 0,
@@ -418,7 +452,12 @@ export class AppStore {
         const st = ev.state as NavState;
         if (this.snap.panel) {
           // ← from a panel: back to the panel under it (C3 from its chat), else to the screen.
-          this.patch(st?.panel ? { panel: st.panel, panelArg: st.arg ?? null } : { panel: null, panelArg: null });
+          // 2.17 (APT-14): the one under it is still mounted — it comes back as it was.
+          if (st?.panel) {
+            const arg = st.arg ?? null;
+            const i = this.snap.under.map((u) => u.panel === st.panel && u.arg === arg).lastIndexOf(true);
+            this.patch({ panel: st.panel, panelArg: arg, under: i < 0 ? [] : this.snap.under.slice(0, i) });
+          } else this.patch({ panel: null, panelArg: null });
           return;
         }
         const target = (st?.screen ?? "home") as Screen;
@@ -438,8 +477,8 @@ export class AppStore {
         const d = ev.data as { type?: string; url?: string; room?: string } | null;
         if (d?.type === "siosia-open" && d.url) this.openFromUrl(d.url);
         else if (d?.type === "siosia-chat-open?") {
-          const open =
-            document.visibilityState === "visible" && this.snap.phase === "ready" && this.snap.panel === "chat" && this.snap.panelArg === d.room;
+          // 2.17 (FR-388, V130): any room of the conversation on screen counts as open
+          const open = document.visibilityState === "visible" && this.snap.phase === "ready" && !!d.room && this.roomOnScreen(d.room);
           ev.ports?.[0]?.postMessage({ open });
         } else if (d?.type === "siosia-chat-message") this.requestRefresh();
       });
@@ -466,6 +505,8 @@ export class AppStore {
 
   private patch(p: Partial<AppSnapshot>): void {
     if (p.profile && p.profile !== this.snap.profile) this.profileAt = Date.now();
+    // 2.17 (APT-14): no panel open — none under it either
+    if ("panel" in p && p.panel === null && !("under" in p) && this.snap.under.length) p = { ...p, under: [] };
     this.snap = { ...this.snap, ...p };
     this.listeners.forEach((l) => l());
   }
@@ -823,7 +864,7 @@ export class AppStore {
     // A chat notification tapped while the app was closed: the thread over the screen it opened.
     const room = this.launchChat;
     this.launchChat = null;
-    if (room) this.openPanel("chat", room);
+    if (room) this.openChat(room);
     // 2.5: a session update or a heading-home notice tapped while the app was closed (V55).
     const appointment = this.launchAppointment;
     this.launchAppointment = null;
@@ -1045,7 +1086,8 @@ export class AppStore {
   go(screen: Screen): void {
     if (!this.allowed(screen)) return;
     if (screen === this.snap.screen) {
-      if (this.snap.panel) this.closePanel();
+      // (review of 2.17: the screen itself — no panel left over it, not even one that was under)
+      if (this.snap.panel) this.closeAllPanels();
       return;
     }
     const pin = this.pinned();
@@ -1111,7 +1153,7 @@ export class AppStore {
       const room = chatRoomOf(params.get("chat"));
       // A panel over the current screen: an online driver keeps D1 and still reads the message.
       if (room) {
-        this.openPanel("chat", room);
+        this.openChat(room);
         return;
       }
       // 2.5: a session update or a heading-home notice opens its appointment (C3) the same way.
@@ -1223,12 +1265,73 @@ export class AppStore {
    * The same panel with the same argument adds nothing.
    */
   openPanel(panel: Panel, arg: string | null = null): void {
-    if (panel && typeof history !== "undefined" && (panel !== this.snap.panel || arg !== this.snap.panelArg)) {
+    if (!panel) return this.closePanel();
+    const same = panel === this.snap.panel && arg === this.snap.panelArg;
+    const below = this.snap.under[this.snap.under.length - 1];
+    // 2.17 (APT-14): the panel right under this one asked for again (C3's arrow from its conversation): ←
+    if (!same && below && below.panel === panel && below.arg === arg && typeof history !== "undefined" && (history.state as NavState)?.panel) {
+      history.back();
+      return;
+    }
+    if (!same && typeof history !== "undefined") {
       const st = history.state as NavState;
       const depth = (st?.panel ? st.depth ?? 1 : 0) + 1;
       history.pushState({ panel, arg, screen: this.snap.screen, depth }, "");
     }
-    this.patch({ panel, panelArg: arg });
+    // 2.17 (FR-393, APT-14): the open panel stays mounted under the new one
+    const under = same || !this.snap.panel ? this.snap.under : [...this.snap.under, { panel: this.snap.panel, arg: this.snap.panelArg }];
+    this.patch({ panel, panelArg: arg, under });
+  }
+
+  /**
+   * 2.17 (FR-391): a chat button, a link or a notification of a room — with feature "conversations" the
+   * conversation of the other person, at that room's topic; before it, the room's own thread (2.3).
+   */
+  openChat(room: ChatRoom): void {
+    if (!hasFeature(this.snap.deployment, "conversations")) return this.openPanel("chat", room);
+    // Review of 2.17: a conversation in the stack that holds this room already (the one on top, or one
+    // under C3 — C3 A → its chat → the arrow to C3 B → Chat): back to it, at that room's topic — never
+    // a second copy of the same conversation.
+    const slots: PanelSlot[] = this.snap.panel ? [...this.snap.under, { panel: this.snap.panel, arg: this.snap.panelArg }] : [];
+    const direct = conversationArg(null, room);
+    const holds = (s: PanelSlot) =>
+      s.panel === "conversation" && (s.arg === direct || [...this.convRooms.values()].some((c) => c.arg === s.arg && c.rooms.has(room)));
+    const i = slots.map(holds).lastIndexOf(true);
+    if (i < 0) return this.openPanel("conversation", direct);
+    const up = slots.length - 1 - i;
+    if (up > 0) {
+      if (typeof history !== "undefined" && (history.state as NavState)?.panel) history.go(-up);
+      else this.patch({ panel: slots[i].panel, panelArg: slots[i].arg, under: this.snap.under.slice(0, i) });
+    }
+    const arg = slots[i].arg;
+    this.topicFocus.forEach((l) => l(arg, room));
+  }
+
+  /** Review of 2.17: the rooms each mounted conversation holds, by its panel argument (openChat goes back to it). */
+  private convRooms = new Map<object, { arg: string | null; rooms: Set<string> }>();
+  holdRooms(key: object, arg: string | null, rooms: readonly string[] | null): void {
+    if (rooms) this.convRooms.set(key, { arg, rooms: new Set(rooms) });
+    else this.convRooms.delete(key);
+  }
+
+  /** Review of 2.17: "show this room's topic" for the conversation with that panel argument. */
+  private topicFocus = new Set<(arg: string | null, room: ChatRoom) => void>();
+  onTopicFocus(l: (arg: string | null, room: ChatRoom) => void): () => void {
+    this.topicFocus.add(l);
+    return () => this.topicFocus.delete(l);
+  }
+
+  /** 2.17 (FR-388, V130): the rooms of the conversation on screen (null = none) — no notification for them. */
+  private shownRooms: { key: object; rooms: Set<string> } | null = null;
+  showRooms(key: object, rooms: readonly string[] | null): void {
+    if (rooms) this.shownRooms = { key, rooms: new Set(rooms) };
+    else if (this.shownRooms?.key === key) this.shownRooms = null;
+  }
+
+  /** Whether the thread of this room is in front: its chat panel, or a conversation that holds it (V48, V130). */
+  roomOnScreen(room: string): boolean {
+    if (this.snap.panel === "chat") return this.snap.panelArg === room;
+    return this.snap.panel === "conversation" && !!this.shownRooms?.rooms.has(room);
   }
 
   /**
@@ -1254,6 +1357,17 @@ export class AppStore {
   closePanel(): void {
     if (this.snap.panel && typeof history !== "undefined" && history.state?.panel) history.back();
     else this.patch({ panel: null, panelArg: null });
+  }
+
+  /**
+   * Review of 2.17: every panel closes — the open one and those under it (a new driver offer must show
+   * on D1, not the panel two levels down). One step back over all their history entries.
+   */
+  closeAllPanels(): void {
+    if (!this.snap.panel) return;
+    const st = typeof history !== "undefined" ? (history.state as NavState) : null;
+    if (st?.panel) history.go(-(st.depth ?? 1));
+    else this.patch({ panel: null, panelArg: null, under: [] });
   }
 
   async saveVehicle(v: Vehicle): Promise<Vehicle> {
@@ -1309,7 +1423,7 @@ export class AppStore {
     const room = m.kind === "chat_message" ? chatRoomOf(m.params.room) : null;
     const inFront = typeof document !== "undefined" && document.visibilityState === "visible";
     // A message in the thread the user is looking at needs no banner (FR-222).
-    if (room && inFront && this.snap.panel === "chat" && this.snap.panelArg === room) return;
+    if (room && inFront && this.roomOnScreen(room)) return;
     const text = pushText(m.kind, m.params, this.snap.lang, this.snap.deployment?.timezone ?? "Europe/Warsaw", m.appointmentId ?? m.rideId);
     // As push-dispatch opens them (2.9: one pushUrl for the push, the banner and the bell).
     const target = room ? `./?chat=${encodeURIComponent(room)}` : pushUrl(m.kind, m.params, m.appointmentId, m.rideId);
@@ -1423,6 +1537,21 @@ export function useStore(): AppStore {
 export function useApp(): AppSnapshot {
   const s = useStore();
   return useSyncExternalStore(s.subscribe, s.get, s.get);
+}
+
+/** 2.17 (FR-393, APT-14): which panel of the stack this subtree is — App provides it; null = the open one. */
+export const PanelSlotContext = createContext<(PanelSlot & { top: boolean }) | null>(null);
+
+/** The argument of the panel this component is in (a lower, hidden panel keeps its own). */
+export function usePanelArg(): string | null {
+  const slot = useContext(PanelSlotContext);
+  const app = useApp();
+  return slot ? slot.arg : app.panelArg;
+}
+
+/** Whether the panel this component is in is the one in front (a lower one is hidden: no read marks, no presence). */
+export function usePanelOnTop(): boolean {
+  return useContext(PanelSlotContext)?.top ?? true;
 }
 
 /**

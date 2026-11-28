@@ -10,6 +10,9 @@
 // CHAT_ASK_MS. No answer (an older app, a window that does not listen), a hidden window, no window:
 // the notification shows, as always. The window that said yes gets
 // {type: "siosia-chat-message", room, title, body, url} so its thread can refresh at once.
+// 2.17 (FR-388, V130): "that room's thread is in front" also means a conversation with the person is
+// in front and holds that room as one of its topics (the app keeps the rooms on screen) — the same
+// question, the app answers it; nothing changes here.
 //
 // iOS always shows regardless: WebKit (iOS home-screen apps, Safari on Mac) treats a push that shows
 // no notification as a silent push and revokes the subscription after three — so there the worker

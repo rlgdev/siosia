@@ -43,14 +43,15 @@ import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { navigationUrl } from "../services/device";
 import { getRoute } from "../services/routing";
-import { useApp, useListsKey, useStore } from "../state/store";
+import { useApp, useListsKey, useStore, usePanelArg } from "../state/store";
 import { durationText, EventIcon, localText } from "./Catalog";
 
 export function AppointmentPanel() {
   const { t } = useI18n();
   const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
-  const arg = app.panelArg ?? "";
+  const arg = panelArg ?? "";
   // "accept:<id>" opens C4 at once (To answer), "take:<id>" the take sheet (You could help),
   // 2.14 "change:<id>" the Propose a change sheet.
   const accepting = arg.startsWith("accept:");

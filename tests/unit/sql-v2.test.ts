@@ -1569,7 +1569,7 @@ describe("kids, kid ratings, photos, chat (2.3: FR-200–225, V44–V48)", () =>
     expect(await errorOf(chat(U.client, rr))).toBe("not_found"); // no driver yet
     expect(await errorOf(send(U.client, rr, "Hi"))).toBe("not_found");
     await h.call(U.driver, "siosia_claim_booking", [ride.id]);
-    expect(await chat(U.client, rr)).toEqual({ room: rr, other: expect.objectContaining({ nickname: "Roman" }), messages: [], open: true, unread: 0 });
+    expect(await chat(U.client, rr)).toEqual({ room: rr, other: expect.objectContaining({ nickname: "Roman" }), messages: [], open: true, unread: 0, party: expect.any(String) }); // 2.17 (FR-391): whose it is
     expect(await errorOf(chat(U.other, rr))).toBe("not_found");
     expect(await errorOf(chat(U.client, "ride:not-a-uuid"))).toBe("not_found");
     expect(await errorOf(chat(U.client, `room:${ride.id}`))).toBe("not_found");

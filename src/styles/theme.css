@@ -2938,3 +2938,102 @@ html[data-launch] .mode-card:nth-child(4) {
 .home-chats {
   width: 100%;
 }
+
+/* ---------- 2.17: one conversation per person (FR-388–391) ---------- */
+.conv {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+.conv-search input {
+  flex: 1;
+  min-width: 0;
+}
+.conv-earlier {
+  align-self: center;
+}
+.conv-topics {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.conv-topic {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-margin-top: 8px;
+}
+.conv-head {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 0 6px;
+  border-bottom: 1px solid var(--line);
+}
+.conv-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.conv-title-btn {
+  padding: 0;
+  font: inherit;
+  font-weight: inherit;
+  color: inherit;
+  text-align: left;
+}
+.conv-head-actions {
+  margin-left: auto;
+  gap: 4px;
+}
+.conv-thread {
+  overflow: visible;
+}
+.conv-event {
+  align-self: center;
+  max-width: 90%;
+  text-align: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.conv-update {
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 85%;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+}
+.chat-msg.later .chat-bubble {
+  border-style: dashed;
+}
+.conv-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.conv-compose .row input {
+  flex: 1;
+  min-width: 0;
+}
+/* review of 2.17: 16px — iOS zooms the page into any focused field smaller than that */
+.conv-chip select {
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 2px 12px;
+  min-height: 32px;
+  font-size: 16px;
+  line-height: 1.2;
+  background: var(--chip-bg);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}

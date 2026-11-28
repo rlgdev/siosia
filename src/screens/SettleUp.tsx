@@ -19,7 +19,7 @@ import { cents } from "../core/money";
 import { addDays, localDate, localMidnight, weekOf } from "../core/time";
 import { hasFeature, ServerError, type DueItem, type DueLine, type SettledItem, type SettlementView, type WeeklyReport } from "../core/types";
 import { useI18n } from "../i18n";
-import { parseSettleArg, settleArg, useApp, useListsKey, useStore } from "../state/store";
+import { parseSettleArg, settleArg, useApp, useListsKey, useStore, usePanelArg } from "../state/store";
 import { itemsText, periodText } from "../../supabase/functions/_shared/push-text";
 import { localText } from "./Catalog";
 
@@ -480,8 +480,9 @@ function ItemList({ items, currency, testId }: { items: readonly (DueItem | Sett
 export function SettlePanel() {
   const { t } = useI18n();
   const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
-  const { party, week } = parseSettleArg(app.panelArg);
+  const { party, week } = parseSettleArg(panelArg);
   const [report, setReport] = useState<WeeklyReport | null>(null);
   const [failed, setFailed] = useState(false);
   const load = useCallback(async () => {

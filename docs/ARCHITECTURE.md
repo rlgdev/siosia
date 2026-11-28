@@ -443,3 +443,74 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   exception block) so a missing table or privilege only gives a notice. A cancel or a
   `statement_timeout` (QUERY_CANCELED) is not caught by `when others`: in the migration it would roll
   the whole file back, which is why that delete is bounded.
+
+## 2.17: one conversation per person (part 1, the server)
+
+- **Data model.** `direct_threads (id, a, b, created_at)` is the General thread of two people:
+  `a`, `b` are accounts (→ `auth.users`, cascade), unique on `(least(a, b), greatest(a, b))`, RLS on
+  and no grants. `messages` gains `direct_id` (→ `direct_threads`, cascade), `about_appointment` and
+  `about_ride` (→ the event, `on delete set null`, so a General message outlives an event the
+  retention removes). The checks became "exactly one of ride, appointment, direct"
+  (`messages_target_check`), the room naming its row (`messages_room_check`, `dm:<id>` for the third
+  case) and "about only on a General message, at most one" (`messages_about_check`). The 2.3 checks
+  had no names; the migration drops every check on `messages` that names both `ride_id` and
+  `appointment_id` and adds the named ones, on every run (a short lock on a small table).
+- **A General thread belongs to people, not accounts** (V121). Event rooms keep their two accounts;
+  for `dm:` rooms `siosia_room_other` (engine `roomOther`) accepts any phone of either person
+  (`siosia_same_person`) and `siosia_mine` makes a message of any of my phones mine. So one stored
+  pair serves a whole master profile, and nothing changes when a phone joins or leaves it. Threads
+  of two people are found by person (`siosia_rooms_with`); there can be several only after two
+  people's phones became one person, and the oldest is the one written to — the conversation shows
+  the others' messages under the same General topic.
+- **The conversation is computed** (`siosia_conversation`, engine `conversation`) from
+  `siosia_rooms_with(me, them)`: the same room rules as before for rides and appointments (the
+  current driver only; family members are no party), plus the General threads. A General message
+  with an about tag is placed under that event when the event is one of the conversation's rooms
+  (on another phone of mine it may not be — then it stays under General). Paging cuts by
+  millisecond (`date_trunc('milliseconds', sent_at) < p_before`, the page keeping the whole oldest
+  millisecond), because the app pages with the `sentAt` it was given, in ms. `p_focus` (the room
+  a chat button or a link named) adds that room's topic to the first page, closed and empty or
+  not, when it is one of `siosia_rooms_with` — it never widens what is shared.
+- **Signatures kept for cached apps.** `siosia_room` grew `direct_id` in its return table, so it is
+  dropped and created on each run (only plpgsql functions call it, by name). `siosia_send_message`
+  has a three-argument body and the two-argument wrapper, no defaults, as `siosia_settle_up` — one
+  overload per PostgREST call; the app sends `p_about` only with a tag.
+- **Accounts.** `siosia_move_threads(from, into)` runs in both the move (`siosia_redeem_transfer`)
+  and the merge (`siosia_merge_accounts`): it deletes a thread between the two accounts, joins a
+  thread `from` has with someone `into` already has one with (messages re-pointed and renamed), and
+  re-points the rest. Deleting a profile deletes its threads, the messages by cascade.
+- **Push.** The kind stays `chat_message`; a General message about an event adds `aboutKind`,
+  `serviceId` (named in the recipient's language by `siosia_push_chat`) and `at`, which push-text
+  words as " · Childcare 20 Nov". A dispatcher from before 2.17 sends the same message without that
+  topic, so the order of bundle and SQL only changes the words.
+
+## 2.17: one conversation per person (part 2, the app)
+
+- **Panel `conversation`** (`src/screens/Conversation.tsx`), argument `conversationArg(party, room)`:
+  `p:<party>`, `p:<party>@<room|general>`, or `r:<room>` — a chat button or a link knows only the
+  room, so the view asks `siosia_chat(room, false)` for its `party` first (no person: the 2.15
+  `ChatSheet`; `not_found`: the gone sentence). `store.openChat(room)` picks the conversation or the
+  old chat panel by the feature `conversations`; ChatButton, `./?chat=` (launch and in-app links,
+  the demo banner) and the Messages rooms use it.
+- **Pages merged on the client.** The view keeps a map room → topic (the latest header data, every
+  message seen); a page merges in (`mergePage`): a message that moved topics (a General reply placed
+  under its event once the server says so) leaves the old one; the cursor for "Show earlier" is the
+  oldest `sentAt` loaded. Reloads (my state changed, back on top, visibility) ask for the newest page
+  with `markRead`; the heartbeat asks for `limit: 1` only to mark read and stamp presence. Live
+  messages: `onMessage` for the writable rooms only (the Supabase adapter pulls `siosia_chat` per
+  subscribed room on every change event — closed rooms get nothing new).
+- **Sources inside topics.** Event lines come with the topic from the server
+  (`siosia_topic_events` / `Engine.topicExtras`: the changes' history is in no other answer); the
+  session notes and photos come from the 2.5 feed (`Backend.updates`) once per appointment and count,
+  when the topic is shown — the feed already signs its photo URLs.
+- **Panel stack (APT-14).** `snapshot.under` holds the panels below the open one; `PanelStack` in
+  `App.tsx` renders them with the `hidden` attribute and the open one on top, each under a
+  `PanelSlotContext` — panels read their argument with `usePanelArg()` (a hidden C3 keeps its own),
+  and a chat or conversation marks read only when `usePanelOnTop()`. A step back to a panel entry
+  cuts the stack at that panel; closing every panel (a screen change) empties it.
+- **Presence.** The open conversation tells the store its rooms (`showRooms`); `roomOnScreen(room)`
+  answers the service worker's `siosia-chat-open?` and the demo's banner check. Nothing changes in
+  `push-sw.js`: it asks the same question.
+- **History pages.** `siosia_timeline_page(before, limit)` over `siosia_history_keys` (both kinds,
+  one order by ms), the same "whole oldest millisecond" rule as the conversation; the app reloads
+  with `limit = max(50, shown)` (≤ 200) and keeps older pages (`mergeHistory`).

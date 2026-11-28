@@ -59,6 +59,12 @@ import {
   type ChatEntry,
   type ChatRoomEntry,
   type ChatTopic,
+  type Conversation,
+  type ConversationEvent,
+  type ConversationTopic,
+  type EventRoom,
+  type HistoryPage,
+  type TopicStatus,
   type SessionFeed,
   type SessionUpdate,
   type UpdateInput,
@@ -394,7 +400,7 @@ export interface KidRatingRow {
   createdAt: number;
 }
 
-/** 2.3: a chat message; the room is ride:<id> or appt:<id> (FR-220). */
+/** 2.3: a chat message; the room is ride:<id> or appt:<id> (FR-220); 2.17: or dm:<thread id>. */
 export interface MessageRow {
   id: string;
   room: ChatRoom;
@@ -402,6 +408,18 @@ export interface MessageRow {
   text: string;
   sentAt: number;
   readAt: number | null;
+  /** 2.17 (FR-384): a General message's thread, and the event it is about (Supabase: direct_id, about_*). */
+  directId?: string | null;
+  aboutAppointment?: string | null;
+  aboutRide?: string | null;
+}
+
+/** 2.17 (FR-382): the General thread of two people — a, b are accounts; every phone of each is a party. */
+export interface DirectThreadRow {
+  id: string;
+  a: string;
+  b: string;
+  createdAt: number;
 }
 
 /**
@@ -495,6 +513,8 @@ export interface DbState {
   appointmentKids?: Record<string, string[]>;
   kidRatings?: KidRatingRow[];
   messages?: MessageRow[];
+  /** 2.17 (optional: demo databases saved before 2.17 lack it) — General threads by id. */
+  directThreads?: Record<string, DirectThreadRow>;
   /** The demo's "bucket": object path → data URL (Supabase keeps the object in Storage). */
   photos?: Record<string, string>;
   /** user id → room → when they last had that thread open and visible (FR-222; Supabase: chat_presence). */
@@ -661,6 +681,20 @@ interface RoomInfo {
   open: boolean;
   rideId: string | null;
   appointmentId: string | null;
+  /** 2.17: a General thread — its parties are people (every phone of each). */
+  directId: string | null;
+}
+
+/** 2.17: a room this account shares with a person (twin of siosia_rooms_with). */
+interface SharedRoom {
+  room: ChatRoom;
+  kind: "appointment" | "ride" | "general";
+  rideId: string | null;
+  appointmentId: string | null;
+  directId: string | null;
+  open: boolean;
+  /** The event's start (a ride: booked, else requested), a thread's start. */
+  at: number;
 }
 
 export interface Effects {
@@ -692,6 +726,11 @@ const CHAT_RATE_MS = 10 * 60_000;
 const CHAT_AFTER_END_MS = 24 * 3600_000;
 /** 2.15 (FR-349): the Messages list names at most this many people (siosia_chats). */
 export const CHATS_MAX = 50;
+/** 2.17 (FR-385): a conversation page — 50 messages by default, 1–200 (siosia_conversation). */
+export const CONVERSATION_PAGE = 50;
+const CONVERSATION_PAGE_MAX = 200;
+/** 2.17 part 2 (FR-392): a History page — 50 by default (SERVER.historyLimit), at most 200 (siosia_timeline_page). */
+const HISTORY_PAGE_MAX = 200;
 /**
  * Someone seen in a room this recently has the thread open (the app stamps it on opening and every
  * 20 s while visible) and gets no notification for it (FR-222; twin of the 45 s in siosia_send_message).
@@ -751,6 +790,8 @@ const tipAmount = (amount: number, max: number): number => {
 };
 /** Trims the whitespace a keyboard produces, the same set as the SQL btrim(…, E' \t\n\r\f' || chr(11)) (V19). */
 const trimWs = (s: string): string => s.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "");
+/** 2.17: a stable tie-break on ids / rooms (plain string order). */
+const byId = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
 
 export class Engine {
   readonly effects: Effects = { notify: new Set(), pingDrivers: false, push: [], chat: [] };
@@ -868,6 +909,19 @@ export class Engine {
     const existing = this.db.users[uid];
     if (!replace && existing && !existing.deleted && (existing.masterId ?? null) !== m.id) throw new ServerError("has_profile");
     this.goOffline(uid);
+    // Review of 2.17 (V126): a phone that becomes another person leaves its General threads with the
+    // person it was — another phone of its old master profile takes them; with none (a profile of its
+    // own, or the last phone) they go, as when a profile is deleted. Twin of siosia_join_master.
+    if (existing && !existing.deleted && (existing.masterId ?? null) !== m.id) {
+      const old = existing.masterId ?? null;
+      const keep = old
+        ? Object.values(this.db.users)
+            .filter((u) => u.id !== uid && !u.deleted && u.masterId === old && this.isMember(u.id))
+            .sort((x, y) => x.createdAt - y.createdAt || byId(x.id, y.id))[0]
+        : undefined;
+      if (keep) this.moveThreads(uid, keep.id);
+      else for (const t of Object.values(this.db.directThreads ?? {})) if (t.a === uid || t.b === uid) this.dropThread(t.id);
+    }
     if (!(this.db.members[uid] ?? []).includes(deviceId) && this.deviceRoom(uid, deviceId)) {
       const links = (this.db.linkMembers ??= {});
       links[uid] = { ...(links[uid] ?? {}), [deviceId]: m.id };
@@ -964,6 +1018,7 @@ export class Engine {
     for (const k of Object.values(this.db.kids ?? {})) if (k.ownerId === old) k.ownerId = uid;
     for (const g of this.db.kidRatings ?? []) if (g.fromUser === old) g.fromUser = uid;
     for (const m of this.db.messages ?? []) if (m.sender === old) m.sender = uid;
+    this.moveThreads(old, uid); // 2.17 (V126): the General threads, duplicates joined
     for (const u of this.db.updates ?? []) if (u.author === old) u.author = uid; // 2.5 (FR-235)
     this.moveReactions(old, uid); // 2.12.3: the new account's reaction on the same item stays
     // 2.6: a replaced profile leaves its family first (as a deleted one would); then the family,
@@ -1210,6 +1265,7 @@ export class Engine {
     for (const k of Object.values(this.db.kids ?? {})) if (k.ownerId === from) k.ownerId = into;
     for (const g of this.db.kidRatings ?? []) if (g.fromUser === from) g.fromUser = into;
     for (const m of this.db.messages ?? []) if (m.sender === from) m.sender = into;
+    this.moveThreads(from, into); // 2.17 (V126): the General threads, duplicates joined
     for (const u of this.db.updates ?? []) if (u.author === from) u.author = into;
     this.moveReactions(from, into); // 2.12.3: into's reaction on the same item stays
     // The family seat moves (both in the same family: one seat stays) — never by leaving.
@@ -1556,6 +1612,8 @@ export class Engine {
     for (const k of this.kidsOf(uid)) this.deleteKid(k);
     if (u.photoPath) delete this.db.photos?.[u.photoPath];
     if (this.db.messages?.length) this.db.messages = this.db.messages.filter((m) => m.sender !== uid);
+    // 2.17 (V126): my General threads, with their messages.
+    for (const t of Object.values(this.db.directThreads ?? {})) if (t.a === uid || t.b === uid) this.dropThread(t.id);
     // 2.5 (FR-235): my session updates and their photos.
     for (const x of (this.db.updates ?? []).filter((u) => u.author === uid)) if (x.photoPath) delete this.db.photos?.[x.photoPath];
     if (this.db.updates?.length) this.db.updates = this.db.updates.filter((u) => u.author !== uid);
@@ -2155,6 +2213,7 @@ export class Engine {
     this.sweepAppointments();
     this.sweepFamily();
     this.sweepBookings();
+    this.sweepDirect(); // 2.17 (V126): the 12-month retention of General threads
     for (const o of Object.values(this.db.offers)) {
       if (o.status === "offered" && o.offeredAt !== null && this.now >= o.offeredAt + offerS * 1000) this.closeOffer(o, "timed_out");
     }
@@ -2755,6 +2814,39 @@ export class Engine {
     return [...appts, ...rides].sort((x, y) => y.at - x.at);
   }
 
+  /**
+   * 2.17 part 2 (FR-392, V129): History in pages — the same items as timeline (finished appointments I
+   * see, my finished rides), newest first, the newest `limit` (default 50, 1–200) dated before `before`,
+   * never split inside one millisecond, and `more` when older ones exist. Twin of siosia_timeline_page.
+   */
+  timelinePage(uid: string, opts: { before?: number | null; limit?: number | null } = {}): HistoryPage {
+    this.requireMember(uid);
+    const n = Number(opts.limit ?? SERVER.historyLimit);
+    const lim = Math.min(Math.max(Number.isFinite(n) ? Math.trunc(n) : SERVER.historyLimit, 1), HISTORY_PAGE_MAX);
+    const before = typeof opts.before === "number" ? opts.before : null;
+    type Key = { kind: "appointment" | "ride"; id: string; at: number };
+    const keys: Key[] = [
+      ...Object.values(this.db.appointments ?? {})
+        .filter((a) => this.sees(uid, a) && ["done", "declined", "cancelled", "expired"].includes(a.status))
+        .map((a): Key => ({ kind: "appointment", id: a.id, at: a.startsAt })),
+      ...Object.values(this.db.rides)
+        .filter((r) => (r.riderId === uid || r.driverId === uid) && (r.status === "completed" || r.status === "cancelled" || r.status === "expired"))
+        .map((r): Key => ({ kind: "ride", id: r.id, at: r.scheduledFor ?? r.requestedAt }))
+    ]
+      .filter((k) => before === null || k.at < before)
+      .sort((x, y) => y.at - x.at || byId(x.kind, y.kind) || byId(x.id, y.id));
+    const edge = keys.length ? keys[Math.min(lim, keys.length) - 1].at : null;
+    const page = edge === null ? [] : keys.filter((k) => k.at >= edge);
+    return {
+      items: page.map((k): HistoryItem =>
+        k.kind === "appointment"
+          ? { kind: "appointment", at: k.at, appointment: this.apptView(this.db.appointments![k.id], uid) }
+          : { kind: "ride", at: k.at, ride: this.rideView(this.db.rides[k.id], uid) }
+      ),
+      more: edge !== null && keys.some((k) => k.at < edge)
+    };
+  }
+
   /** Rate a done appointment once within 24 h (FR-106). */
   rateAppointment(uid: string, id: string, stars: number, comment: string): void {
     this.requireUser(uid);
@@ -3003,61 +3095,111 @@ export class Engine {
     this.requireUser(uid);
     this.sweep();
     const info = this.room(room, uid);
-    const other = info.parties.find((p) => p !== uid)!;
+    const other = this.roomOther(info, uid)!;
     const msgs = this.messagesIn(room);
     if (markRead) {
       const pres = (this.db.chatPresence ??= {});
       pres[uid] = { ...(pres[uid] ?? {}), [room]: this.now };
       let changed = false;
       for (const m of msgs) {
-        if (m.sender === uid || m.readAt !== null) continue;
+        if (this.mineIn(m, uid) || m.readAt !== null) continue;
         m.readAt = this.now;
         changed = true;
       }
       // The sender sees the read marks; the reader's other tabs drop the badge.
-      if (changed) {
-        this.effects.notify.add(other);
-        this.effects.notify.add(uid);
-      }
+      if (changed) this.notifyRoom(info, other, uid);
     }
     return {
       room,
       other: this.party(other, true),
+      // 2.17 (FR-391): whose conversation this room belongs to (the app opens it there)
+      party: this.publicIdOf(other),
       messages: msgs.map((m) => this.messageView(m, uid)),
       open: info.open,
-      unread: msgs.filter((m) => m.sender !== uid && m.readAt === null).length
+      unread: msgs.filter((m) => !this.mineIn(m, uid) && m.readAt === null).length
     };
   }
 
-  /** Sends to the other party of a room I belong to (FR-223, FR-225): stored, delivered live, pushed once. */
-  sendMessage(uid: string, room: ChatRoom, text: string): ChatMessage {
+  /**
+   * Sends to the other party of a room I belong to (FR-223, FR-225): stored, delivered live, pushed once.
+   * 2.17 (FR-384, V123): `about` tags a General message (dm: rooms only) with the event it answers — a
+   * room this account and the other person are the parties of now; else bad_input. A General thread
+   * is never read-only; its notification goes to every phone of the other person and names the event.
+   */
+  sendMessage(uid: string, room: ChatRoom, text: string, about: EventRoom | null = null): ChatMessage {
     this.requireUser(uid);
     this.sweep();
     const info = this.room(room, uid);
+    const other = this.roomOther(info, uid)!;
     if (!info.open) throw new ServerError("illegal_transition");
     const clean = trimWs(String(text ?? ""));
     if (clean.length < 1 || clean.length > CHAT_TEXT_MAX) throw new ServerError("bad_input");
+    let ab: RoomInfo | null = null;
+    if (about !== null && about !== undefined) {
+      if (!info.directId || typeof about !== "string" || !/^(ride|appt):/.test(about)) throw new ServerError("bad_input");
+      ab = this.roomOf(about);
+      if (!ab || ab.directId || !this.samePerson(this.roomOther(ab, uid), other)) throw new ServerError("bad_input");
+    }
     const all = (this.db.messages ??= []);
     if (all.filter((m) => m.room === room && m.sender === uid && m.sentAt > this.now - CHAT_RATE_MS).length >= CHAT_RATE_N) throw new ServerError("too_many");
     const m: MessageRow = { id: this.nextId("m"), room, sender: uid, text: clean, sentAt: this.now, readAt: null };
+    if (info.directId) Object.assign(m, { directId: info.directId, aboutAppointment: ab?.appointmentId ?? null, aboutRide: ab?.rideId ?? null });
     all.push(m);
-    for (const p of info.parties) {
+    for (const p of this.roomPeople(info, other, uid)) {
       this.effects.notify.add(p);
       this.effects.chat.push({ userId: p, room, message: this.messageView(m, p) });
     }
     // No phone while driving (FR-222): a driver on a trip is not told; the message waits in the
     // thread. Someone looking at the thread right now sees it land live and is not told either.
     // The notification carries the whole text; push-text cuts it to the first words.
-    const other = info.parties.find((p) => p !== uid)!;
-    if (this.isMember(other) && !this.driving(other) && !this.inRoom(other, room))
-      this.effects.push.push({
-        userId: other,
-        kind: "chat_message",
-        rideId: info.rideId,
-        appointmentId: info.appointmentId,
-        params: { sender: this.nick(uid), text: clean, room, messageId: m.id }
-      });
+    const params: PushParams = { sender: this.nick(uid), text: clean, room, messageId: m.id };
+    const ap = ab?.appointmentId ? this.db.appointments?.[ab.appointmentId] : null;
+    const ar = ab?.rideId ? this.db.rides[ab.rideId] : null;
+    for (const to of info.directId ? this.threadAccounts(other, uid) : [other])
+      if (this.isMember(to) && !this.driving(to) && !this.inRoom(to, room))
+        this.effects.push.push({
+          userId: to,
+          kind: "chat_message",
+          rideId: info.rideId,
+          appointmentId: info.appointmentId,
+          params: ap
+            ? { ...params, aboutKind: "appt", serviceId: ap.serviceId, service: this.serviceName(ap.serviceId, this.db.users[to]?.language ?? "en"), at: ap.startsAt }
+            : ar
+              ? { ...params, aboutKind: "ride", at: ar.scheduledFor ?? ar.requestedAt }
+              : params
+        });
     return this.messageView(m, uid);
+  }
+
+  /**
+   * 2.17 (V121): the other side of a room for uid (an account of the other person), or null when uid is
+   * no party. A General thread: any phone of either person in the thread's realm (review of 2.17, V66).
+   */
+  private roomOther(info: RoomInfo, uid: string | null): string | null {
+    const [a, b] = info.parties;
+    if (!uid) return null;
+    if (!info.directId) return uid === a ? b : uid === b ? a : null;
+    if (!this.sameRealm(uid, a)) return null;
+    return this.samePerson(uid, a) ? b : this.samePerson(uid, b) ? a : null;
+  }
+
+  /** Review of 2.17 (V66, V121): the phones a General thread reaches of a person — those of the thread's realm. */
+  private threadAccounts(person: string, realmOf: string): string[] {
+    return this.personAccounts(person).filter((x) => this.sameRealm(x, realmOf));
+  }
+
+  /** 2.17: who refetches when a room changes — its two accounts; a General thread: every phone of both people. */
+  private roomPeople(info: RoomInfo, other: string, uid: string): string[] {
+    return info.directId ? [...new Set([...this.personAccounts(other), ...this.personAccounts(uid)])] : info.parties;
+  }
+
+  private notifyRoom(info: RoomInfo, other: string, uid: string): void {
+    for (const p of this.roomPeople(info, other, uid)) this.effects.notify.add(p);
+  }
+
+  /** 2.17 (V121): the viewer's own message — sent by this account; in a General thread by any phone of the viewer. */
+  private mineIn(m: MessageRow, viewer: string): boolean {
+    return m.sender === viewer || (!!m.directId && this.samePerson(m.sender, viewer));
   }
 
   /**
@@ -3074,7 +3216,8 @@ export class Engine {
     const rows: Row[] = [];
     const add = (room: ChatRoom, topic: ChatTopic) => {
       const info = this.roomOf(room);
-      if (!info || !info.parties.includes(uid)) return;
+      const other = info ? this.roomOther(info, uid) : null;
+      if (!info || !other) return;
       const msgs = this.messagesIn(room);
       if (!msgs.length) return;
       const last = msgs.reduce((x, y) => (y.sentAt > x.sentAt || (y.sentAt === x.sentAt && y.id > x.id) ? y : x));
@@ -3082,9 +3225,9 @@ export class Engine {
         room,
         topic,
         at: last.sentAt,
-        unread: msgs.filter((m) => m.sender !== uid && m.readAt === null).length,
+        unread: msgs.filter((m) => !this.mineIn(m, uid) && m.readAt === null).length,
         open: info.open,
-        other: info.parties.find((p) => p !== uid)!,
+        other,
         last
       });
     };
@@ -3092,6 +3235,9 @@ export class Engine {
       if (r.driverId && (r.riderId === uid || r.driverId === uid)) add(`ride:${r.id}`, { kind: "ride", serviceId: null, at: r.scheduledFor ?? r.requestedAt });
     for (const a of Object.values(this.db.appointments ?? {}))
       if (a.clientId === uid || a.providerId === uid) add(`appt:${a.id}`, { kind: "appt", serviceId: a.serviceId, at: a.startsAt });
+    // 2.17 (FR-387, V125): the person's General threads; a General last line about an event names it.
+    for (const t of Object.values(this.db.directThreads ?? {}))
+      if ((this.samePerson(t.a, uid) || this.samePerson(t.b, uid)) && this.sameRealm(t.a, uid)) add(`dm:${t.id}`, { kind: "general", serviceId: null, at: t.createdAt });
     const newest = (x: Row, y: Row) => y.at - x.at || (y.last.id > x.last.id ? 1 : y.last.id < x.last.id ? -1 : 0);
     rows.sort(newest);
     const people = new Map<string, Row[]>();
@@ -3105,10 +3251,313 @@ export class Engine {
         party: this.publicIdOf(top.other),
         other: this.party(top.other, true),
         unread: list.reduce((n, r) => n + r.unread, 0),
-        last: { text: top.last.text, at: top.last.sentAt, mine: top.last.sender === uid, room: top.room, topic: top.topic },
+        last: { text: top.last.text, at: top.last.sentAt, mine: this.mineIn(top.last, uid), room: top.room, topic: this.aboutTopic(top.last) ?? top.topic },
         rooms: list.map((r) => ({ room: r.room, topic: r.topic, at: r.at, unread: r.unread, open: r.open }))
       };
     });
+  }
+
+  // ---------- 2.17: one conversation per person (FR-382–387, V121–V126) ----------
+
+  /**
+   * 2.17 (FR-385, V124): one conversation with a person (a public id; all their phones are one) as
+   * this account sees it — every room it shares with them, as topics. Paged by time across topics:
+   * the newest `limit` messages (default 50, 1–200) sent before `before`, never split inside one
+   * millisecond, then `more`; the first page also lists every open topic. `markRead` marks every room
+   * read and stamps my presence in each. `focus` (the room a link or a chat button named): the first
+   * page lists it too when it is one of the rooms shared — closed or open, empty or not (FR-389; a
+   * General thread: the General topic); a room not shared is ignored. Twin of siosia_conversation.
+   */
+  conversation(uid: string, party: string, opts: { before?: number | null; limit?: number | null; markRead?: boolean; focus?: string | null } = {}): Conversation {
+    this.requireUser(uid);
+    this.sweep();
+    const q = Object.values(this.db.users).find((u) => !u.deleted && typeof party === "string" && u.publicId === party)?.id ?? null;
+    if (!q || this.samePerson(uid, q)) throw new ServerError("not_found");
+    const shared = this.roomsWith(uid, q);
+    // Review of 2.17: another realm or a non-member only with rooms shared still (from before a move to
+    // the sandbox, a revoked member's) — their thread opens, nothing more.
+    if ((!this.sameRealm(uid, q) || !this.isMember(q)) && !shared.length) throw new ServerError("not_found");
+    const rooms = new Set<string>(shared.map((s) => s.room));
+    const general = this.generalOf(shared);
+    const canDirect = !!general || (this.isMember(q) && this.directOk(uid, q));
+    const msgs = (this.db.messages ?? []).filter((m) => rooms.has(m.room));
+    /** Review of 2.17 (V127): what this call marks read still counts in unreadBefore. */
+    const marked = new Set<string>();
+    if (opts.markRead && shared.length) {
+      const pres = (this.db.chatPresence ??= {});
+      pres[uid] = { ...(pres[uid] ?? {}), ...Object.fromEntries(shared.map((s) => [s.room, this.now])) };
+      for (const m of msgs)
+        if (m.readAt === null && !this.mineIn(m, uid)) {
+          m.readAt = this.now;
+          marked.add(m.id);
+        }
+      if (marked.size) for (const p of new Set([...this.personAccounts(q), ...this.personAccounts(uid)])) this.effects.notify.add(p);
+    }
+    const n = Number(opts.limit ?? CONVERSATION_PAGE);
+    const lim = Math.min(Math.max(Number.isFinite(n) ? Math.trunc(n) : CONVERSATION_PAGE, 1), CONVERSATION_PAGE_MAX);
+    const before = typeof opts.before === "number" ? opts.before : null;
+    const older = msgs.filter((m) => before === null || m.sentAt < before).sort((x, y) => y.sentAt - x.sentAt || byId(y.id, x.id));
+    const top = older.slice(0, lim);
+    const edge = top.length ? top[top.length - 1].sentAt : null;
+    const page = edge === null ? [] : older.filter((m) => m.sentAt >= edge);
+    const more = edge !== null && msgs.some((m) => m.sentAt < edge);
+    const topicOf = (m: MessageRow): string => {
+      if (!m.directId) return m.room;
+      if (m.aboutAppointment && rooms.has(`appt:${m.aboutAppointment}`)) return `appt:${m.aboutAppointment}`;
+      if (m.aboutRide && rooms.has(`ride:${m.aboutRide}`)) return `ride:${m.aboutRide}`;
+      return general!.room;
+    };
+    const shown = new Set(page.map(topicOf));
+    if (before === null) for (const s of shared) if (s.open && (s.kind !== "general" || s.room === general?.room)) shown.add(s.room);
+    // (FR-389: the room I came from, closed and empty or not — only one of the rooms shared)
+    const focused = before === null && typeof opts.focus === "string" ? shared.find((s) => s.room === opts.focus) : undefined;
+    if (focused) shown.add(focused.kind === "general" ? general!.room : focused.room);
+    const topics = shared
+      .filter((s) => shown.has(s.room))
+      .map((s) => {
+        const own = page.filter((m) => topicOf(m) === s.room).sort((x, y) => x.sentAt - y.sentAt || byId(x.id, y.id));
+        const t: ConversationTopic = {
+          room: s.room,
+          kind: s.kind,
+          title: { kind: s.kind === "appointment" ? "appt" : s.kind, serviceId: s.appointmentId ? (this.db.appointments?.[s.appointmentId]?.serviceId ?? null) : null, at: s.at },
+          status: this.topicStatus(s),
+          startsAt: s.kind === "general" ? null : s.at,
+          appointmentId: s.appointmentId,
+          rideId: s.rideId,
+          open: s.open,
+          unread: msgs.filter((m) => topicOf(m) === s.room && m.readAt === null && !this.mineIn(m, uid)).length,
+          unreadBefore: msgs.filter((m) => topicOf(m) === s.room && (m.readAt === null || marked.has(m.id)) && !this.mineIn(m, uid)).length,
+          messages: own.map((m) => ({ ...this.messageView(m, uid), later: !!m.directId && s.kind !== "general" })),
+          // 2.17 part 2 (FR-388, FR-390, V128): the header's end, the folded line's counts, the event lines
+          ...this.topicExtras(s, uid, msgs.filter((m) => topicOf(m) === s.room).length)
+        };
+        return { key: own.length ? own[own.length - 1].sentAt : s.at, t };
+      })
+      .sort((x, y) => x.key - y.key || byId(x.t.room, y.t.room))
+      .map((x) => x.t);
+    return {
+      party,
+      // (review of 2.17, FR-212: the photo only for a party of a shared room or someone one may write to)
+      other: this.party(q, shared.length > 0 || canDirect),
+      topics,
+      more,
+      writable: [...shared]
+        .filter((s) => s.open && (s.kind !== "general" || s.room === general?.room))
+        .sort((x, y) => x.at - y.at || byId(x.room, y.room))
+        .map((s) => s.room),
+      canDirect
+    };
+  }
+
+  /**
+   * 2.17 (FR-383, V122): the General thread with a person (a public id), made on first use — the
+   * oldest when the two people have several. not_found for nobody, myself, a non-member or another
+   * realm; no_thread when they may not start one. Twin of siosia_direct_room.
+   */
+  directRoom(uid: string, party: string): ChatRoom {
+    this.requireUser(uid);
+    this.sweep();
+    const q = this.userByPublicId(party);
+    if (!q || !this.sameRealm(uid, q) || this.samePerson(uid, q)) throw new ServerError("not_found");
+    const g = this.generalOf(this.roomsWith(uid, q));
+    if (g) return g.room;
+    if (!this.directOk(uid, q)) throw new ServerError("no_thread");
+    const id = this.nextId("t");
+    (this.db.directThreads ??= {})[id] = { id, a: uid, b: q, createdAt: this.now };
+    return `dm:${id}`;
+  }
+
+  /**
+   * 2.17 (V122): two people (all their phones) of one realm, not one person, who share an appointment
+   * (one that had a room) ended within 12 months or still to come, a ride completed within 12 months,
+   * a contract between one's family and the other (active, or ended / replaced within 12 months), or a
+   * family. Twin of siosia_direct_ok.
+   */
+  private directOk(a: string, b: string): boolean {
+    if (!this.sameRealm(a, b) || this.samePerson(a, b)) return false;
+    const pa = new Set(this.personAccounts(a));
+    const pb = new Set(this.personAccounts(b));
+    const across = (x: string | null, y: string | null) => !!x && !!y && ((pa.has(x) && pb.has(y)) || (pb.has(x) && pa.has(y)));
+    const since = this.yearAgo();
+    if (
+      Object.values(this.db.appointments ?? {}).some(
+        (x) => x.providerId && x.answeredAt !== null && x.status !== "declined" && x.status !== "expired" && across(x.clientId, x.providerId) && (x.endedAt ?? this.endOf(x)) > since
+      )
+    )
+      return true;
+    if (Object.values(this.db.rides).some((r) => r.status === "completed" && (r.endedAt ?? 0) > since && across(r.riderId, r.driverId))) return true;
+    if (
+      Object.values(this.db.contracts ?? {}).some(
+        (c) => (c.status === "active" || ((c.status === "ended" || c.status === "replaced") && (c.endedAt ?? 0) > since)) && this.familyPeople(c.familyId).some((m) => across(c.providerId, m))
+      )
+    )
+      return true;
+    return [...pa].some((x) => [...pb].some((y) => this.sameFamily(x, y)));
+  }
+
+  /** 12 calendar months before now (SQL: now() - interval '12 months'). */
+  private yearAgo(): number {
+    const d = new Date(this.now);
+    d.setUTCMonth(d.getUTCMonth() - 12);
+    return d.getTime();
+  }
+
+  /**
+   * 2.17 (V121, V124): every room this account shares with that person now — its rides with them (the
+   * CURRENT driver), its appointments with them (roomOf's rule), the person's General threads. Family
+   * members are no party. Twin of siosia_rooms_with.
+   */
+  private roomsWith(uid: string, q: string): SharedRoom[] {
+    const out: SharedRoom[] = [];
+    for (const r of Object.values(this.db.rides))
+      if (r.driverId && ((r.riderId === uid && this.samePerson(r.driverId, q)) || (r.driverId === uid && this.samePerson(r.riderId, q))))
+        out.push({ room: `ride:${r.id}`, kind: "ride", rideId: r.id, appointmentId: null, directId: null, open: this.stillOpen(r.endedAt), at: r.scheduledFor ?? r.requestedAt });
+    for (const a of Object.values(this.db.appointments ?? {})) {
+      const info = this.roomOf(`appt:${a.id}`);
+      if (info && ((a.clientId === uid && this.samePerson(a.providerId, q)) || (a.providerId === uid && this.samePerson(a.clientId, q))))
+        out.push({ room: `appt:${a.id}`, kind: "appointment", rideId: null, appointmentId: a.id, directId: null, open: info.open, at: a.startsAt });
+    }
+    for (const t of Object.values(this.db.directThreads ?? {}))
+      if (
+        this.roomOf(`dm:${t.id}`) &&
+        this.sameRealm(t.a, uid) &&
+        ((this.samePerson(t.a, uid) && this.samePerson(t.b, q)) || (this.samePerson(t.b, uid) && this.samePerson(t.a, q)))
+      )
+        out.push({ room: `dm:${t.id}`, kind: "general", rideId: null, appointmentId: null, directId: t.id, open: true, at: t.createdAt });
+    return out;
+  }
+
+  /** The General thread written to: the oldest of the person's (several only after two people's phones became one). */
+  private generalOf(shared: SharedRoom[]): SharedRoom | null {
+    return shared.filter((s) => s.kind === "general").sort((x, y) => x.at - y.at || byId(x.room, y.room))[0] ?? null;
+  }
+
+  /**
+   * 2.17 part 2 (FR-388, FR-390, V128): what a topic shows beyond its messages — an appointment's booked
+   * end, the messages under it over all pages, its session updates and photos, and the thin event lines
+   * (requested with its note, accepted, each change proposed / accepted / declined with its note,
+   * cancelled with the reason, settled), oldest first. A ride: settled only. Twin of siosia_topic_events.
+   */
+  private topicExtras(s: SharedRoom, uid: string, count: number): Pick<ConversationTopic, "endsAt" | "count" | "updates" | "photos" | "events"> {
+    const a = s.appointmentId ? this.db.appointments?.[s.appointmentId] : null;
+    const r = s.rideId ? this.db.rides[s.rideId] : null;
+    const events: (ConversationEvent & { n: number })[] = [];
+    const side = (role: "client" | "provider"): "me" | "them" => ((role === "client" ? a?.clientId : a?.providerId) === uid ? "me" : "them");
+    if (a) {
+      events.push({ kind: "requested", at: a.requestedAt, by: side("client"), note: a.note ?? "", change: null, n: 1 });
+      if (a.answeredAt !== null && a.status !== "declined" && a.status !== "expired") events.push({ kind: "accepted", at: a.answeredAt, by: side("provider"), note: "", change: null, n: 2 });
+      for (const c of Object.values(this.db.changes ?? {}))
+        if (c.appointmentId === a.id && (c.status === "proposed" || c.status === "accepted" || c.status === "declined"))
+          events.push({
+            kind: "change",
+            at: c.answeredAt ?? c.createdAt,
+            by: c.proposedBy === uid ? "me" : "them",
+            note: c.note ?? "",
+            // (as stored when proposed — a length: the start then and the length it asks for, as siosia_propose_change)
+            change: { kind: c.kind, status: c.status, startsAt: c.startsAt ?? a.startsAt, durationMin: c.durationMin ?? a.durationMin, minutes: c.minutes ?? null },
+            n: 3
+          });
+      if (a.status === "cancelled")
+        events.push({
+          kind: "cancelled",
+          at: a.endedAt ?? a.startsAt,
+          by: a.cancelledBy === "system" || !a.cancelledBy ? "system" : side(a.cancelledBy),
+          note: a.cancelReason ?? "",
+          change: null,
+          n: 4
+        });
+      if (a.settledAt) events.push({ kind: "settled", at: a.settledAt, by: null, note: this.settleComment(a.settlementId), change: null, n: 5 });
+    } else if (r?.settledAt) events.push({ kind: "settled", at: r.settledAt, by: null, note: this.settleComment(r.settlementId), change: null, n: 5 });
+    const ups = a ? (this.db.updates ?? []).filter((u) => u.appointmentId === a.id) : [];
+    return {
+      endsAt: a ? this.endOf(a) : null,
+      count,
+      updates: ups.length,
+      photos: ups.filter((u) => !!u.photoPath).length,
+      events: events.sort((x, y) => x.at - y.at || x.n - y.n).map(({ n: _n, ...e }) => e)
+    };
+  }
+
+  /** Review of 2.17 (FR-390): the comment the other side answered a dobry Pancio with ("" = none). */
+  private settleComment(id: string | null | undefined): string {
+    return (id ? (this.db.settlements ?? []).find((s) => s.id === id)?.comment : null) ?? "";
+  }
+
+  /** V124: a topic's status chip (twin of siosia_topic_status); null for General. */
+  private topicStatus(s: SharedRoom): TopicStatus | null {
+    if (s.appointmentId) {
+      const a = this.db.appointments?.[s.appointmentId];
+      if (!a) return null;
+      if (a.status === "cancelled" || a.status === "declined" || a.status === "expired") return "cancelled";
+      if (a.status === "done" || this.now >= (a.endedAt ?? this.endOf(a))) return "done";
+      return this.now >= a.startsAt ? "now" : "planned";
+    }
+    if (s.rideId) {
+      const r = this.db.rides[s.rideId];
+      if (!r) return null;
+      if (r.status === "cancelled" || r.status === "expired") return "cancelled";
+      if (r.status === "completed") return "done";
+      return r.status === "accepted" || r.status === "arrived" || r.status === "in_progress" ? "now" : "planned";
+    }
+    return null;
+  }
+
+  /** What the event a General message is about reads like (a Messages topic); null without one. */
+  private aboutTopic(m: MessageRow): ChatTopic | null {
+    const a = m.aboutAppointment ? this.db.appointments?.[m.aboutAppointment] : null;
+    if (a) return { kind: "appt", serviceId: a.serviceId, at: a.startsAt };
+    const r = m.aboutRide ? this.db.rides[m.aboutRide] : null;
+    return r ? { kind: "ride", serviceId: null, at: r.scheduledFor ?? r.requestedAt } : null;
+  }
+
+  /**
+   * 2.17 (V126): account move / merge — `from`'s General threads become `into`'s; one between the two
+   * accounts goes; one `into` already has with the same account takes `from`'s messages (renamed room)
+   * and `from`'s copy goes. Twin of siosia_move_threads.
+   */
+  private moveThreads(from: string, into: string): void {
+    const all = this.db.directThreads;
+    if (!all) return;
+    for (const t of Object.values(all)) if ((t.a === from && t.b === into) || (t.a === into && t.b === from)) this.dropThread(t.id);
+    const mine = Object.values(all)
+      .filter((t) => t.a === from || t.b === from)
+      .sort((x, y) => x.createdAt - y.createdAt || byId(x.id, y.id));
+    for (const t of mine) {
+      const other = t.a === from ? t.b : t.a;
+      const keep = Object.values(all).find((x) => x.id !== t.id && ((x.a === into && x.b === other) || (x.a === other && x.b === into)));
+      if (!keep) {
+        if (t.a === from) t.a = into;
+        if (t.b === from) t.b = into;
+        continue;
+      }
+      for (const m of this.db.messages ?? [])
+        if (m.directId === t.id) {
+          m.directId = keep.id;
+          m.room = `dm:${keep.id}`;
+        }
+      for (const p of Object.values(this.db.chatPresence ?? {})) delete p[`dm:${t.id}`];
+      delete all[t.id];
+    }
+  }
+
+  /** A General thread goes with its messages (SQL: on delete cascade) and their reactions. */
+  private dropThread(id: string): void {
+    delete this.db.directThreads?.[id];
+    if (this.db.messages?.some((m) => m.directId === id)) {
+      this.db.messages = this.db.messages.filter((m) => m.directId !== id);
+      this.pruneReactions();
+    }
+  }
+
+  /** V126: General messages after 12 months; a thread left empty that long goes too (twin of siosia_retention). */
+  private sweepDirect(): void {
+    const since = this.yearAgo();
+    if (this.db.messages?.some((m) => m.directId && m.sentAt < since)) {
+      this.db.messages = this.db.messages.filter((m) => !(m.directId && m.sentAt < since));
+      this.pruneReactions();
+    }
+    for (const t of Object.values(this.db.directThreads ?? {}))
+      if (t.createdAt < since && !(this.db.messages ?? []).some((m) => m.directId === t.id)) delete this.db.directThreads![t.id];
   }
 
   // ---------- 2.5: session updates and heading home (FR-230–242, V54–V56) ----------
@@ -3249,14 +3698,21 @@ export class Engine {
       // and its old driver is no party any more (FR-223).
       const r = this.db.rides[id];
       if (!r || !r.driverId) return null;
-      return { parties: [r.riderId, r.driverId], open: this.stillOpen(r.endedAt), rideId: r.id, appointmentId: null };
+      return { parties: [r.riderId, r.driverId], open: this.stillOpen(r.endedAt), rideId: r.id, appointmentId: null, directId: null };
+    }
+    if (kind === "dm") {
+      // 2.17 (V121): a General thread of two people of one realm, both still there — always open.
+      // Review of 2.17: two accounts that became one person since (a thread with oneself) — none.
+      const t = this.db.directThreads?.[id];
+      if (!t || !this.sameRealm(t.a, t.b) || this.samePerson(t.a, t.b) || this.db.users[t.a]?.deleted || this.db.users[t.b]?.deleted) return null;
+      return { parties: [t.a, t.b], open: true, rideId: null, appointmentId: null, directId: t.id };
     }
     if (kind === "appt") {
       // Opens on acceptance: an answered one with a provider that was not declined (answeredAt
       // is set on accept and decline only; a withdrawn or expired request was never answered).
       const a = this.db.appointments?.[id];
       if (!a || !a.providerId || a.answeredAt === null || a.status === "declined" || a.status === "expired") return null;
-      return { parties: [a.clientId, a.providerId], open: this.stillOpen(a.endedAt), rideId: null, appointmentId: a.id };
+      return { parties: [a.clientId, a.providerId], open: this.stillOpen(a.endedAt), rideId: null, appointmentId: a.id, directId: null };
     }
     return null;
   }
@@ -3264,7 +3720,7 @@ export class Engine {
   /** The room for one of its parties (not_found for anyone else, or when there is no such room). */
   private room(room: string, uid: string): RoomInfo {
     const info = this.roomOf(room);
-    if (!info || !info.parties.includes(uid)) throw new ServerError("not_found");
+    if (!info || !this.roomOther(info, uid)) throw new ServerError("not_found");
     return info;
   }
 
@@ -3293,7 +3749,7 @@ export class Engine {
   }
 
   private messageView(m: MessageRow, viewer: string): ChatMessage {
-    return { id: m.id, room: m.room, mine: m.sender === viewer, text: m.text, sentAt: m.sentAt, readAt: m.readAt, reactions: this.reactionsOn({ messageId: m.id }, viewer) };
+    return { id: m.id, room: m.room, mine: this.mineIn(m, viewer), text: m.text, sentAt: m.sentAt, readAt: m.readAt, reactions: this.reactionsOn({ messageId: m.id }, viewer) };
   }
 
   // ---------- 2.12.3: reactions (FR-330–332) ----------
@@ -3346,15 +3802,21 @@ export class Engine {
     const info = this.room(m.room, uid);
     if (!info.open) throw new ServerError("illegal_transition");
     const first = this.setReaction(uid, { messageId: m.id }, emoji);
-    for (const p of info.parties) this.effects.notify.add(p);
-    if (first && m.sender !== uid && this.isMember(m.sender) && !this.driving(m.sender) && !this.inRoom(m.sender, m.room))
-      this.effects.push.push({
-        userId: m.sender,
-        kind: "reaction",
-        rideId: info.rideId,
-        appointmentId: info.appointmentId,
-        params: { sender: this.nick(uid), emoji: emoji!, text: m.text, room: m.room, messageId: m.id }
-      });
+    this.notifyRoom(info, info.parties[0], info.parties[1]);
+    // Review of 2.17 (FR-386, V121): a General message is its person's — every phone of them (of the
+    // thread's realm) is told, each unless driving or looking at it; and only on the first reaction of
+    // MY person (another phone of mine reacted already: nobody is told again). Twin of siosia_react_message.
+    const firstOfMine = !m.directId || !(this.db.reactions ?? []).some((r) => r.messageId === m.id && r.userId !== uid && this.samePerson(r.userId, uid));
+    if (first && firstOfMine && !this.mineIn(m, uid))
+      for (const to of m.directId ? this.threadAccounts(m.sender, uid) : [m.sender])
+        if (this.isMember(to) && !this.driving(to) && !this.inRoom(to, m.room))
+          this.effects.push.push({
+            userId: to,
+            kind: "reaction",
+            rideId: info.rideId,
+            appointmentId: info.appointmentId,
+            params: { sender: this.nick(uid), emoji: emoji!, text: m.text, room: m.room, messageId: m.id }
+          });
     return this.messageView(m, uid);
   }
 
@@ -3405,14 +3867,16 @@ export class Engine {
 
   /** The other party's messages in a room the viewer has not read yet. */
   private unreadIn(room: string, viewer: string): number {
-    return (this.db.messages ?? []).filter((m) => m.room === room && m.sender !== viewer && m.readAt === null).length;
+    return (this.db.messages ?? []).filter((m) => m.room === room && !this.mineIn(m, viewer) && m.readAt === null).length;
   }
 
-  /** 2.3: unread messages across every room I am a party to (the badge). */
+  /** 2.3: unread messages across every room I am a party to (the badge); 2.17: and the person's General threads. */
   private unreadChats(uid: string): number {
     let n = 0;
     for (const r of Object.values(this.db.rides)) if (r.driverId && (r.riderId === uid || r.driverId === uid)) n += this.unreadIn(`ride:${r.id}`, uid);
     for (const a of Object.values(this.db.appointments ?? {})) if ((a.clientId === uid || a.providerId === uid) && this.roomOf(`appt:${a.id}`)) n += this.unreadIn(`appt:${a.id}`, uid);
+    for (const t of Object.values(this.db.directThreads ?? {}))
+      if ((this.samePerson(t.a, uid) || this.samePerson(t.b, uid)) && this.sameRealm(t.a, uid) && this.roomOf(`dm:${t.id}`)) n += this.unreadIn(`dm:${t.id}`, uid);
     return n;
   }
 
@@ -4592,6 +5056,9 @@ export class Engine {
     }
     const c: ChangeRow = {
       ...draft,
+      // Review of 2.17 (twin of siosia_propose_change): a length is stored with the start as it is now and
+      // the length it asks for (a done one: its booked length) — what its event line shows later.
+      ...(draft.kind === "length" ? { startsAt: a.startsAt, durationMin: a.status === "done" ? a.durationMin : draft.minutes } : {}),
       id: this.nextId("c"),
       appointmentId: a.id,
       proposedBy: uid,

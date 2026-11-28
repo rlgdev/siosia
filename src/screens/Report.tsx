@@ -15,7 +15,7 @@ import { Money, Panel } from "../components/ui";
 import { addDays, weekOf } from "../core/time";
 import type { ReportSide, WeeklyReport } from "../core/types";
 import { useI18n } from "../i18n";
-import { useApp, useListsKey, useStore } from "../state/store";
+import { useApp, useListsKey, useStore, usePanelArg } from "../state/store";
 import { durationText, EntryIcon, localText } from "./Catalog";
 import { DueSection, WeekDueLines } from "./SettleUp";
 
@@ -24,6 +24,7 @@ const WEEKS_BACK = 52;
 export function ReportPanel() {
   const { t, locale } = useI18n();
   const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
   const tz = app.deployment?.timezone ?? "Europe/Warsaw";
   const current = weekOf(store.serverNow(), tz);
@@ -33,8 +34,8 @@ export function ReportPanel() {
   const [week, setWeek] = useState<string>(() =>
     kept?.week && /^\d{4}-\d{2}-\d{2}$/.test(kept.week) && kept.week <= current && kept.week >= addDays(current, -7 * WEEKS_BACK)
       ? weekOf(Date.parse(`${kept.week}T12:00:00Z`), tz)
-      : app.panelArg
-        ? weekOf(Date.parse(`${app.panelArg}T12:00:00Z`), tz)
+      : panelArg
+        ? weekOf(Date.parse(`${panelArg}T12:00:00Z`), tz)
         : current
   );
   const [scope, setScope] = useState<"me" | "family">(() => (kept?.scope === "family" ? "family" : "me"));

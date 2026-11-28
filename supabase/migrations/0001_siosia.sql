@@ -526,13 +526,64 @@ create table if not exists public.messages (
   sender         uuid not null,
   text           text not null check (char_length(text) between 1 and 500),
   sent_at        timestamptz not null default now(),
-  read_at        timestamptz,
-  check ((ride_id is null) <> (appointment_id is null)),
-  -- the room names the row it hangs on
-  check (room = case when ride_id is not null then 'ride:' || ride_id::text else 'appt:' || appointment_id::text end)
+  read_at        timestamptz
+  -- (2.17: the checks on what a message hangs on are below, rewritten for the General thread)
 );
 create index if not exists messages_room_idx on public.messages (room, sent_at);
 create index if not exists messages_unread_idx on public.messages (room, sender) where read_at is null;
+
+-- 2.17 (FR-382, V121): the General thread of two people ('dm:<id>') — one per pair of PERSONS (the
+-- phones of one master profile are one person: a thread stored with one phone is every phone's).
+-- a, b are accounts; the pair is unique in either order. Started by siosia_direct_room only between
+-- two people who share something (V122); RLS on, no grants (read through the functions).
+create table if not exists public.direct_threads (
+  id         uuid primary key default gen_random_uuid(),
+  a          uuid not null references auth.users (id) on delete cascade,
+  b          uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  check (a <> b)
+);
+create unique index if not exists direct_threads_pair_uq on public.direct_threads (least(a, b), greatest(a, b));
+create index if not exists direct_threads_b_idx on public.direct_threads (b);
+-- A message hangs on exactly one of a ride, an appointment or a General thread, and its room names
+-- it; a General message may carry an "about" tag — the event it answers after that event's own thread
+-- closed (FR-384). Rewritten idempotently: the 2.3 checks had no names (messages_check, …1).
+alter table public.messages add column if not exists direct_id uuid references public.direct_threads (id) on delete cascade;
+alter table public.messages add column if not exists about_appointment uuid references public.appointments (id) on delete set null;
+alter table public.messages add column if not exists about_ride uuid references public.rides (id) on delete set null;
+-- Review of 2.17: once the three named checks are there (an earlier run of this file), a re-run leaves
+-- them — no drop and re-add, which re-checked every message under an exclusive lock held to the end
+-- of the release script. A later change to one of them takes a new name.
+do $$
+declare c record;
+begin
+  if (select count(*) from pg_constraint
+       where conrelid = 'public.messages'::regclass and contype = 'c'
+         and conname in ('messages_target_check', 'messages_room_check', 'messages_about_check')) = 3 then
+    return;
+  end if;
+  for c in select conname from pg_constraint
+            where conrelid = 'public.messages'::regclass and contype = 'c'
+              and (conname in ('messages_target_check', 'messages_room_check', 'messages_about_check')
+                   or (pg_get_constraintdef(oid) like '%ride_id%' and pg_get_constraintdef(oid) like '%appointment_id%')) loop
+    execute format('alter table public.messages drop constraint %I', c.conname);
+  end loop;
+  alter table public.messages
+    add constraint messages_target_check check (num_nonnulls(ride_id, appointment_id, direct_id) = 1),
+    add constraint messages_room_check
+      check (room = case when ride_id is not null then 'ride:' || ride_id::text
+                         when appointment_id is not null then 'appt:' || appointment_id::text
+                         else 'dm:' || direct_id::text end),
+    add constraint messages_about_check
+      check (num_nonnulls(about_appointment, about_ride) = 0 or (direct_id is not null and num_nonnulls(about_appointment, about_ride) = 1));
+end $$;
+create index if not exists messages_direct_idx on public.messages (direct_id) where direct_id is not null;
+-- Review of 2.17: the foreign keys a deleted ride or appointment follows (retention) — no scan of
+-- messages per deleted row.
+create index if not exists messages_about_appt_idx on public.messages (about_appointment) where about_appointment is not null;
+create index if not exists messages_about_ride_idx on public.messages (about_ride) where about_ride is not null;
+create index if not exists messages_ride_idx on public.messages (ride_id) where ride_id is not null;
+create index if not exists messages_appt_idx on public.messages (appointment_id) where appointment_id is not null;
 
 -- Chat presence (FR-222, V48, V49): when a party last had a room's thread open and visible. The
 -- app marks it on every siosia_chat(room, true) — on opening and every 20 s while visible — and a
@@ -821,6 +872,7 @@ alter table public.appointment_kids enable row level security;
 alter table public.kid_ratings enable row level security;
 alter table public.messages enable row level security;
 alter table public.chat_presence enable row level security;
+alter table public.direct_threads enable row level security; -- 2.17
 alter table public.appointment_updates enable row level security;
 alter table public.reactions enable row level security; -- 2.12.3
 alter table public.families enable row level security;
@@ -842,6 +894,7 @@ revoke all on public.app_config, public.app_secrets, public.profiles, public.veh
               public.master_profiles, public.account_transfers, public.push_subscriptions, public.push_outbox,
               public.appointments, public.appointment_series,
               public.kids, public.appointment_kids, public.kid_ratings, public.messages, public.chat_presence,
+              public.direct_threads,
               public.appointment_updates, public.reactions,
               public.families, public.family_members, public.family_invites, public.contracts,
               public.member_invites, public.notifications, public.settlements, public.settlement_items,
@@ -1060,6 +1113,21 @@ returns boolean language sql stable security definer set search_path = public as
   select siosia_sandbox(p_a) = siosia_sandbox(p_b);
 $$;
 
+-- 2.9 (V72): the phones of one master profile are one person (contracts, family invitations).
+create or replace function public.siosia_same_person(p_a uuid, p_b uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce(p_a = p_b or exists (
+    select 1 from profiles x join profiles y on y.master_id = x.master_id
+     where x.user_id = p_a and y.user_id = p_b and x.master_id is not null and not x.deleted and not y.deleted), false);
+$$;
+
+-- 2.17 (V121): a message is the viewer's own — in a ride's or an appointment's room when this account
+-- sent it, in a General thread (p_direct) when any phone of the viewer did (the thread is the person's).
+create or replace function public.siosia_mine(p_sender uuid, p_viewer uuid, p_direct uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select p_sender = p_viewer or (p_direct is not null and siosia_same_person(p_sender, p_viewer));
+$$;
+
 -- 2.6 (FR-250): a person's family (null without one), everyone in it (just the person without one,
 -- first joined first), whether two people share one, and who sees an appointment (FR-254).
 create or replace function public.siosia_family_of(p_user uuid)
@@ -1193,20 +1261,27 @@ returns jsonb language sql stable security definer set search_path = public as $
 $$;
 
 -- Chat (FR-224): the other party's messages in a room the viewer has not read yet.
+-- 2.17: in a General thread the viewer's other phones' messages are theirs too (siosia_mine).
 create or replace function public.siosia_unread(p_room text, p_viewer uuid)
 returns int language sql stable security definer set search_path = public as $$
-  select count(*)::int from messages m where m.room = p_room and m.sender <> p_viewer and m.read_at is null;
+  select count(*)::int from messages m where m.room = p_room and not siosia_mine(m.sender, p_viewer, m.direct_id) and m.read_at is null;
 $$;
 
--- Unread messages across every room the user is a party to (MyState.unreadChats, the S1 badge).
+-- Unread messages across every room the user is a party to (MyState.unreadChats, the S1 badge);
+-- 2.17: the General threads of the person too (siosia_room's rules: same realm, nobody deleted).
 create or replace function public.siosia_unread_total(p_user uuid)
 returns int language sql stable security definer set search_path = public as $$
   select count(*)::int from messages m
     left join rides r on r.id = m.ride_id
     left join appointments a on a.id = m.appointment_id
-   where m.read_at is null and m.sender <> p_user
+    left join direct_threads t on t.id = m.direct_id
+   where m.read_at is null and not siosia_mine(m.sender, p_user, m.direct_id)
      and ((r.id is not null and r.driver_id is not null and (r.rider_id = p_user or r.driver_id = p_user))
-          or (a.id is not null and (a.client_id = p_user or a.provider_id = p_user)));
+          or (a.id is not null and (a.client_id = p_user or a.provider_id = p_user))
+          -- (review of 2.17: not between two phones of one person, nor for a phone of another realm)
+          or (t.id is not null and (siosia_same_person(t.a, p_user) or siosia_same_person(t.b, p_user))
+              and siosia_same_realm(t.a, t.b) and siosia_same_realm(t.a, p_user) and not siosia_same_person(t.a, t.b)
+              and not exists (select 1 from profiles p where p.user_id in (t.a, t.b) and p.deleted)));
 $$;
 
 -- 2.12.3 (FR-330): the reactions on a message or an update as one viewer sees them — per emoji in
@@ -1230,7 +1305,7 @@ end $$;
 -- ChatMessage as one party sees it (FR-224: readAt tells a sender their message was read).
 create or replace function public.siosia_message_json(m public.messages, p_viewer uuid)
 returns jsonb language sql stable set search_path = public as $$
-  select jsonb_build_object('id', m.id, 'room', m.room, 'mine', m.sender = p_viewer, 'text', m.text,
+  select jsonb_build_object('id', m.id, 'room', m.room, 'mine', siosia_mine(m.sender, p_viewer, m.direct_id), 'text', m.text,
                             'sentAt', siosia_ms(m.sent_at), 'readAt', siosia_ms(m.read_at),
                             'reactions', siosia_reactions_json(m.id, null, p_viewer));
 $$;
@@ -2179,15 +2254,8 @@ returns boolean language sql stable security definer set search_path = public as
       from profiles p where p.user_id = p_user), true);
 $$;
 
--- 2.9 (V72): the phones of one master profile are one person (contracts, family invitations), and
--- every phone (account) of a person — the master profile's members, else just them.
-create or replace function public.siosia_same_person(p_a uuid, p_b uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select coalesce(p_a = p_b or exists (
-    select 1 from profiles x join profiles y on y.master_id = x.master_id
-     where x.user_id = p_a and y.user_id = p_b and x.master_id is not null and not x.deleted and not y.deleted), false);
-$$;
-
+-- 2.9 (V72): every phone (account) of a person — the master profile's members, else just them.
+-- (siosia_same_person, its pair, is defined with the realm helpers: 2.17's chat helpers use it early.)
 create or replace function public.siosia_person_accounts(p_user uuid)
 returns uuid[] language sql stable security definer set search_path = public as $$
   select array(select p_user union
@@ -2275,7 +2343,7 @@ returns jsonb language sql stable security definer set search_path = public as $
     'membershipMode', membership_mode,
     -- What this database can do beyond 2.12.1: the app turns those parts on only then (V89).
     'features', jsonb_build_array('customPrice', 'reactions', 'changes', 'pastMoves', 'chats', 'settleCheck', 'settlePeriod', 'paidUndo',
-                                'familyPreview', 'contractPreview'))
+                                'familyPreview', 'contractPreview', 'conversations', 'direct', 'historyPages'))
   from app_config where id = 1;
 $$;
 
@@ -2380,7 +2448,7 @@ $$;
 drop function if exists public.siosia_join_master(text, text, text);
 create or replace function public.siosia_join_master(p_token text, p_device text, p_language text, p_replace boolean)
 returns jsonb language plpgsql security definer set search_path = public, extensions as $$
-declare v_uid uuid := auth.uid(); m master_profiles;
+declare v_uid uuid := auth.uid(); m master_profiles; v_old text; v_had boolean; v_keep uuid;
 begin
   if v_uid is null then return siosia_err('forbidden'); end if;
   if siosia_anon_blocked() then return siosia_err('sign_in_required'); end if; -- 2.12 (V86)
@@ -2419,6 +2487,18 @@ begin
     return siosia_err('has_profile');
   end if;
   perform siosia_go_offline(v_uid);
+  -- Review of 2.17 (V126): a phone that becomes another person leaves its General threads with the
+  -- person it was — another phone of its old master profile takes them (siosia_move_threads); with no
+  -- such phone (a profile of its own, or the last phone) they go, as when a profile is deleted. Never
+  -- does the new person's other phones read what this account wrote as someone else.
+  select p.master_id, true into v_old, v_had from profiles p where p.user_id = v_uid and not p.deleted;
+  if coalesce(v_had, false) and v_old is distinct from m.id then
+    select p.user_id into v_keep from profiles p
+     where v_old is not null and p.master_id = v_old and p.user_id <> v_uid and not p.deleted and siosia_member_ok(p.user_id)
+     order by p.created_at, p.user_id limit 1;
+    if v_keep is not null then perform siosia_move_threads(v_uid, v_keep);
+    else delete from direct_threads d where v_uid in (d.a, d.b); end if;
+  end if;
   if siosia_device_room(v_uid, p_device) then
     insert into memberships (user_id, device_id, via_master) values (v_uid, p_device, m.id)
     on conflict (user_id, device_id) do update
@@ -2544,6 +2624,7 @@ begin
   update kids set owner_id = v_uid where owner_id = v_old;
   update kid_ratings set from_user = v_uid where from_user = v_old;
   update messages set sender = v_uid where sender = v_old;
+  perform siosia_move_threads(v_old, v_uid); -- 2.17 (V126): the General threads, duplicates joined
   update appointment_updates set author = v_uid where author = v_old; -- 2.5 (FR-235)
   -- 2.12.3: the reactions too; on an item both reacted to, the new account's stays.
   delete from reactions o using reactions n where o.user_id = v_old and n.user_id = v_uid and n.message_id = o.message_id;
@@ -2803,6 +2884,7 @@ begin
   perform siosia_drop_photo_objects(v_uid);
   delete from kids where owner_id = v_uid;
   delete from messages where sender = v_uid;
+  delete from direct_threads d where v_uid in (d.a, d.b); -- 2.17 (V126): my General threads, their messages by cascade
   delete from appointment_updates where author = v_uid; -- 2.5 (FR-235): my updates and their photos (dropped above)
   delete from reactions where user_id = v_uid; -- 2.12.3: mine (those on my messages and updates went with them)
   delete from chat_presence where user_id = v_uid;
@@ -4398,6 +4480,44 @@ begin
     ) t), '[]'::jsonb));
 end $$;
 
+-- 2.17 part 2 (FR-392, V129): History in pages — the same items as siosia_timeline (finished
+-- appointments I see, my finished rides), newest first: the newest p_limit (default 50, 1–200) dated
+-- before p_before (ms, as the app got them; null = the newest), never split inside one millisecond,
+-- and `more` when older ones exist. Twin of Engine.timelinePage.
+create or replace function public.siosia_history_keys(p_uid uuid, p_before timestamptz)
+returns table (kind text, id uuid, at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select 'appointment'::text, x.id, date_trunc('milliseconds', x.starts_at)
+    from appointments x
+   where siosia_sees(p_uid, x) and x.status in ('done', 'declined', 'cancelled', 'expired')
+     and (p_before is null or date_trunc('milliseconds', x.starts_at) < p_before)
+  union all
+  select 'ride'::text, r.id, date_trunc('milliseconds', coalesce(r.scheduled_for, r.requested_at))
+    from rides r
+   where (r.rider_id = p_uid or r.driver_id = p_uid) and r.status in ('completed', 'cancelled', 'expired')
+     and (p_before is null or date_trunc('milliseconds', coalesce(r.scheduled_for, r.requested_at)) < p_before);
+$$;
+
+create or replace function public.siosia_timeline_page(p_before timestamptz, p_limit int)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_err text := siosia_guard(false); v_uid uuid := auth.uid();
+  v_lim int := least(greatest(coalesce(p_limit, 50), 1), 200); v_edge timestamptz;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  select min(k.at) into v_edge from (select h.at from siosia_history_keys(v_uid, p_before) h order by h.at desc, h.kind, h.id limit v_lim) k;
+  return siosia_ok(jsonb_build_object(
+    'more', v_edge is not null and exists (select 1 from siosia_history_keys(v_uid, v_edge)),
+    'items', coalesce((
+      select jsonb_agg(case when h.kind = 'appointment'
+                              then jsonb_build_object('kind', 'appointment', 'at', siosia_ms(h.at),
+                                                      'appointment', (select siosia_appointment_json(a, v_uid) from appointments a where a.id = h.id))
+                            else jsonb_build_object('kind', 'ride', 'at', siosia_ms(h.at),
+                                                    'ride', (select siosia_ride_json(r, v_uid) from rides r where r.id = h.id)) end
+                       order by h.at desc, h.kind, h.id)
+        from siosia_history_keys(v_uid, p_before) h
+       where v_edge is not null and h.at >= v_edge), '[]'::jsonb)));
+end $$;
+
 -- Services I offer (FR-093): enabled "time" entries only; a master profile's preset cannot change here.
 create or replace function public.siosia_set_offers(p_ids text[])
 returns jsonb language plpgsql security definer set search_path = public as $$
@@ -4531,6 +4651,11 @@ begin
   delete from account_transfers where expires_at < now();
   -- 2.3: presence matters for 45 s; a day-old mark is noise.
   delete from chat_presence where seen_at < now() - interval '1 day';
+  -- 2.17 (V126): General messages after 12 months, like the rooms that go with their event; a thread
+  -- left empty that long goes too (starting a new one asks the rules again, V122).
+  delete from messages where direct_id is not null and sent_at < now() - interval '12 months';
+  delete from direct_threads t where t.created_at < now() - interval '12 months'
+     and not exists (select 1 from messages m where m.direct_id = t.id);
   -- 2.6: answered invitations and finished contracts after 12 months.
   delete from family_invites where status <> 'pending' and coalesce(answered_at, created_at) < now() - interval '12 months';
   delete from member_invites where coalesce(used_at, expires_at) < now() - interval '12 months'; -- 2.8
@@ -4818,26 +4943,67 @@ end $$;
 -- and the CURRENT driver — a re-dispatched driver is no party any more), 'appt:<id>' once accepted
 -- (client and provider: an answered one that was not declined). Open while live and for 24 h
 -- after the end (FR-223). No row for anything else.
+-- 2.17 (FR-382, V121): 'dm:<id>' — a General thread whose two people are in the same realm and both
+-- still there; always open (no 24 h window). Its parties are PEOPLE: party_a / party_b are the
+-- accounts stored, and every phone of each is a party (siosia_room_other). The return type grew
+-- direct_id: dropped first (a re-run recreates it the same).
+drop function if exists public.siosia_room(text);
 create or replace function public.siosia_room(p_room text)
-returns table (ride_id uuid, appointment_id uuid, party_a uuid, party_b uuid, open boolean)
+returns table (ride_id uuid, appointment_id uuid, direct_id uuid, party_a uuid, party_b uuid, open boolean)
 language plpgsql stable security definer set search_path = public as $$
-declare v_id uuid; r rides; a appointments;
+declare v_id uuid; r rides; a appointments; t direct_threads;
 begin
   -- The id in lower case only, as the rows name their room (messages.room): an upper-case spelling
   -- is no room — not_found, as in the engine, never a check violation on insert.
-  if coalesce(p_room, '') !~ '^(ride|appt):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then return; end if;
-  v_id := substr(p_room, 6)::uuid;
+  if coalesce(p_room, '') !~ '^(ride|appt|dm):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then return; end if;
+  v_id := split_part(p_room, ':', 2)::uuid;
   if p_room like 'ride:%' then
     select * into r from rides where id = v_id and driver_id is not null;
     if r.id is null then return; end if;
-    return query select r.id, null::uuid, r.rider_id, r.driver_id,
+    return query select r.id, null::uuid, null::uuid, r.rider_id, r.driver_id,
                         r.ended_at is null or now() <= r.ended_at + interval '24 hours';
-  else
+  elsif p_room like 'appt:%' then
     select * into a from appointments
      where id = v_id and provider_id is not null and answered_at is not null and status not in ('declined', 'expired');
     if a.id is null then return; end if;
-    return query select null::uuid, a.id, a.client_id, a.provider_id,
+    return query select null::uuid, a.id, null::uuid, a.client_id, a.provider_id,
                         a.ended_at is null or now() <= a.ended_at + interval '24 hours';
+  else
+    select * into t from direct_threads where id = v_id;
+    -- (review of 2.17: two accounts that became one person since — a thread with oneself — is none)
+    if t.id is null or not siosia_same_realm(t.a, t.b) or siosia_same_person(t.a, t.b)
+       or exists (select 1 from profiles p where p.user_id in (t.a, t.b) and p.deleted) then
+      return;
+    end if;
+    return query select null::uuid, null::uuid, t.id, t.a, t.b, true;
+  end if;
+end $$;
+
+-- 2.17 (V121): the other side of a room for p_uid — the other party's account — or null when p_uid is
+-- none of its parties. A ride's or an appointment's room: exactly its two accounts (a re-dispatched
+-- driver, a family member: null). A General thread (p_direct): any phone of either person in the
+-- thread's realm (review of 2.17, V66: a master profile's test phone never reads a real thread).
+create or replace function public.siosia_room_other(p_uid uuid, p_a uuid, p_b uuid, p_direct uuid)
+returns uuid language sql stable security definer set search_path = public as $$
+  select case when p_uid is null or p_a is null then null
+              when p_direct is null then case when p_uid = p_a then p_b when p_uid = p_b then p_a end
+              when not siosia_same_realm(p_uid, p_a) then null
+              when siosia_same_person(p_uid, p_a) then p_b
+              when siosia_same_person(p_uid, p_b) then p_a end;
+$$;
+
+-- 2.17: who refetches when a room changes — its two accounts; for a General thread every phone of both.
+create or replace function public.siosia_notify_room(p_a uuid, p_b uuid, p_direct uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare x uuid;
+begin
+  if p_direct is null then
+    perform siosia_notify(p_a);
+    perform siosia_notify(p_b);
+  else
+    for x in select distinct u from unnest(siosia_person_accounts(p_a) || siosia_person_accounts(p_b)) u loop
+      perform siosia_notify(x);
+    end loop;
   end if;
 end $$;
 
@@ -4850,8 +5016,14 @@ begin
      or not siosia_member_ok(p_user) then
     return;
   end if;
+  -- 2.17 (FR-386): a General message about an event names its service in the recipient's language.
   insert into push_outbox (user_id, kind, ride_id, appointment_id, params, lang, tz)
-  values (p_user, 'chat_message', p_ride, p_appt, coalesce(p_params, '{}'::jsonb),
+  values (p_user, 'chat_message', p_ride, p_appt,
+          coalesce(p_params, '{}'::jsonb)
+            || case when p_params ? 'serviceId'
+                    then jsonb_build_object('service', siosia_service_name(p_params ->> 'serviceId',
+                                                                           coalesce((select language from profiles where user_id = p_user), 'en')))
+                    else '{}'::jsonb end,
           coalesce((select language from profiles where user_id = p_user), 'en'),
           coalesce((select timezone from app_config where id = 1), 'Europe/Warsaw'));
   perform siosia_kick_push();
@@ -4869,22 +5041,20 @@ begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
   select * into rm from siosia_room(p_room);
-  if rm.party_a is null or (v_uid is distinct from rm.party_a and v_uid is distinct from rm.party_b) then
-    return siosia_err('not_found');
-  end if;
-  v_other := case when rm.party_a = v_uid then rm.party_b else rm.party_a end;
+  v_other := siosia_room_other(v_uid, rm.party_a, rm.party_b, rm.direct_id); -- 2.17: dm rooms too
+  if v_other is null then return siosia_err('not_found'); end if;
   if coalesce(p_mark_read, false) then
     insert into chat_presence (user_id, room, seen_at) values (v_uid, p_room, now())
     on conflict (user_id, room) do update set seen_at = now();
-    update messages set read_at = now() where room = p_room and sender <> v_uid and read_at is null;
-    if found then
-      perform siosia_notify(v_other);
-      perform siosia_notify(v_uid);
-    end if;
+    update messages set read_at = now()
+     where room = p_room and not siosia_mine(sender, v_uid, direct_id) and read_at is null;
+    if found then perform siosia_notify_room(v_other, v_uid, rm.direct_id); end if;
   end if;
   return siosia_ok(jsonb_build_object(
     'room', p_room,
     'other', siosia_party_for(v_other, true),
+    -- 2.17 (FR-391): whose conversation the room belongs to (their public id; null once gone)
+    'party', (select pr.public_id from profiles pr where pr.user_id = v_other and not pr.deleted),
     'messages', coalesce((select jsonb_agg(siosia_message_json(m, v_uid) order by m.sent_at, m.id)
                             from messages m where m.room = p_room), '[]'::jsonb),
     'open', rm.open,
@@ -4897,38 +5067,66 @@ end $$;
 -- (realtime); one notification to the other party — unless they are driving right now, or have
 -- the thread open (seen in the room within 45 s — FR-222, V48). The notification carries the whole
 -- text; the sender (push-text) cuts it to the first words.
-create or replace function public.siosia_send_message(p_room text, p_text text)
+-- 2.17 (FR-384, V123): p_about tags a General message ('dm:' rooms only) with the event it answers —
+-- 'appt:<id>' / 'ride:<id>', a room the sender (this account) and the other person are the parties of
+-- now; anything else is bad_input. A General thread is never read-only; its notification goes to every
+-- phone of the other person (each unless driving or looking at it) and names the event it is about.
+-- The two-argument function stays for cached apps (no defaults: one overload per call, as settle_up).
+create or replace function public.siosia_send_message(p_room text, p_text text, p_about text)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); rm record; v_other uuid;
-  v_text text := btrim(coalesce(p_text, ''), E' \t\n\r\f' || chr(11)); m messages;
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); rm record; ab record; v_other uuid; v_to uuid;
+  v_text text := btrim(coalesce(p_text, ''), E' \t\n\r\f' || chr(11)); m messages; v_params jsonb;
+  v_about_appt uuid; v_about_ride uuid; a appointments; r rides;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
   select * into rm from siosia_room(p_room);
-  if rm.party_a is null or (v_uid is distinct from rm.party_a and v_uid is distinct from rm.party_b) then
-    return siosia_err('not_found');
-  end if;
+  v_other := siosia_room_other(v_uid, rm.party_a, rm.party_b, rm.direct_id);
+  if v_other is null then return siosia_err('not_found'); end if;
   if not rm.open then return siosia_err('illegal_transition'); end if;
   if char_length(v_text) not between 1 and 500 then return siosia_err('bad_input'); end if;
+  if p_about is not null then
+    if rm.direct_id is null or p_about !~ '^(ride|appt):' then return siosia_err('bad_input'); end if;
+    select * into ab from siosia_room(p_about);
+    if ab.party_a is null or ab.direct_id is not null
+       or not siosia_same_person(siosia_room_other(v_uid, ab.party_a, ab.party_b, null), v_other) then
+      return siosia_err('bad_input');
+    end if;
+    v_about_appt := ab.appointment_id;
+    v_about_ride := ab.ride_id;
+  end if;
   if (select count(*) from messages where room = p_room and sender = v_uid and sent_at > now() - interval '10 minutes') >= 30 then
     return siosia_err('too_many');
   end if;
-  v_other := case when rm.party_a = v_uid then rm.party_b else rm.party_a end;
-  insert into messages (room, ride_id, appointment_id, sender, text)
-  values (p_room, rm.ride_id, rm.appointment_id, v_uid, v_text) returning * into m;
-  perform siosia_notify(v_other);
-  perform siosia_notify(v_uid); -- my other tabs
+  insert into messages (room, ride_id, appointment_id, direct_id, sender, text, about_appointment, about_ride)
+  values (p_room, rm.ride_id, rm.appointment_id, rm.direct_id, v_uid, v_text, v_about_appt, v_about_ride) returning * into m;
+  perform siosia_notify_room(v_other, v_uid, rm.direct_id); -- both parties, my other tabs (and phones)
+  v_params := jsonb_build_object('sender', siosia_nick(v_uid), 'text', v_text, 'room', p_room, 'messageId', m.id);
+  if v_about_appt is not null then
+    select * into a from appointments where id = v_about_appt;
+    v_params := v_params || jsonb_build_object('aboutKind', 'appt', 'serviceId', a.service_id, 'at', a.starts_at);
+  elsif v_about_ride is not null then
+    select * into r from rides where id = v_about_ride;
+    v_params := v_params || jsonb_build_object('aboutKind', 'ride', 'at', coalesce(r.scheduled_for, r.requested_at));
+  end if;
   -- No phone at the wheel: a driver with a ride under way reads it in the thread later. Someone
   -- looking at the thread right now sees it land live and needs no notification either.
-  if not exists (select 1 from rides x where x.driver_id = v_other and x.status = 'in_progress')
-     and not exists (select 1 from chat_presence c where c.user_id = v_other and c.room = p_room
-                      and c.seen_at > now() - interval '45 seconds') then
-    perform siosia_push_chat(v_other, rm.ride_id, rm.appointment_id,
-                             jsonb_build_object('sender', siosia_nick(v_uid), 'text', v_text, 'room', p_room,
-                                                'messageId', m.id));
-  end if;
+  -- (review of 2.17, V66: a General thread's phones of the thread's realm only)
+  for v_to in select x from unnest(case when rm.direct_id is null then array[v_other] else siosia_person_accounts(v_other) end) x
+               where rm.direct_id is null or siosia_same_realm(x, v_uid) loop
+    if not exists (select 1 from rides x where x.driver_id = v_to and x.status = 'in_progress')
+       and not exists (select 1 from chat_presence c where c.user_id = v_to and c.room = p_room
+                        and c.seen_at > now() - interval '45 seconds') then
+      perform siosia_push_chat(v_to, rm.ride_id, rm.appointment_id, v_params);
+    end if;
+  end loop;
   return siosia_ok(siosia_message_json(m, v_uid));
 end $$;
+
+create or replace function public.siosia_send_message(p_room text, p_text text)
+returns jsonb language sql security definer set search_path = public as $$
+  select siosia_send_message(p_room, p_text, null::text);
+$$;
 
 -- 2.15 (FR-349, V99): the Messages list — the rooms I am a party to now (siosia_room's rules: a
 -- re-dispatched driver is none, a family member never is) that have at least one message, grouped by
@@ -4936,6 +5134,9 @@ end $$;
 -- people. Each person: their public id as seen in their newest room (never a user id), the party
 -- with their photo, the unread sum, the last message, and every room newest first with what it is
 -- about (an appointment's service and start, a ride's booked or request time). Twin of Engine.chats.
+-- 2.17 (FR-387, V125): with the General threads too — room 'dm:<id>', topic kind 'general' (at = when
+-- the thread began); the last line of a General message about an event names that event's topic.
+-- The 2.15 shape is kept, so a cached app still lists the person.
 create or replace function public.siosia_chats()
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_err text := siosia_guard(true); v_uid uuid := auth.uid();
@@ -4957,13 +5158,23 @@ begin
         from appointments a
        where a.provider_id is not null and a.answered_at is not null and a.status not in ('declined', 'expired')
          and (a.client_id = v_uid or a.provider_id = v_uid)
+      union all
+      select 'dm:' || t.id::text, 'general', null, t.created_at,
+             case when siosia_same_person(t.a, v_uid) then t.b else t.a end, true
+        from direct_threads t
+       where (siosia_same_person(t.a, v_uid) or siosia_same_person(t.b, v_uid))
+         and siosia_same_realm(t.a, v_uid) -- (review of 2.17, V66)
+         and exists (select 1 from siosia_room('dm:' || t.id::text))
     ), rooms as (
-      select x.*, l.text as last_text, l.sent_at as last_at, l.sender = v_uid as last_mine, l.id as last_id,
-             (select count(*) from messages u where u.room = x.room and u.sender <> v_uid and u.read_at is null)::int as unread,
+      select x.*, l.text as last_text, l.sent_at as last_at, siosia_mine(l.sender, v_uid, l.direct_id) as last_mine, l.id as last_id,
+             coalesce(siosia_about_topic(l.about_appointment, l.about_ride),
+                      jsonb_build_object('kind', x.kind, 'serviceId', x.service_id, 'at', siosia_ms(x.event_at))) as last_topic,
+             (select count(*) from messages u where u.room = x.room and not siosia_mine(u.sender, v_uid, u.direct_id) and u.read_at is null)::int as unread,
              coalesce((select p.master_id::text from profiles p where p.user_id = x.other and not p.deleted and p.master_id is not null),
                       x.other::text) as person
         from mine x
-        join lateral (select m.text, m.sent_at, m.sender, m.id from messages m where m.room = x.room
+        join lateral (select m.text, m.sent_at, m.sender, m.id, m.direct_id, m.about_appointment, m.about_ride
+                        from messages m where m.room = x.room
                        order by m.sent_at desc, m.id desc limit 1) l on true
     ), ranked as (
       select r.*, row_number() over (partition by r.person order by r.last_at desc, r.last_id desc) as n from rooms r
@@ -4976,7 +5187,7 @@ begin
              'other', siosia_party_for(pp.other, true),
              'unread', (select sum(k.unread)::int from ranked k where k.person = pp.person),
              'last', (select jsonb_build_object('text', k.last_text, 'at', siosia_ms(k.last_at), 'mine', k.last_mine, 'room', k.room,
-                                                'topic', jsonb_build_object('kind', k.kind, 'serviceId', k.service_id, 'at', siosia_ms(k.event_at)))
+                                                'topic', k.last_topic)
                         from ranked k where k.person = pp.person and k.n = 1),
              'rooms', (select jsonb_agg(jsonb_build_object('room', k.room, 'at', siosia_ms(k.last_at), 'unread', k.unread, 'open', k.open,
                                                            'topic', jsonb_build_object('kind', k.kind, 'serviceId', k.service_id, 'at', siosia_ms(k.event_at)))
@@ -4984,6 +5195,318 @@ begin
                          from ranked k where k.person = pp.person))
            order by pp.last_at desc, pp.last_id desc)
       from people pp), '[]'::jsonb));
+end $$;
+
+-- ---------------------------------------------------------------------------------------------
+-- Siosia 2.17: one conversation per person (siosia-spec-v2.0.md "Amendment 2.17", SPEC.md
+-- V121–V126). Twin of the Engine's conversation / directRoom / sendMessage(about).
+-- ---------------------------------------------------------------------------------------------
+
+-- What an event a General message is about reads like ({kind, serviceId, at}, as a Messages topic);
+-- null without one (or once the event is gone: the tag is set null with it).
+create or replace function public.siosia_about_topic(p_appt uuid, p_ride uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case when p_appt is not null then
+                (select jsonb_build_object('kind', 'appt', 'serviceId', a.service_id, 'at', siosia_ms(a.starts_at))
+                   from appointments a where a.id = p_appt)
+              when p_ride is not null then
+                (select jsonb_build_object('kind', 'ride', 'serviceId', null, 'at', siosia_ms(coalesce(r.scheduled_for, r.requested_at)))
+                   from rides r where r.id = p_ride)
+         end;
+$$;
+
+-- V122: who may START a General thread — two people (all their phones) of the same realm, not one
+-- person, who share an appointment (one that had a room: accepted, not declined or expired) that
+-- ended within 12 months or is still to come, a ride COMPLETED within 12 months (one driven by
+-- someone else, or given back, does not count), a contract between one's family and the other (active,
+-- or ended / replaced within 12 months), or a family. Twin of Engine.directOk.
+create or replace function public.siosia_direct_ok(p_a uuid, p_b uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  with pa as (select unnest(siosia_person_accounts(p_a)) as u), pb as (select unnest(siosia_person_accounts(p_b)) as u)
+  select siosia_same_realm(p_a, p_b) and not siosia_same_person(p_a, p_b) and (
+    exists (select 1 from appointments x
+             where x.provider_id is not null and x.answered_at is not null and x.status not in ('declined', 'expired')
+               and ((x.client_id in (select u from pa) and x.provider_id in (select u from pb))
+                    or (x.client_id in (select u from pb) and x.provider_id in (select u from pa)))
+               and coalesce(x.ended_at, x.starts_at + make_interval(mins => x.duration_min)) > now() - interval '12 months')
+    or exists (select 1 from rides r
+                where r.status = 'completed' and r.ended_at > now() - interval '12 months'
+                  and ((r.rider_id in (select u from pa) and r.driver_id in (select u from pb))
+                       or (r.rider_id in (select u from pb) and r.driver_id in (select u from pa))))
+    or exists (select 1 from contracts c join family_members m on m.family_id = c.family_id
+                where (c.status = 'active' or (c.status in ('ended', 'replaced') and c.ended_at > now() - interval '12 months'))
+                  and ((c.provider_id in (select u from pa) and m.user_id in (select u from pb))
+                       or (c.provider_id in (select u from pb) and m.user_id in (select u from pa))))
+    or exists (select 1 from family_members x join family_members y on y.family_id = x.family_id
+                where x.user_id in (select u from pa) and y.user_id in (select u from pb)));
+$$;
+
+-- V121, V124: every room this account shares with that person now — its rides with them (the CURRENT
+-- driver only), its appointments with them (siosia_room's rule), and the person's General threads
+-- (any phone of either; several only after phones of two accounts became one person — the oldest is
+-- the one written to). `at` = the event's start (a ride: booked, else requested), a thread's start.
+-- Family members are no party: nothing of their family's rooms comes here.
+create or replace function public.siosia_rooms_with(p_uid uuid, p_q uuid)
+returns table (room text, kind text, ride_id uuid, appointment_id uuid, direct_id uuid, open boolean, at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select 'ride:' || r.id::text, 'ride', r.id, null::uuid, null::uuid,
+         r.ended_at is null or now() <= r.ended_at + interval '24 hours', coalesce(r.scheduled_for, r.requested_at)
+    from rides r
+   where r.driver_id is not null
+     and ((r.rider_id = p_uid and siosia_same_person(r.driver_id, p_q)) or (r.driver_id = p_uid and siosia_same_person(r.rider_id, p_q)))
+  union all
+  select 'appt:' || a.id::text, 'appointment', null::uuid, a.id, null::uuid,
+         a.ended_at is null or now() <= a.ended_at + interval '24 hours', a.starts_at
+    from appointments a
+   where a.provider_id is not null and a.answered_at is not null and a.status not in ('declined', 'expired')
+     and ((a.client_id = p_uid and siosia_same_person(a.provider_id, p_q)) or (a.provider_id = p_uid and siosia_same_person(a.client_id, p_q)))
+  union all
+  select 'dm:' || t.id::text, 'general', null::uuid, null::uuid, t.id, true, t.created_at
+    from direct_threads t
+   where ((siosia_same_person(t.a, p_uid) and siosia_same_person(t.b, p_q)) or (siosia_same_person(t.b, p_uid) and siosia_same_person(t.a, p_q)))
+     -- (review of 2.17: the thread's realm only — V66 — and never one between two phones of one person)
+     and siosia_same_realm(t.a, t.b) and siosia_same_realm(t.a, p_uid) and not siosia_same_person(t.a, t.b)
+     and not exists (select 1 from profiles p where p.user_id in (t.a, t.b) and p.deleted);
+$$;
+
+-- V124: the topic a message is shown under — its own room; a General message about an event that is
+-- one of the conversation's rooms goes under that event (a later reply); any other General message
+-- under General (p_general, the thread written to).
+create or replace function public.siosia_topic_room(p_direct uuid, p_room text, p_appt uuid, p_ride uuid, p_rooms text[], p_general text)
+returns text language sql immutable as $$
+  select case when p_direct is null then p_room
+              when p_appt is not null and 'appt:' || p_appt::text = any (p_rooms) then 'appt:' || p_appt::text
+              when p_ride is not null and 'ride:' || p_ride::text = any (p_rooms) then 'ride:' || p_ride::text
+              else p_general end;
+$$;
+
+-- V124: a topic's status chip — planned / now / done / cancelled (null for General).
+create or replace function public.siosia_topic_status(p_appt uuid, p_ride uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select case when p_appt is not null then
+                (select case when a.status in ('cancelled', 'declined', 'expired') then 'cancelled'
+                             when a.status = 'done' or now() >= coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) then 'done'
+                             when now() >= a.starts_at then 'now' else 'planned' end
+                   from appointments a where a.id = p_appt)
+              when p_ride is not null then
+                (select case when r.status in ('cancelled', 'expired') then 'cancelled' when r.status = 'completed' then 'done'
+                             when r.status in ('accepted', 'arrived', 'in_progress') then 'now' else 'planned' end
+                   from rides r where r.id = p_ride)
+         end;
+$$;
+
+-- 2.17 part 2 (FR-390, V128): the thin lines of a topic, oldest first — an appointment: requested
+-- (by its client, with the request note), accepted (by its provider), each change proposed / accepted
+-- / declined (by its proposer, with its note: a move's new start and length, a length's minutes),
+-- cancelled (by whom, with the reason; at = its end), settled (by a dobry Pancio, with its comment);
+-- a ride: settled.
+-- `by` is seen from p_viewer: me / them / system (null: nobody in particular). Twin of Engine.topicExtras.
+create or replace function public.siosia_topic_events(p_appt uuid, p_ride uuid, p_viewer uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(e.j order by e.at, e.n), '[]'::jsonb) from (
+    select a.requested_at as at, 1 as n,
+           jsonb_build_object('kind', 'requested', 'at', siosia_ms(a.requested_at),
+                              'by', case when a.client_id = p_viewer then 'me' else 'them' end, 'note', a.note, 'change', null) as j
+      from appointments a where a.id = p_appt
+    union all
+    select a.answered_at, 2,
+           jsonb_build_object('kind', 'accepted', 'at', siosia_ms(a.answered_at),
+                              'by', case when a.provider_id = p_viewer then 'me' else 'them' end, 'note', '', 'change', null)
+      from appointments a where a.id = p_appt and a.answered_at is not null and a.status not in ('declined', 'expired')
+    union all
+    select coalesce(c.answered_at, c.created_at), 3,
+           jsonb_build_object('kind', 'change', 'at', siosia_ms(coalesce(c.answered_at, c.created_at)),
+                              'by', case when c.proposed_by = p_viewer then 'me' else 'them' end, 'note', c.note,
+                              'change', jsonb_build_object('kind', c.kind, 'status', c.status, 'startsAt', siosia_ms(c.starts_at),
+                                                           'durationMin', c.duration_min, 'minutes', c.minutes))
+      from appointment_changes c where c.appointment_id = p_appt and c.status in ('proposed', 'accepted', 'declined')
+    union all
+    select coalesce(a.ended_at, a.starts_at), 4,
+           jsonb_build_object('kind', 'cancelled', 'at', siosia_ms(coalesce(a.ended_at, a.starts_at)),
+                              'by', case when a.cancelled_by = 'client' then case when a.client_id = p_viewer then 'me' else 'them' end
+                                         when a.cancelled_by = 'provider' then case when a.provider_id = p_viewer then 'me' else 'them' end
+                                         else 'system' end,
+                              'note', coalesce(a.cancel_reason, ''), 'change', null)
+      from appointments a where a.id = p_appt and a.status = 'cancelled'
+    union all
+    -- (review of 2.17, FR-390: with the comment its other side answered the dobry Pancio with)
+    select a.settled_at, 5, jsonb_build_object('kind', 'settled', 'at', siosia_ms(a.settled_at), 'by', null,
+                                               'note', coalesce((select s.comment from settlements s where s.id = a.settlement_id), ''), 'change', null)
+      from appointments a where a.id = p_appt and a.settled_at is not null
+    union all
+    select r.settled_at, 5, jsonb_build_object('kind', 'settled', 'at', siosia_ms(r.settled_at), 'by', null,
+                                               'note', coalesce((select s.comment from settlements s where s.id = r.settlement_id), ''), 'change', null)
+      from rides r where p_appt is null and r.id = p_ride and r.settled_at is not null
+  ) e;
+$$;
+
+-- 2.17 (FR-383, V122): the General thread with a person (p_party: a public id), made on first use —
+-- the oldest one when the two people have several. not_found for nobody, myself, a non-member or
+-- another realm; no_thread when they may not start one (V122). One per pair of people even when two
+-- phones ask at once (a lock on the pair of persons).
+create or replace function public.siosia_direct_room(p_party text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_q uuid; v_room text; v_ka text; v_kb text;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  select user_id into v_q from profiles where public_id = p_party and not deleted;
+  if v_q is null or not siosia_member_ok(v_q) or not siosia_same_realm(v_uid, v_q) or siosia_same_person(v_uid, v_q) then
+    return siosia_err('not_found');
+  end if;
+  v_ka := coalesce((select master_id from profiles where user_id = v_uid and not deleted), v_uid::text);
+  v_kb := coalesce((select master_id from profiles where user_id = v_q and not deleted), v_q::text);
+  perform pg_advisory_xact_lock(hashtextextended(least(v_ka, v_kb) || '|' || greatest(v_ka, v_kb), 17));
+  select w.room into v_room from siosia_rooms_with(v_uid, v_q) w where w.kind = 'general' order by w.at, w.room limit 1;
+  if v_room is null then
+    if not siosia_direct_ok(v_uid, v_q) then return siosia_err('no_thread'); end if;
+    insert into direct_threads (a, b) values (v_uid, v_q) on conflict do nothing;
+    select w.room into v_room from siosia_rooms_with(v_uid, v_q) w where w.kind = 'general' order by w.at, w.room limit 1;
+    if v_room is null then return siosia_err('no_thread'); end if;
+  end if;
+  return siosia_ok(to_jsonb(v_room));
+end $$;
+
+-- 2.17 (FR-385, V124): one conversation with a person (p_party: a public id; all their phones are
+-- one) as this account sees it — every room it shares with them (siosia_rooms_with) as topics: an
+-- appointment, a ride or General. Paged by time across the topics: the newest p_limit messages
+-- (default 50, 1–200) sent before p_before (ms, as the app got them; null = the newest), never split
+-- inside one millisecond, then `more`. The first page also lists every open topic, empty or not.
+-- Each topic: room, kind, title ({kind, serviceId, at}), status chip, startsAt, appointmentId /
+-- rideId (the arrow), open (writable now), unread (over the whole topic), its messages of this page
+-- oldest first (`later` = a General reply about this event). `writable` = the rooms open now;
+-- `canDirect` = General exists or may be started (V122). p_mark_read marks every room read and
+-- stamps my presence in each (no push for what is on screen). not_found for nobody, myself, and
+-- (review of 2.17) another realm or a non-member with no room shared; a stranger of my realm gets an
+-- empty conversation, their photo only with a room shared or canDirect. Each topic's unreadBefore:
+-- its unread as this call began, before its read marks (what the app folds by). p_focus (the room a
+-- link or a chat button named; null = none): the first page lists it too when it is one of the rooms
+-- shared — closed or open, empty or not (FR-389; a General thread: the General topic); a room not
+-- shared is ignored. (2.17 was never live with the 4-argument form: it goes, one function stays.)
+drop function if exists public.siosia_conversation(text, timestamptz, int, boolean);
+create or replace function public.siosia_conversation(p_party text, p_before timestamptz, p_limit int, p_mark_read boolean, p_focus text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_q uuid; x text; v_x uuid;
+  v_lim int := least(greatest(coalesce(p_limit, 50), 1), 200);
+  v_rooms text[]; v_general text; v_edge timestamptz; v_more boolean := false; v_page uuid[] := '{}';
+  v_marked uuid[] := '{}'; v_can boolean;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  select user_id into v_q from profiles where public_id = p_party and not deleted;
+  if v_q is null or siosia_same_person(v_uid, v_q) then
+    return siosia_err('not_found');
+  end if;
+  select coalesce(array_agg(w.room), '{}') into v_rooms from siosia_rooms_with(v_uid, v_q) w;
+  -- Review of 2.17: another realm or a non-member only with rooms shared still (an appointment or a
+  -- ride from before a move to the sandbox, a revoked member's) — their thread opens, nothing more.
+  if (not siosia_same_realm(v_uid, v_q) or not siosia_member_ok(v_q)) and cardinality(v_rooms) = 0 then
+    return siosia_err('not_found');
+  end if;
+  select w.room into v_general from siosia_rooms_with(v_uid, v_q) w where w.kind = 'general' order by w.at, w.room limit 1;
+  v_can := v_general is not null or (siosia_member_ok(v_q) and siosia_direct_ok(v_uid, v_q));
+  if coalesce(p_mark_read, false) and cardinality(v_rooms) > 0 then
+    foreach x in array v_rooms loop
+      insert into chat_presence (user_id, room, seen_at) values (v_uid, x, now())
+      on conflict (user_id, room) do update set seen_at = now();
+    end loop;
+    -- (review of 2.17: what this call marks read still counts in unreadBefore)
+    with u as (update messages set read_at = now()
+                where room = any (v_rooms) and read_at is null and not siosia_mine(sender, v_uid, direct_id)
+                returning id)
+    select coalesce(array_agg(u.id), '{}') into v_marked from u;
+    if cardinality(v_marked) > 0 then
+      for v_x in select distinct u from unnest(siosia_person_accounts(v_q) || siosia_person_accounts(v_uid)) u loop
+        perform siosia_notify(v_x);
+      end loop;
+    end if;
+  end if;
+  -- the page: the newest v_lim before p_before, and the rest of the oldest one's millisecond
+  select min(t.ms) into v_edge
+    from (select date_trunc('milliseconds', m.sent_at) as ms from messages m
+           where m.room = any (v_rooms) and (p_before is null or date_trunc('milliseconds', m.sent_at) < p_before)
+           order by m.sent_at desc, m.id desc limit v_lim) t;
+  if v_edge is not null then
+    select coalesce(array_agg(m.id), '{}') into v_page from messages m
+     where m.room = any (v_rooms) and date_trunc('milliseconds', m.sent_at) >= v_edge
+       and (p_before is null or date_trunc('milliseconds', m.sent_at) < p_before);
+    v_more := exists (select 1 from messages m where m.room = any (v_rooms) and date_trunc('milliseconds', m.sent_at) < v_edge);
+  end if;
+  return siosia_ok(jsonb_build_object(
+    'party', p_party,
+    -- (review of 2.17, FR-212: the photo only for a party of a shared room or someone one may write to)
+    'other', siosia_party_for(v_q, cardinality(v_rooms) > 0 or v_can),
+    'more', v_more,
+    'canDirect', v_can,
+    'writable', coalesce((select jsonb_agg(w.room order by w.at, w.room) from siosia_rooms_with(v_uid, v_q) w
+                           where w.open and (w.kind <> 'general' or w.room = v_general)), '[]'::jsonb),
+    'topics', coalesce((
+      with w as (select * from siosia_rooms_with(v_uid, v_q)),
+      placed as (select m.id, m.sent_at, m.sender, m.direct_id, m.read_at,
+                        siosia_topic_room(m.direct_id, m.room, m.about_appointment, m.about_ride, v_rooms, v_general) as topic
+                   from messages m where m.room = any (v_rooms)),
+      shown as (select p.topic as room from placed p where p.id = any (v_page)
+                union
+                select w.room from w where p_before is null and w.open and (w.kind <> 'general' or w.room = v_general)
+                union
+                -- (FR-389: the room I came from — only one of the rooms shared)
+                select case when w.kind = 'general' then v_general else w.room end from w
+                 where p_before is null and p_focus is not null and w.room = p_focus)
+      select jsonb_agg(t.j order by t.k, t.room)
+        from (select s.room,
+                     coalesce((select max(p.sent_at) from placed p where p.topic = s.room and p.id = any (v_page)), w.at) as k,
+                     jsonb_build_object(
+                       'room', s.room, 'kind', w.kind,
+                       'title', jsonb_build_object('kind', case w.kind when 'appointment' then 'appt' else w.kind end,
+                                                   'serviceId', (select a.service_id from appointments a where a.id = w.appointment_id),
+                                                   'at', siosia_ms(w.at)),
+                       'status', siosia_topic_status(w.appointment_id, w.ride_id),
+                       'startsAt', case when w.kind = 'general' then null else siosia_ms(w.at) end,
+                       'appointmentId', w.appointment_id, 'rideId', w.ride_id,
+                       'open', w.open,
+                       'unread', (select count(*) from placed p where p.topic = s.room and p.read_at is null
+                                    and not siosia_mine(p.sender, v_uid, p.direct_id))::int,
+                       -- review of 2.17 (V127): unread when this call began — before its read marks (the fold)
+                       'unreadBefore', (select count(*) from placed p where p.topic = s.room
+                                          and (p.read_at is null or p.id = any (v_marked))
+                                          and not siosia_mine(p.sender, v_uid, p.direct_id))::int,
+                       'messages', coalesce((select jsonb_agg(siosia_message_json(m, v_uid)
+                                                              || jsonb_build_object('later', m.direct_id is not null and w.kind <> 'general')
+                                                              order by m.sent_at, m.id)
+                                               from messages m join placed p on p.id = m.id
+                                              where p.topic = s.room and m.id = any (v_page)), '[]'::jsonb),
+                       -- 2.17 part 2 (FR-388, FR-390, V128): the header's end, the folded line's counts, the event lines
+                       'endsAt', (select siosia_ms(a.starts_at + make_interval(mins => a.duration_min)) from appointments a where a.id = w.appointment_id),
+                       'count', (select count(*) from placed p where p.topic = s.room)::int,
+                       'updates', (select count(*) from appointment_updates u where u.appointment_id = w.appointment_id)::int,
+                       'photos', (select count(*) from appointment_updates u where u.appointment_id = w.appointment_id and u.photo_path is not null)::int,
+                       'events', siosia_topic_events(w.appointment_id, w.ride_id, v_uid)) as j
+                from shown s join w on w.room = s.room) t), '[]'::jsonb)));
+end $$;
+
+-- 2.17 (V126): account move / merge — p_from's General threads become p_into's. A thread between the
+-- two accounts themselves goes (nobody left to talk to); one p_into already has with the same account
+-- takes p_from's messages (its room renamed) and p_from's copy goes.
+create or replace function public.siosia_move_threads(p_from uuid, p_into uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare t direct_threads; v_other uuid; v_keep uuid;
+begin
+  delete from direct_threads d where (d.a = p_from and d.b = p_into) or (d.a = p_into and d.b = p_from);
+  for t in select * from direct_threads d where p_from in (d.a, d.b) order by d.created_at, d.id loop
+    v_other := case when t.a = p_from then t.b else t.a end;
+    v_keep := null;
+    select d.id into v_keep from direct_threads d
+     where d.id <> t.id and ((d.a = p_into and d.b = v_other) or (d.a = v_other and d.b = p_into));
+    if v_keep is null then
+      update direct_threads d set a = case when d.a = p_from then p_into else d.a end,
+                                  b = case when d.b = p_from then p_into else d.b end
+       where d.id = t.id;
+    else
+      update messages m set direct_id = v_keep, room = 'dm:' || v_keep::text where m.direct_id = t.id;
+      delete from chat_presence c where c.room = 'dm:' || t.id::text;
+      delete from direct_threads d where d.id = t.id;
+    end if;
+  end loop;
 end $$;
 
 -- ---------------------------------------------------------------------------------------------
@@ -5166,29 +5689,35 @@ end $$;
 -- or they have the thread open (as a chat message, V48).
 create or replace function public.siosia_react_message(p_id uuid, p_emoji text)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); m messages; rm record; v_res text;
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); m messages; rm record; v_res text; v_to uuid;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
   select * into m from messages where id = p_id;
   if m.id is null then return siosia_err('not_found'); end if;
   select * into rm from siosia_room(m.room);
-  if rm.party_a is null or (v_uid is distinct from rm.party_a and v_uid is distinct from rm.party_b) then
-    return siosia_err('not_found');
-  end if;
+  if siosia_room_other(v_uid, rm.party_a, rm.party_b, rm.direct_id) is null then return siosia_err('not_found'); end if;
   if not rm.open then return siosia_err('illegal_transition'); end if;
   if not siosia_reaction_ok(p_emoji) then return siosia_err('bad_input'); end if;
   v_res := siosia_set_reaction(v_uid, m.id, null, p_emoji);
   if v_res = 'too_many' then return siosia_err('too_many'); end if;
-  perform siosia_notify(rm.party_a);
-  perform siosia_notify(rm.party_b);
-  if v_res = 'first' and m.sender <> v_uid
-     and not exists (select 1 from rides x where x.driver_id = m.sender and x.status = 'in_progress')
-     and not exists (select 1 from chat_presence c where c.user_id = m.sender and c.room = m.room
-                      and c.seen_at > now() - interval '45 seconds') then
-    perform siosia_push_item(m.sender, 'reaction', rm.ride_id, rm.appointment_id,
-                             jsonb_build_object('sender', siosia_nick(v_uid), 'emoji', p_emoji, 'text', m.text,
-                                                'room', m.room, 'messageId', m.id));
+  perform siosia_notify_room(rm.party_a, rm.party_b, rm.direct_id);
+  -- Review of 2.17 (FR-386, V121): a General message is its person's — the reaction reaches every
+  -- phone of them (of the thread's realm), each unless driving or looking at it; and it is the first
+  -- of MY person's (another phone of mine reacted already: nobody is told again).
+  if v_res = 'first' and not siosia_mine(m.sender, v_uid, m.direct_id)
+     and (m.direct_id is null
+          or not exists (select 1 from reactions x where x.message_id = m.id and x.user_id <> v_uid and siosia_same_person(x.user_id, v_uid))) then
+    for v_to in select x from unnest(case when m.direct_id is null then array[m.sender] else siosia_person_accounts(m.sender) end) x
+                 where m.direct_id is null or siosia_same_realm(x, v_uid) loop
+      if not exists (select 1 from rides x where x.driver_id = v_to and x.status = 'in_progress')
+         and not exists (select 1 from chat_presence c where c.user_id = v_to and c.room = m.room
+                          and c.seen_at > now() - interval '45 seconds') then
+        perform siosia_push_item(v_to, 'reaction', rm.ride_id, rm.appointment_id,
+                                 jsonb_build_object('sender', siosia_nick(v_uid), 'emoji', p_emoji, 'text', m.text,
+                                                    'room', m.room, 'messageId', m.id));
+      end if;
+    end loop;
   end if;
   return siosia_ok(siosia_message_json(m, v_uid));
 end $$;
@@ -6964,6 +7493,7 @@ begin
   update kids set owner_id = p_into where owner_id = p_from;
   update kid_ratings set from_user = p_into where from_user = p_from;
   update messages set sender = p_into where sender = p_from;
+  perform siosia_move_threads(p_from, p_into); -- 2.17 (V126): the General threads, duplicates joined
   update appointment_updates set author = p_into where author = p_from;
   -- 2.12.3: the reactions too; on an item both reacted to, p_into's stays.
   delete from reactions g using reactions n where g.user_id = p_from and n.user_id = p_into and n.message_id = g.message_id;
@@ -7795,6 +8325,12 @@ grant execute on function public.siosia_answer_change(uuid, text) to authenticat
 grant execute on function public.siosia_withdraw_change(uuid) to authenticated;
 -- 2.15
 grant execute on function public.siosia_chats() to authenticated;
+-- 2.17
+grant execute on function public.siosia_send_message(text, text, text) to authenticated;
+grant execute on function public.siosia_direct_room(text) to authenticated;
+grant execute on function public.siosia_conversation(text, timestamptz, int, boolean, text) to authenticated;
+-- 2.17 part 2
+grant execute on function public.siosia_timeline_page(timestamptz, int) to authenticated;
 -- evaluated by the Storage policies as the reading / uploading user — about themselves only (the
 -- 2-argument rules stay the server's: revoked above with everything else)
 grant execute on function public.siosia_can_see_photo(text) to authenticated;

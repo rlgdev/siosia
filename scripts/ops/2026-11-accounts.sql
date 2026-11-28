@@ -37,7 +37,7 @@ select family_id, provider_id, status from public.contracts where status in ('ac
 create schema if not exists backup_2026_11;
 do $$ declare t text; begin
   foreach t in array array['families','profiles','memberships','vehicles','driver_status','kids','appointment_series',
-    'appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','messages','chat_presence',
+    'appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','direct_threads','messages','chat_presence',
     'appointment_updates','reactions','family_members','family_invites','contracts','member_invites','notifications',
     'settlements','settlement_items','push_subscriptions','push_outbox','account_transfers','invite_failures','master_profiles'] loop
     continue when to_regclass(format('public.%I', t)) is null; -- (reactions: a database before 2.12.3)
@@ -98,7 +98,7 @@ select count(*) as anonymous_left from auth.users where is_anonymous;
 -- @block RESTORE: abort the evening — everything back as at B1 (what happened since is lost).
 do $$ declare t text;
   tabs text[] := array['families','profiles','memberships','vehicles','driver_status','kids','appointment_series',
-    'appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','messages','chat_presence',
+    'appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','direct_threads','messages','chat_presence',
     'appointment_updates','reactions','family_members','family_invites','contracts','member_invites','notifications',
     'settlements','settlement_items','push_subscriptions','push_outbox','account_transfers','invite_failures','master_profiles'];
 begin
@@ -107,7 +107,7 @@ begin
                            where to_regclass(format('public.%I', x)) is not null) || ' cascade';
   -- master profiles first (profiles and memberships point at them), then in dependency order
   foreach t in array array['master_profiles','families','profiles','memberships','vehicles','driver_status','kids',
-    'appointment_series','appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','messages',
+    'appointment_series','appointments','appointment_changes','appointment_kids','rides','offers','ratings','kid_ratings','direct_threads','messages',
     'chat_presence','appointment_updates','reactions','family_members','family_invites','contracts','member_invites',
     'notifications','settlements','settlement_items','push_subscriptions','push_outbox','account_transfers','invite_failures'] loop
     -- (a snapshot taken before 2.12.3 has no reactions: nothing to put back)

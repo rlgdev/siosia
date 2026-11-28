@@ -53,7 +53,8 @@ var TEXTS = {
     appt_ride_lost: ["Ride needs a driver", "{service} {when}: the ride {leg} has no driver again."],
     appt_ride_failed: ["No driver found", "{service} {when}: the ride {leg} didn't happen."],
     // 2.3 (FR-222): the sender's own words; the tag is the room, so a newer message replaces the older.
-    chat_message: ["{sender}", "{text}"],
+    // 2.17 (FR-386): a General message about an event names it after the sender ("Roman · Childcare 3 Nov").
+    chat_message: ["{sender}{topic}", "{text}"],
     // 2.5 (FR-232, FR-241): a session update names the kid it is about (else the service); the
     // heading-home notice says how far away the client is.
     session_update: ["{sender}{about}", "{update}"],
@@ -107,7 +108,7 @@ var TEXTS = {
     appt_ride_taken: ["Przejazd potwierdzony: {driver}", "{service} {when}: przejazd {leg} ma kierowc\u0119."],
     appt_ride_lost: ["Przejazd szuka kierowcy", "{service} {when}: przejazd {leg} zn\xF3w bez kierowcy."],
     appt_ride_failed: ["Nie znaleziono kierowcy", "{service} {when}: przejazd {leg} nie doszed\u0142 do skutku."],
-    chat_message: ["{sender}", "{text}"],
+    chat_message: ["{sender}{topic}", "{text}"],
     session_update: ["{sender}{about}", "{update}"],
     client_coming: ["{client} wraca do domu", "Za oko\u0142o {minutes} min \u2014 na miejscu ok. {eta}."],
     family_invite: ["{sender} zaprasza Ci\u0119 do rodziny", "Wsp\xF3lne dzieci i terminy. Otw\xF3rz Siosi\u0119, aby do\u0142\u0105czy\u0107."],

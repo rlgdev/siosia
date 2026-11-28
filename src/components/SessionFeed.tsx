@@ -17,7 +17,7 @@ import type { Translate } from "../i18n";
 import { isIOS, photoFile, photoName, saveFile } from "../services/device";
 import { geo, useGeo } from "../services/geolocation";
 import { getRoute } from "../services/routing";
-import { useListsKey, useStore } from "../state/store";
+import { useListsKey, usePanelOnTop, useStore } from "../state/store";
 import { otherName, otherOf } from "./apptWords";
 import { Icon } from "./Icon";
 import { InfoTip } from "./InfoTip";
@@ -99,21 +99,34 @@ export function SessionFeedSection({ a }: { a: AppointmentView }) {
     [store, a.id]
   );
   // Reloads on a change of my state (an update landed on the other side); in front = seen.
+  // Review of 2.17 (APT-14, V55): C3 kept mounted under another panel is not in front — no presence
+  // stamped on its feed (that would hold back the session_update pushes), no heartbeat; back on top: seen.
+  const top = usePanelOnTop();
+  const topRef = useRef(top);
+  topRef.current = top;
+  const shown = useCallback(() => visible() && topRef.current, []);
   const listsKey = useListsKey();
   useEffect(() => {
-    void load(visible());
-  }, [load, listsKey]);
+    void load(shown());
+  }, [load, listsKey, shown]);
+  const wasTop = useRef(top);
   useEffect(() => {
-    const id = setInterval(() => void load(visible()), FEED_HEARTBEAT_MS);
+    if (top && !wasTop.current && visible()) void load(true);
+    wasTop.current = top;
+  }, [top, load]);
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (topRef.current) void load(visible());
+    }, FEED_HEARTBEAT_MS);
     const seen = () => {
-      if (visible()) void load(true);
+      if (shown()) void load(true);
     };
     document.addEventListener("visibilitychange", seen);
     return () => {
       clearInterval(id);
       document.removeEventListener("visibilitychange", seen);
     };
-  }, [load]);
+  }, [load, shown]);
 
   const remove = async (u: SessionUpdate) => {
     await store.api.deleteUpdate(u.id);
@@ -126,7 +139,7 @@ export function SessionFeedSection({ a }: { a: AppointmentView }) {
     setFeed((f) => (f ? { ...f, items: f.items.map((y) => (y.id === x.id ? x : y)) } : f));
   };
   // Save photo's fresh links (FR-333): the feed again.
-  const refresh = useCallback(() => void load(visible()), [load]);
+  const refresh = useCallback(() => void load(shown()), [load, shown]);
   // Who may post may react (FR-330): the two parties and the client's family.
   const canWrite = a.role !== "family" || a.family?.side === "client";
 

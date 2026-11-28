@@ -17,13 +17,14 @@ import { addDays, localDate } from "../core/time";
 import { hasFeature, type ContractRate, type ContractView, type FamilyPreview, type FamilyView, type PublicProvider } from "../core/types";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
-import { useApp, useListsKey, useStore } from "../state/store";
+import { useApp, useListsKey, useStore, usePanelArg } from "../state/store";
+import { MessageButton } from "./Conversation";
 import { EntryIcon, localText } from "./Catalog";
 
 export function FamilyPanel() {
   const { t } = useI18n();
   const store = useStore();
-  const app = useApp();
+  const panelArg = usePanelArg();
   const [family, setFamily] = useState<FamilyView | null>(null);
   const [contracts, setContracts] = useState<ContractView[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -65,7 +66,7 @@ export function FamilyPanel() {
             contracts={contracts}
             kin={new Set(family.members.map((m) => m.publicId).filter((x): x is string => !!x))}
             reload={reload}
-            focus={app.panelArg}
+            focus={panelArg}
           />
         </>
       )}
@@ -191,6 +192,8 @@ function FamilySection({ family, reload }: { family: FamilyView; reload: () => P
             <li key={m.publicId ?? m.nickname}>
               <Person p={m}>
                 <small className="muted">{m.me ? t("family.you") : t("family.since", { date: dateText(m.joinedAt, locale) })}</small>
+                {/* 2.17 (FR-391): write to them outside any appointment */}
+                {!m.me && <MessageButton party={m.publicId} name={m.nickname} testId="family-message" />}
               </Person>
             </li>
           ))}
@@ -595,6 +598,12 @@ function ContractCard({ c, reload, onChange, focus = false }: { c: ContractView;
         </span>
       </div>
       {c.side === "family" && <small className="muted">{t("contract.family", { names: c.family.join(", ") })}</small>}
+      {/* 2.17 (FR-391): the other side of an active contract — the provider, or the family's first member */}
+      {c.status === "active" && c.to && (
+        <div className="row">
+          <MessageButton party={c.to} name={c.side === "family" ? c.provider.nickname : (c.family[0] ?? "")} testId="contract-message" />
+        </div>
+      )}
       <ul className="plain-list">
         {c.rates.map((r) => {
           const e = services.find((s) => s.id === r.serviceId);

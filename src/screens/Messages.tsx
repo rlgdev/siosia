@@ -4,6 +4,8 @@
 // only), and a chat opens the thread (the chat panel over this one, so ← comes back here).
 // Panel "messages": panelArg null = the people; "p:<public id>" = that person's chats ("r:<room>"
 // for someone whose profile is gone — found by a room of theirs). Only with feature "chats" (V89).
+// 2.17 (FR-391): with feature "conversations" a person opens their one conversation (panel
+// "conversation"); a person whose profile is gone keeps the list of their chats.
 
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
@@ -11,12 +13,14 @@ import { PartyAvatar } from "../components/ProfileIcon";
 import { Panel } from "../components/ui";
 import { sameDay, timeText } from "../components/when";
 import type { CatalogEntry, ChatEntry, ChatTopic } from "../core/types";
+import { hasFeature } from "../core/types";
 import { useI18n } from "../i18n";
-import { useApp, useListsKey, useStore } from "../state/store";
+import { conversationArg, useApp, useListsKey, usePanelArg, useStore } from "../state/store";
 import { localText } from "./Catalog";
 
-/** "Childcare · Tue 3 Nov" / "Ride · Tue 3 Nov" — what a room is about, in the viewer's language. */
-export function topicTitle(topic: ChatTopic, services: CatalogEntry[] | undefined, lang: string, locale: string, ride: string): string {
+/** "Childcare · Tue 3 Nov" / "Ride · Tue 3 Nov" / "General" (2.17) — what a room is about, in the viewer's language. */
+export function topicTitle(topic: ChatTopic, services: CatalogEntry[] | undefined, lang: string, locale: string, ride: string, general = "General"): string {
+  if (topic.kind === "general") return general;
   const date = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short" }).format(topic.at);
   if (topic.kind === "ride") return `${ride} · ${date}`;
   const e = services?.find((x) => x.id === topic.serviceId);
@@ -29,9 +33,9 @@ const isPerson = (c: ChatEntry, arg: string) => (arg.startsWith("p:") ? c.party 
 
 export function MessagesPanel() {
   const { t } = useI18n();
-  const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
-  const arg = app.panelArg ?? "";
+  const arg = panelArg ?? "";
   const [list, setList] = useState<ChatEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
   const load = useCallback(
@@ -105,9 +109,10 @@ function Person({ c }: { c: ChatEntry }) {
   const app = useApp();
   const store = useStore();
   const when = useWhen();
-  const title = topicTitle(c.last.topic, app.deployment?.services, lang, locale, t("messages.ride"));
-  // Their chats (one per appointment or ride) — person → topics → messages.
-  const open = () => store.openPanel("messages", personArg(c));
+  const title = topicTitle(c.last.topic, app.deployment?.services, lang, locale, t("messages.ride"), t("conv.general"));
+  // 2.17 (FR-391): their one conversation; before it (or without their profile) their chats, one per appointment or ride.
+  const conv = hasFeature(app.deployment, "conversations") ? conversationArg(c.party) : null;
+  const open = () => (conv ? store.openPanel("conversation", conv) : store.openPanel("messages", personArg(c)));
   return (
     <li>
       <button type="button" className="chat-row" onClick={open} data-testid="messages-person">
@@ -140,10 +145,10 @@ function PersonChats({ c }: { c: ChatEntry }) {
       <ul className="chat-list" data-testid="messages-rooms">
         {c.rooms.map((r) => (
           <li key={r.room}>
-            <button type="button" className="chat-row" onClick={() => store.openPanel("chat", r.room)} data-testid="messages-room">
-              <Icon name={r.topic.kind === "ride" ? "car" : "calendar"} />
+            <button type="button" className="chat-row" onClick={() => store.openChat(r.room)} data-testid="messages-room">
+              <Icon name={r.topic.kind === "ride" ? "car" : r.topic.kind === "general" ? "chat" : "calendar"} />
               <span className="chat-row-text">
-                <strong>{topicTitle(r.topic, app.deployment?.services, lang, locale, t("messages.ride"))}</strong>
+                <strong>{topicTitle(r.topic, app.deployment?.services, lang, locale, t("messages.ride"), t("conv.general"))}</strong>
                 {!r.open && <small className="muted">{t("messages.readOnly")}</small>}
               </span>
               <span className="chat-row-side">

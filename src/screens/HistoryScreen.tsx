@@ -8,15 +8,19 @@
 // 2.15 (FR-350, FR-352): an appointment with a chat has its Chat button (with the unread count) on
 // the row; a ride that had a driver opens (its receipt, actions while they run, its chat) and shows
 // its tip ("12.00 + 5.00 tip").
+// 2.17 part 2 (FR-392, APP-5): with feature "historyPages" the list comes in pages (siosia_timeline_page:
+// the newest 50, then "Show more"), and a search box filters what is loaded by service, person and
+// place ("Search everything" fetches the remaining pages first). Reloads refresh the pages shown.
 
 import { Icon } from "../components/Icon";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apptRoom, changeChip, otherName, partyText, statusChip } from "../components/apptWords";
 import { ChatButton } from "../components/ChatSheet";
 import { HistoryFeed } from "../components/SessionFeed";
 import { Money, Page, Panel } from "../components/ui";
 import { formatMoney } from "../core/fare";
-import type { AppointmentView, Earnings, HistoryItem, RideView } from "../core/types";
+import type { AppointmentView, Earnings, HistoryItem, HistoryPage, RideView } from "../core/types";
+import { hasFeature } from "../core/types";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { useApp, useListsKey, useStore } from "../state/store";
@@ -24,6 +28,35 @@ import { Route } from "./Bookings";
 import { EventIcon, localText } from "./Catalog";
 
 const RATE_WINDOW_MS = 24 * 3600_000;
+/** FR-392: a page of History; a reload asks for what is shown, at most the server's 200. */
+const PAGE = 50;
+const PAGE_MAX = 200;
+/** "Search everything" fetches at most this many more pages. */
+const ALL_PAGES = 40;
+
+const itemKey = (i: HistoryItem) => (i.kind === "appointment" ? `a${i.appointment.id}` : `r${i.ride.id}`);
+
+/** FR-392: a reload of the newest page replaces what it covers; older pages loaded before stay. */
+export function mergeHistory(shown: HistoryItem[] | null, page: HistoryPage, older: boolean): HistoryItem[] {
+  if (older) {
+    const have = new Set((shown ?? []).map(itemKey));
+    return [...(shown ?? []), ...page.items.filter((i) => !have.has(itemKey(i)))];
+  }
+  if (!shown || !page.more || !page.items.length) return page.items;
+  const edge = page.items[page.items.length - 1].at;
+  const have = new Set(page.items.map(itemKey));
+  return [...page.items, ...shown.filter((i) => i.at < edge && !have.has(itemKey(i)))];
+}
+
+/** FR-392: what the search looks at — the service, the other person, the places. */
+function searchText(i: HistoryItem, lang: string): string {
+  if (i.kind === "appointment") {
+    const a = i.appointment;
+    return [localText(a.service?.name, lang), a.serviceId, a.client?.nickname, a.provider?.nickname, a.place?.label, a.family?.member].filter(Boolean).join(" ");
+  }
+  const r = i.ride;
+  return [r.rider?.nickname, r.driver?.nickname, r.pickup?.label, r.dropoff?.label].filter(Boolean).join(" ");
+}
 
 export function HistoryScreen() {
   const { t } = useI18n();
@@ -46,21 +79,72 @@ export function HistoryPanel() {
 }
 
 function HistoryList() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const app = useApp();
   const store = useStore();
   const role = app.profile?.masterRole ?? null;
   const isDriver = role !== "rider" && !!(app.vehicle || app.profile?.masterVehicle);
+  const paged = hasFeature(app.deployment, "historyPages");
   const [items, setItems] = useState<HistoryItem[] | null>(null);
+  const [more, setMore] = useState(false);
   const [totals, setTotals] = useState<Earnings | null>(null);
   const [failed, setFailed] = useState(false);
+  const [q, setQ] = useState("");
+  const [paging, setPaging] = useState(false);
+  const shown = useRef<HistoryItem[] | null>(null);
+  shown.current = items;
+  const moreRef = useRef(false);
+  moreRef.current = more;
   const load = useCallback(() => {
-    void store.api.timeline().then(
-      (list) => (setItems(list), setFailed(false)),
-      () => setFailed(true)
-    );
+    if (paged) {
+      // the pages shown, again (a new item on top, a rating, a tip); older pages loaded stay
+      const limit = Math.min(PAGE_MAX, Math.max(PAGE, shown.current?.length ?? 0));
+      void store.api.timelinePage({ limit }).then(
+        (p) => {
+          const next = mergeHistory(shown.current, p, false);
+          shown.current = next;
+          setItems(next);
+          // nothing older on the server: all shown; older pages loaded before: they say what is left
+          const m = !p.more ? false : next.length > p.items.length ? moreRef.current : true;
+          moreRef.current = m;
+          setMore(m);
+          setFailed(false);
+        },
+        () => setFailed(true)
+      );
+    } else
+      void store.api.timeline().then(
+        (list) => (setItems(list), setFailed(false)),
+        () => setFailed(true)
+      );
     if (isDriver) void store.api.earnings().then(setTotals, () => {});
-  }, [store, isDriver]);
+  }, [store, isDriver, paged]);
+  /** One more page (older); false when nothing older is left. */
+  const older = useCallback(async (): Promise<boolean> => {
+    const list = shown.current;
+    if (!list?.length || !moreRef.current) return false;
+    const p = await store.api.timelinePage({ before: list[list.length - 1].at });
+    const next = mergeHistory(list, p, true);
+    shown.current = next;
+    moreRef.current = p.more;
+    setItems(next);
+    setMore(p.more);
+    return p.more;
+  }, [store]);
+  const page = async (all: boolean) => {
+    setPaging(true);
+    try {
+      for (let i = 0; i < (all ? ALL_PAGES : 1) && (await older()); i++) {
+        /* page by page */
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setPaging(false);
+    }
+  };
+  const ql = q.trim().toLocaleLowerCase();
+  const list = items && ql ? items.filter((i) => searchText(i, lang).toLocaleLowerCase().includes(ql)) : items;
   // Not on every MyState: an online driver's heartbeat brings one every 4 s.
   const listsKey = useListsKey();
   useEffect(() => {
@@ -109,9 +193,40 @@ function HistoryList() {
           {t("history.empty")}
         </p>
       ) : (
-        <ul className="history" data-testid="history-list">
-          {items.map((i) => (i.kind === "appointment" ? <AppointmentRow key={`a${i.appointment.id}`} a={i.appointment} /> : <RideRow key={`r${i.ride.id}`} r={i.ride} />))}
-        </ul>
+        <>
+          {paged && (
+            <div className="row conv-search">
+              <Icon name="search" className="ico-inline" />
+              <input
+                type="search"
+                value={q}
+                placeholder={t("history.search")}
+                aria-label={t("history.search")}
+                onChange={(e) => setQ(e.target.value)}
+                data-testid="history-search"
+              />
+              {ql && more && (
+                <button type="button" className="btn btn-secondary btn-small" disabled={paging} onClick={() => void page(true)} data-testid="history-load-all">
+                  {t("history.loadAll")}
+                </button>
+              )}
+            </div>
+          )}
+          {list && list.length === 0 ? (
+            <p className="muted" data-testid="history-no-match">
+              {t("history.noMatch")}
+            </p>
+          ) : (
+            <ul className="history" data-testid="history-list">
+              {(list ?? []).map((i) => (i.kind === "appointment" ? <AppointmentRow key={itemKey(i)} a={i.appointment} /> : <RideRow key={itemKey(i)} r={i.ride} />))}
+            </ul>
+          )}
+          {paged && more && !ql && (
+            <button type="button" className="btn btn-secondary" disabled={paging} onClick={() => void page(false)} data-testid="history-more">
+              {t("history.more")}
+            </button>
+          )}
+        </>
       )}
     </div>
   );

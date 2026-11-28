@@ -11,15 +11,15 @@ import type { RideView } from "../core/types";
 import { ServerError } from "../core/types";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
-import { useApp, useListsKey, useStore } from "../state/store";
+import { useListsKey, useStore, usePanelArg } from "../state/store";
 import { afterRideOpen, RideReceipt } from "./AfterRide";
 import { Route } from "./Bookings";
 
 export function RidePanel() {
   const { t, locale } = useI18n();
-  const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
-  const id = app.panelArg ?? "";
+  const id = panelArg ?? "";
   const [r, setR] = useState<RideView | null>(null);
   const [gone, setGone] = useState(false);
   const [failed, setFailed] = useState(false);

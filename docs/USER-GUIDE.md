@@ -282,6 +282,28 @@ Chat button sits next to the other person's name, and a ride you booked for it h
 {driver}" as soon as a driver took it. A chat whose ride got another driver, or whose booking was
 given back, says so and points to Messages.
 
+**One conversation per person (2.17).** Tap a person in Messages — or any Chat button, or a chat
+notification — and you get **one conversation** with them: everything you wrote to each other,
+oldest on top, grouped into *topics*: each appointment and ride you share, and *General*. A topic's
+header reads like an email subject ("Childcare · Tue 3 Nov 16:00–19:00") with a chip — *Planned*,
+*Now*, *Done* or *Cancelled* — and an arrow that opens the appointment or the ride. Inside a topic
+you also see what happened: the request's note, *Siosia accepted*, a change and its note ("Moved to Wed 4
+Nov, 16:00"), *Settled 16 Nov*, and the session notes and photos. Finished topics older than a day
+are folded to one line ("Childcare · 3 Nov — 5 messages, 2 photos"); tap to open one. *Show earlier*
+goes further back; the search box finds a word in what is shown (*Search everything* fetches the
+older part first).
+
+**Writing.** The chip above the box ("Re: Childcare · today 16:00") says where your message goes: the
+topic you came from, else the appointment or ride nearest to now, else General — tap it to choose.
+An appointment's or a ride's own thread still closes a day after the end; *Reply* on such a topic
+writes into **General** and shows your message under that topic as a later reply, so you can always
+answer. General is there for two people who in the last 12 months shared an appointment or a
+completed ride, or who have a contract or a family together; with anyone else one line says why you
+cannot write. *Message* on a family member or on an active contract card opens General with them.
+
+**History in pages (2.17).** History shows the newest 50 first; *Show more* brings older ones. The
+search box finds a service, a person or a place (*Search everything* looks through the whole history).
+
 ## Session updates and heading home
 
 During childcare (or a lesson) the person with the kids can post short **session updates** — a line
@@ -743,6 +765,30 @@ Twoja ocena, napiwek, czy zapłacone, i czat. Przez 24 godziny po przejeździe m
 oznaczyć zapłatę, ocenić i dać napiwek. W terminie przycisk Czat jest obok imienia drugiej osoby, a
 przejazd zamówiony do niego ma „Czat: {kierowca}”, gdy tylko kierowca go weźmie. Czat przejazdu, który
 dostał innego kierowcę, albo oddanej rezerwacji mówi o tym i prowadzi do Wiadomości.
+
+**Jedna rozmowa z osobą (2.17).** Stuknij osobę w Wiadomościach — albo dowolny przycisk Czat, albo
+powiadomienie z czatu — a otworzy się **jedna rozmowa** z nią: wszystko, co do siebie pisaliście, od
+najstarszych, w *tematach*: każdy wspólny termin i przejazd oraz *Ogólne*. Nagłówek tematu wygląda jak
+temat maila („Opieka nad dziećmi · wt., 3 lis 16:00–19:00”), ze znaczkiem — *Zaplanowane*, *Teraz*,
+*Odbyło się* albo *Odwołane* — i strzałką, która otwiera termin albo przejazd. W temacie widać też, co
+się działo: notatkę z prośby, *Przyjęte przez: Siosia*, zmianę z notatką („Przeniesione na śr., 4 lis, 16:00”),
+*Rozliczone 16 lis* oraz notatki i zdjęcia z relacji. Zakończone tematy starsze niż dzień są zwinięte do
+jednego wiersza („Opieka nad dziećmi · 3 lis — wiadomości: 5, zdjęcia: 2”); stuknij, żeby rozwinąć.
+*Pokaż wcześniejsze* sięga dalej wstecz; pole wyszukiwania znajduje słowo w tym, co widać (*Szukaj we
+wszystkim* najpierw pobiera starszą część).
+
+**Pisanie.** Znaczek nad polem („Odp.: Opieka nad dziećmi · dziś 16:00”) mówi, dokąd trafi wiadomość:
+do tematu, z którego przyszedłeś/aś, albo do terminu lub przejazdu najbliższego teraz, albo do
+Ogólnych — stuknij, żeby wybrać. Czat terminu czy przejazdu nadal zamyka się dzień po zakończeniu;
+*Odpowiedz* przy takim temacie pisze w **Ogólnych**, a wiadomość widać pod tym tematem jako późniejszą
+odpowiedź, więc zawsze można odpisać. Ogólne są dla dwóch osób, które w ostatnich 12 miesiącach miały
+wspólny termin albo zakończony przejazd, albo mają razem umowę lub rodzinę; przy innych jeden wiersz
+wyjaśnia, dlaczego nie można pisać. *Napisz* przy osobie z rodziny albo na karcie aktywnej umowy
+otwiera z nią Ogólne.
+
+**Historia stronami (2.17).** Historia pokazuje najpierw 50 najnowszych; *Pokaż więcej* dokłada
+starsze. Pole wyszukiwania znajduje usługę, osobę albo miejsce (*Szukaj we wszystkim* przegląda całą
+historię).
 
 ## Relacja z opieki i „Wracam do domu”
 

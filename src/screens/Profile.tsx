@@ -19,11 +19,12 @@ import { AbsorbIssueCard, googleOffered, SignInForm, signInOffered } from "../co
 import { useI18n } from "../i18n";
 import { isThemePref } from "../services/theme";
 import { resetDemo } from "../state/demo";
-import { useApp, useStore } from "../state/store";
+import { useApp, useStore, usePanelArg } from "../state/store";
 
 export function ProfilePanel() {
   const { t, lang } = useI18n();
   const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
   const api = store.api;
   const [name, setName] = useState(app.profile?.nickname ?? "");
@@ -37,7 +38,7 @@ export function ProfilePanel() {
     if (api.account) void api.account().then(setAccount).catch(() => {});
   }, [api, store]);
   // Opened from the start screen's "Sign in…" notice: straight to the Account card.
-  const toAccount = app.panelArg === "account" && !!account;
+  const toAccount = panelArg === "account" && !!account;
   useEffect(() => {
     if (toAccount) document.querySelector("[data-testid=profile-account]")?.scrollIntoView?.({ block: "start" });
   }, [toAccount]);

@@ -14,6 +14,8 @@ import { AddToCalendar } from "../../src/components/AddToCalendar";
 import { CHAT_HEARTBEAT_MS, ChatPanel } from "../../src/components/ChatSheet";
 import { toLocalInput } from "../../src/components/datetime";
 import { DEFAULT_CONFIG, DEFAULT_SERVICES } from "../../src/core/defaults";
+/** 2.17 (V89): these cases are the app before the features "conversations", "direct" and "historyPages" (tests/unit/conversation-ui.test.tsx has them). */
+const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
 import type {
   AppointmentView,
   AttachedKid,
@@ -95,7 +97,7 @@ export function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, extr
     phase: "ready",
     lang,
     profile: { ...PROFILE, language: lang },
-    deployment: DEFAULT_CONFIG,
+    deployment: BEFORE_217,
     cfg: { backend: "mock" },
     my: { toAnswer: 0, planned: 0, nextPlanned: null, openBookings: 2 },
     ...extra

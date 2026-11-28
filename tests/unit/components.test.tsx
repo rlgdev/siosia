@@ -16,6 +16,8 @@ import { CAR_PAINTS, carPaint, iconLabel, iconSvg, normalPaint, profileIcon, sha
 import { InfoTip } from "../../src/components/InfoTip";
 import { SharingBanner } from "../../src/components/SharingBanner";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
+/** 2.17 (V89): these cases are the app before the features "conversations", "direct" and "historyPages" (tests/unit/conversation-ui.test.tsx has them). */
+const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
 import type { Lang, MyState, OfferView, Profile, RideView, Vehicle } from "../../src/core/types";
 import { I18nProvider, translator } from "../../src/i18n";
 import { en } from "../../src/i18n/en";
@@ -42,7 +44,7 @@ function setup(lang: Lang, ui: ReactNode, backend?: Partial<Backend>) {
     phase: "ready",
     lang,
     profile: { userId: "u", nickname: "Ola", language: lang, riderCancels: 0, driverCancels: 0, lateCancels: 0, rating: { mean: null, count: 0 } },
-    deployment: DEFAULT_CONFIG,
+    deployment: BEFORE_217,
     cfg: { backend: "mock" }
   };
   return render(
@@ -114,7 +116,7 @@ describe("S1 Home (FR-080, FR-083, V22)", () => {
       phase: "ready",
       lang: "en",
       profile: { userId: "u", nickname: "Ola", language: "en", riderCancels: 0, driverCancels: 0, lateCancels: 0, rating: { mean: null, count: 0 } },
-      deployment: DEFAULT_CONFIG,
+      deployment: BEFORE_217,
       cfg: { backend: "mock" },
       my: { toAnswer: 2, planned: 3, nextPlanned: { kind: "appointment", at: at.getTime(), title: "Childcare", serviceId: "childcare" } }
     };
@@ -141,7 +143,7 @@ describe("S1 Home: a finished ride's receipt after a relaunch (C8, §12)", () =>
       lang,
       uid: "u",
       profile: { userId: "u", nickname: "Ola", language: lang, riderCancels: 0, driverCancels: 0, lateCancels: 0, rating: { mean: null, count: 0 } },
-      deployment: DEFAULT_CONFIG,
+      deployment: BEFORE_217,
       cfg: { backend: "mock" },
       my: { toAnswer: 0, planned: 0, nextPlanned: null, ride: null, ...my },
       ...extra
@@ -356,7 +358,7 @@ describe("D2 Offer card", () => {
 function mount(lang: Lang, ui: ReactNode, snap: Record<string, unknown>, backend: Partial<Backend> = {}) {
   const store = new AppStore();
   store.backend = backend as Backend;
-  (store as unknown as { snap: object }).snap = { ...store.get(), phase: "ready", lang, deployment: DEFAULT_CONFIG, cfg: { backend: "mock" }, ...snap };
+  (store as unknown as { snap: object }).snap = { ...store.get(), phase: "ready", lang, deployment: BEFORE_217, cfg: { backend: "mock" }, ...snap };
   const view = render(
     <StoreContext.Provider value={store}>
       <I18nProvider lang={lang}>{ui}</I18nProvider>

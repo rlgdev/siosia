@@ -1142,7 +1142,7 @@ describe("kids, kid ratings, photos, chat (2.3: FR-200–225, V44–V48)", () =>
     expect(code(() => chat("client", `ride:${a.id}`))).toBe("not_found");
     expect(code(() => chat("client", room.toUpperCase() as ChatRoom))).toBe("not_found"); // spelled as the rows name it (C14, both twins)
     expect(code(() => send("client", `appt:${a.id.toUpperCase()}`, "Hi"))).toBe("not_found");
-    expect(chat("client", room)).toEqual({ room, other: expect.objectContaining({ nickname: "Siosia", photo: JPEG }), messages: [], open: true, unread: 0 });
+    expect(chat("client", room)).toEqual({ room, other: expect.objectContaining({ nickname: "Siosia", photo: JPEG }), messages: [], open: true, unread: 0, party: pub("siosia") }); // 2.17 (FR-391): whose it is
     for (const bad of ["", "   ", "x".repeat(501)]) expect(code(() => send("client", room, bad))).toBe("bad_input");
     pushes = [];
     const m1 = send("client", room, "  Zosia has a nut allergy  ");

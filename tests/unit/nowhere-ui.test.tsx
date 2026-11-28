@@ -12,6 +12,8 @@ import { ChatPanel } from "../../src/components/ChatSheet";
 import { NotificationsBell } from "../../src/components/Notifications";
 import { Page, Panel } from "../../src/components/ui";
 import { DEFAULT_CONFIG, DEFAULT_SERVICES } from "../../src/core/defaults";
+/** 2.17 (V89): these cases are the app before the features "conversations", "direct" and "historyPages" (tests/unit/conversation-ui.test.tsx has them). */
+const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
 import type { AppointmentView, ChatEntry, ChatThread, HistoryItem, Lang, NotificationItem, Profile, RideView } from "../../src/core/types";
 import { ServerError } from "../../src/core/types";
 import { I18nProvider } from "../../src/i18n";
@@ -38,7 +40,7 @@ function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, extra: Reco
     phase: "ready",
     lang,
     profile: { ...PROFILE, language: lang },
-    deployment: DEFAULT_CONFIG,
+    deployment: BEFORE_217,
     cfg: { backend: "mock" },
     my: MY,
     ...extra

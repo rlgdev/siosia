@@ -112,6 +112,8 @@ export interface PushParams {
   room?: string;
   /** The message's id: push-dispatch drops a message the recipient read before it went out (C6). */
   messageId?: string;
+  /** 2.17 (FR-386): a General message about an event — an appointment (service, at) or a ride (at). */
+  aboutKind?: "appt" | "ride";
   /** 2.12.3: the emoji of a reaction (text / photo / room / messageId / updateId name what it is on). */
   emoji?: string;
   /** 2.3: the attached kids' names, for reminders and the accept text ("with Zosia and Kuba"). */
@@ -315,7 +317,8 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     appt_ride_lost: ["Ride needs a driver", "{service} {when}: the ride {leg} has no driver again."],
     appt_ride_failed: ["No driver found", "{service} {when}: the ride {leg} didn't happen."],
     // 2.3 (FR-222): the sender's own words; the tag is the room, so a newer message replaces the older.
-    chat_message: ["{sender}", "{text}"],
+    // 2.17 (FR-386): a General message about an event names it after the sender ("Roman · Childcare 3 Nov").
+    chat_message: ["{sender}{topic}", "{text}"],
     // 2.5 (FR-232, FR-241): a session update names the kid it is about (else the service); the
     // heading-home notice says how far away the client is.
     session_update: ["{sender}{about}", "{update}"],
@@ -369,7 +372,7 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     appt_ride_taken: ["Przejazd potwierdzony: {driver}", "{service} {when}: przejazd {leg} ma kierowcę."],
     appt_ride_lost: ["Przejazd szuka kierowcy", "{service} {when}: przejazd {leg} znów bez kierowcy."],
     appt_ride_failed: ["Nie znaleziono kierowcy", "{service} {when}: przejazd {leg} nie doszedł do skutku."],
-    chat_message: ["{sender}", "{text}"],
+    chat_message: ["{sender}{topic}", "{text}"],
     session_update: ["{sender}{about}", "{update}"],
     client_coming: ["{client} wraca do domu", "Za około {minutes} min — na miejscu ok. {eta}."],
     family_invite: ["{sender} zaprasza Cię do rodziny", "Wspólne dzieci i terminy. Otwórz Siosię, aby dołączyć."],
@@ -594,6 +597,13 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     // 2.5: an update's words, "📷" marking a photo — alone when there are no words.
     update: params.photo ? (cut ? `${cut} 📷` : l === "pl" ? "📷 Zdjęcie" : "📷 Photo") : cut,
     about: params.kid || params.service ? ` · ${params.kid || params.service}` : "",
+    // 2.17 (FR-386): the event a General message is about — " · Childcare 3 Nov", " · Ride 3 Nov"
+    topic:
+      params.aboutKind === "ride"
+        ? ` · ${l === "pl" ? "Przejazd" : "Ride"} ${dayMonth(ms, l, tz)}`.trimEnd()
+        : params.aboutKind === "appt"
+          ? ` · ${[params.service || params.serviceId || "", dayMonth(ms, l, tz)].filter(Boolean).join(" ")}`
+          : "",
     // 2.12.3: a reaction — the emoji, and what it is on: a message's words in quotes, an update as above
     emoji: params.emoji ?? "",
     item: params.room ? (cut ? (l === "pl" ? `„${cut}”` : `“${cut}”`) : "") : params.photo ? (cut ? `${cut} 📷` : l === "pl" ? "📷 Zdjęcie" : "📷 Photo") : cut,

@@ -20,6 +20,8 @@ import {
   type ChatRoom,
   type ChatThread,
   type ChatEntry,
+  type Conversation,
+  type EventRoom,
   type ContractInput,
   type ContractView,
   type ContractPreview,
@@ -33,6 +35,7 @@ import {
   type SettleResult,
   type NotificationItem,
   type HistoryItem,
+  type HistoryPage,
   type Kid,
   type KidInput,
   type Leg,
@@ -573,6 +576,14 @@ export class SupabaseBackend implements Backend {
     const items = await this.rpc<HistoryItem[]>("siosia_timeline");
     return items.map((h) => (h.kind === "appointment" ? { ...h, appointment: withOpen(h.appointment) } : h));
   }
+  /** 2.17 part 2 (FR-392): only called once siosia_config advertises "historyPages" (V89). */
+  async timelinePage(opts: { before?: number | null; limit?: number } = {}) {
+    const p = await this.rpc<HistoryPage>("siosia_timeline_page", {
+      p_before: typeof opts.before === "number" ? new Date(opts.before).toISOString() : null,
+      p_limit: opts.limit ?? null
+    });
+    return { more: !!p.more, items: p.items.map((h) => (h.kind === "appointment" ? { ...h, appointment: withOpen(h.appointment) } : h)) };
+  }
   async setOffers(ids: string[]) {
     return this.profile(await this.rpc<Profile>("siosia_set_offers", { p_ids: ids }));
   }
@@ -638,6 +649,20 @@ export class SupabaseBackend implements Backend {
   /** 2.15 (FR-349): only called once siosia_config advertises "chats" (V89). */
   chats() {
     return this.rpc<ChatEntry[]>("siosia_chats");
+  }
+  /** 2.17 (FR-385): only called once siosia_config advertises "conversations" (V89). */
+  conversation(party: string, opts: { before?: number | null; limit?: number; markRead?: boolean; focus?: ChatRoom | null } = {}) {
+    return this.rpc<Conversation>("siosia_conversation", {
+      p_party: party,
+      p_before: typeof opts.before === "number" ? new Date(opts.before).toISOString() : null,
+      p_limit: opts.limit ?? null,
+      p_mark_read: !!opts.markRead,
+      p_focus: opts.focus ?? null
+    });
+  }
+  /** 2.17 (FR-383): only called once siosia_config advertises "direct" (V89). */
+  directRoom(party: string) {
+    return this.rpc<ChatRoom>("siosia_direct_room", { p_party: party });
   }
   // ---------- 2.5: session updates and heading home ----------
 
@@ -776,8 +801,10 @@ export class SupabaseBackend implements Backend {
     await this.rpc("siosia_read_notifications");
   }
 
-  async sendMessage(room: ChatRoom, text: string) {
-    const m = await this.rpc<ChatMessage>("siosia_send_message", { p_room: room, p_text: text });
+  async sendMessage(room: ChatRoom, text: string, about: EventRoom | null = null) {
+    // 2.17: the three-argument function only with an about tag (feature "direct"), so a message
+    // without one still goes through a database before 2.17 (V89).
+    const m = await this.rpc<ChatMessage>("siosia_send_message", about ? { p_room: room, p_text: text, p_about: about } : { p_room: room, p_text: text });
     // The caller shows it from this result; the live feed on this device skips it.
     for (const s of this.chatSubs) if (s.room === room) s.seen.add(m.id);
     return m;

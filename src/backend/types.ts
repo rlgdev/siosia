@@ -20,6 +20,8 @@ import type {
   ChatRoom,
   ChatThread,
   ChatEntry,
+  Conversation,
+  EventRoom,
   ContractInput,
   ContractView,
   ContractPreview,
@@ -36,6 +38,7 @@ import type {
   SettleResult,
   DeploymentConfig,
   HistoryItem,
+  HistoryPage,
   Leg,
   Place,
   Planned,
@@ -208,6 +211,11 @@ export interface Backend {
   planned(): Promise<Planned>;
   /** Finished appointments and rides, newest first (H1). */
   timeline(): Promise<HistoryItem[]>;
+  /**
+   * 2.17 part 2 (FR-392, feature historyPages): History in pages — the newest `limit` (50, 1–200) dated
+   * before `before` (ms: the oldest `at` shown), and whether older ones exist.
+   */
+  timelinePage(opts?: { before?: number | null; limit?: number }): Promise<HistoryPage>;
   setOffers(ids: string[]): Promise<Profile>;
   saveHome(place: Place | null): Promise<Profile>;
   rateAppointment(id: string, stars: number, comment: string): Promise<void>;
@@ -227,9 +235,19 @@ export interface Backend {
   setPhoto(target: { kind: "profile" } | { kind: "kid"; id: string }, jpeg: Blob | null): Promise<string | null>;
   /** A room's thread as the viewer sees it; marks it read when `markRead`. */
   chat(room: ChatRoom, markRead?: boolean): Promise<ChatThread>;
-  sendMessage(room: ChatRoom, text: string): Promise<ChatMessage>;
+  /** 2.17 (FR-384): `about` tags a General (dm:) message with the event it answers (feature "direct"). */
+  sendMessage(room: ChatRoom, text: string, about?: EventRoom | null): Promise<ChatMessage>;
   /** 2.15 (FR-349): the Messages list — my threads grouped by person, newest first (feature "chats"). */
   chats(): Promise<ChatEntry[]>;
+  /**
+   * 2.17 (FR-385): one conversation with a person (a public id) — every room shared with them as
+   * topics, paged by time (`before` = the oldest sentAt shown); `markRead` marks every room read;
+   * `focus` (the room a link or a chat button named) is listed on the first page even when closed and
+   * empty, when it is one of the rooms shared (feature "conversations").
+   */
+  conversation(party: string, opts?: { before?: number | null; limit?: number; markRead?: boolean; focus?: ChatRoom | null }): Promise<Conversation>;
+  /** 2.17 (FR-383): the General thread with a person, made on first use; no_thread when not allowed (feature "direct"). */
+  directRoom(party: string): Promise<ChatRoom>;
   /** Live messages of a room (both directions) while subscribed. */
   onMessage(room: ChatRoom, cb: (m: ChatMessage) => void): Unsub;
   /** 2.5 (FR-230–233): the session feed of an appointment I am a party of; `seen` stamps my presence in it. */

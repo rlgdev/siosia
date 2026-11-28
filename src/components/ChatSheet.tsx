@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage, ChatRoom, ChatThread } from "../core/types";
 import { hasFeature, ServerError } from "../core/types";
 import { useI18n } from "../i18n";
-import { chatRoomOf, useApp, useListsKey, useStore } from "../state/store";
+import { chatRoomOf, useApp, useListsKey, usePanelArg, usePanelOnTop, useStore } from "../state/store";
 import { Avatar, Initial } from "./ProfileIcon";
 import { Reactions } from "./Reactions";
 import { Panel, RatingBadge, useBusy } from "./ui";
@@ -31,9 +31,9 @@ export const CHAT_HEARTBEAT_MS = 20_000;
 /** The chat panel (store panel "chat", panelArg = the room). */
 export function ChatPanel() {
   const { t } = useI18n();
-  const app = useApp();
+  const panelArg = usePanelArg();
   const store = useStore();
-  const room = chatRoomOf(app.panelArg);
+  const room = chatRoomOf(panelArg);
   // One sheet per room (as AppointmentPanel, APT-4): opening another room from a push or the bell
   // while this one is open starts afresh — no draft, thread or gone state carried across.
   return (
@@ -48,7 +48,7 @@ export function ChatPanel() {
  * got another driver or was given back; an appointment request was withdrawn or answered; a link
  * that names no room is just "not available"), and the way to the other threads.
  */
-function ChatGone({ room }: { room: ChatRoom | null }) {
+export function ChatGone({ room }: { room: ChatRoom | null }) {
   const { t } = useI18n();
   const app = useApp();
   const store = useStore();
@@ -80,6 +80,11 @@ export function ChatSheet({ room }: { room: ChatRoom }) {
   const [text, setText] = useState("");
   const [busy, run, error, setError] = useBusy();
   const end = useRef<HTMLLIElement>(null);
+  // 2.17 (APT-14): a chat under another panel stays mounted but is not looked at — no read marks.
+  const top = usePanelOnTop();
+  const topRef = useRef(top);
+  topRef.current = top;
+  const shown = useCallback(() => visible() && topRef.current, []);
 
   // Marks read only while the thread is in front (FR-224); `refresh` then renews my state so the
   // badges drop — once, not on every reload, or a refresh would reload and reload again.
@@ -107,33 +112,33 @@ export function ChatSheet({ room }: { room: ChatRoom }) {
   // Reloads on a change of my state (read receipts, a message that came while the app was away).
   const listsKey = useListsKey();
   useEffect(() => {
-    const mark = visible();
+    const mark = shown();
     void load(mark, mark && first.current);
     first.current = false;
-  }, [load, listsKey]);
+  }, [load, listsKey, shown]);
   // The heartbeat: read + presence while visible, no refresh of my state (that happened on open and
   // happens once more when the app comes back in front — never a reload loop).
   useEffect(() => {
     if (gone) return;
-    const id = setInterval(() => void load(visible()), CHAT_HEARTBEAT_MS);
+    const id = setInterval(() => void load(shown()), CHAT_HEARTBEAT_MS);
     const seen = () => {
-      if (visible()) void load(true, true);
+      if (shown()) void load(true, true);
     };
     document.addEventListener("visibilitychange", seen);
     return () => {
       clearInterval(id);
       document.removeEventListener("visibilitychange", seen);
     };
-  }, [load, gone]);
+  }, [load, gone, shown]);
   // Live messages of this room, both directions, while the thread is open.
   useEffect(() => {
     if (gone || typeof store.api.onMessage !== "function") return;
     return store.api.onMessage(room, (m) => {
       setThread((th) => append(th, m));
       // Theirs, read at once while in front: mark it so and renew the badges.
-      if (!m.mine && visible()) void load(true, true);
+      if (!m.mine && shown()) void load(true, true);
     });
-  }, [store, room, load, gone]);
+  }, [store, room, load, gone, shown]);
   // 2.12.3: the message comes back with its reactions; it replaces the one shown.
   const react = async (m: ChatMessage, emoji: string | null) => {
     const x = await store.api.reactMessage(m.id, emoji);
@@ -180,7 +185,7 @@ export function ChatSheet({ room }: { room: ChatRoom }) {
       {failed && !thread ? (
         <div className="row spread">
           <p className="form-error">{t("chat.error")}</p>
-          <button type="button" className="btn btn-secondary btn-small" onClick={() => void load(visible())}>
+          <button type="button" className="btn btn-secondary btn-small" onClick={() => void load(shown())}>
             {t("common.retry")}
           </button>
         </div>
@@ -264,7 +269,7 @@ export function ChatButton({ room, unread, small, label, testId }: { room: ChatR
       type="button"
       className={`btn btn-secondary chat-btn${small ? " btn-small" : ""}`}
       aria-label={n ? `${text} · ${t("chat.unread", { n })}` : text}
-      onClick={() => store.openPanel("chat", room)}
+      onClick={() => store.openChat(room)}
       data-testid={testId ?? "chat-open"}
     >
       <Icon name="chat" className="ico-inline" /> {text}

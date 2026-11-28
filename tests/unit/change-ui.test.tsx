@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../src/backend/types";
 import { toLocalInput } from "../../src/components/datetime";
 import { DEFAULT_CONFIG, DEFAULT_SERVICES } from "../../src/core/defaults";
+/** 2.17 (V89): History here is the one list of 2.16 (tests/unit/conversation-ui.test.tsx has the pages). */
+const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
 import type { AppointmentView, CatalogItem, ChangeInput, ChangeView, Lang, Profile } from "../../src/core/types";
 import { ServerError } from "../../src/core/types";
 import { I18nProvider } from "../../src/i18n";
@@ -68,7 +70,7 @@ function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, extra: Reco
     phase: "ready",
     lang,
     profile: { ...PROFILE, language: lang },
-    deployment: DEFAULT_CONFIG,
+    deployment: BEFORE_217,
     cfg: { backend: "mock" },
     my: { toAnswer: 0, planned: 0, nextPlanned: null, openBookings: 0 },
     ...extra

@@ -86,10 +86,11 @@ function DriverMain() {
   }, [ride, ended, pending]);
   const summary = !ride && ended?.status === "completed" ? ended : null;
 
-  // A new offer must be visible: close any open panel (it would hide the card and its countdown).
+  // A new offer must be visible: close every open panel, those under the top one too (review of 2.17:
+  // History → a ride → its chat left History over the card and its countdown).
   const offerKey = offer?.id ?? null;
   useEffect(() => {
-    if (offerKey && store.get().panel) store.closePanel();
+    if (offerKey && store.get().panel) store.closeAllPanels();
   }, [offerKey, store]);
 
   // Today's earnings on D1 (FR-027), refreshed after each trip.

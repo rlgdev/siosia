@@ -9,6 +9,7 @@ import { wordsOf } from "./components/SignIn";
 import { DriverApp } from "./screens/driver/DriverApp";
 import { VehiclePanel } from "./screens/driver/VehicleForm";
 import { ChatPanel } from "./components/ChatSheet";
+import { ConversationPanel } from "./screens/Conversation";
 import { AppointmentPanel } from "./screens/Appointment";
 import { DriverBookingsPanel } from "./screens/Bookings";
 import { Home } from "./screens/Home";
@@ -25,7 +26,7 @@ import { RidePanel } from "./screens/RidePanel";
 import { RiderApp } from "./screens/rider/RiderApp";
 import { Confirm } from "./components/ui";
 import { useRobotSiosia } from "./state/demo";
-import { AppStore, StoreContext, useApp, useStore } from "./state/store";
+import { AppStore, PanelSlotContext, StoreContext, useApp, useStore, type PanelSlot } from "./state/store";
 
 /** A move code on an app that already has a profile: merge only after a clear yes. */
 function MoveConfirm() {
@@ -153,6 +154,73 @@ function LinkToast() {
   );
 }
 
+/** One panel of the stack (its argument comes from its slot: a lower one keeps its own). */
+function PanelOf({ slot }: { slot: PanelSlot }) {
+  const arg = slot.arg;
+  switch (slot.panel) {
+    case "profile":
+      return <ProfilePanel />;
+    case "history":
+      return <HistoryPanel />;
+    case "vehicle":
+      return <VehiclePanel />;
+    case "appointment":
+      return <AppointmentPanel key={arg ?? ""} />;
+    case "bookings":
+      return <DriverBookingsPanel />;
+    case "request":
+      return <RequestPanel />;
+    case "chat":
+      return <ChatPanel />;
+    case "family":
+      return <FamilyPanel key={arg ?? ""} />;
+    case "yolo":
+      return <YoloPanel />;
+    case "report":
+      return <ReportPanel key={arg ?? "now"} />;
+    case "messages":
+      return <MessagesPanel />;
+    case "ride":
+      return <RidePanel key={arg ?? ""} />;
+    case "settle":
+      return <SettlePanel key={arg ?? "all"} />;
+    case "conversation":
+      return <ConversationPanel key={arg ?? ""} />;
+  }
+}
+
+/**
+ * 2.17 (FR-393, APT-14): the open panel over the ones it was opened from — those stay mounted but
+ * hidden, so a draft in C3 survives its chat or a bell item opened over it, and ← shows it as it was.
+ */
+export function PanelStack() {
+  const app = useApp();
+  if (!app.panel) return null;
+  const slots: PanelSlot[] = [...app.under, { panel: app.panel, arg: app.panelArg }];
+  return (
+    <>
+      {slots.map((slot, i) => {
+        const top = i === slots.length - 1;
+        const view = (
+          <PanelSlotContext.Provider value={{ ...slot, top }}>
+            <PanelOf slot={slot} />
+          </PanelSlotContext.Provider>
+        );
+        // the key stays the same when a panel goes under another or comes back on top
+        return top ? (
+          <div key={`${i}|${slot.panel}|${slot.arg ?? ""}`} className="panel-slot">
+            {view}
+          </div>
+        ) : (
+          <div key={`${i}|${slot.panel}|${slot.arg ?? ""}`} className="panel-slot" hidden data-testid="panel-under">
+            {view}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 function Screens() {
   const app = useApp();
   useRobotSiosia();
@@ -203,19 +271,7 @@ function Screens() {
       <MasterConfirm />
       <MoveConfirm />
       <LeaveDriveConfirm />
-      {app.phase === "ready" && app.panel === "profile" && <ProfilePanel />}
-      {app.phase === "ready" && app.panel === "history" && <HistoryPanel />}
-      {app.phase === "ready" && app.panel === "vehicle" && <VehiclePanel />}
-      {app.phase === "ready" && app.panel === "appointment" && <AppointmentPanel key={app.panelArg ?? ""} />}
-      {app.phase === "ready" && app.panel === "bookings" && <DriverBookingsPanel />}
-      {app.phase === "ready" && app.panel === "request" && <RequestPanel />}
-      {app.phase === "ready" && app.panel === "chat" && <ChatPanel />}
-      {app.phase === "ready" && app.panel === "family" && <FamilyPanel key={app.panelArg ?? ""} />}
-      {app.phase === "ready" && app.panel === "yolo" && <YoloPanel />}
-      {app.phase === "ready" && app.panel === "report" && <ReportPanel key={app.panelArg ?? "now"} />}
-      {app.phase === "ready" && app.panel === "messages" && <MessagesPanel />}
-      {app.phase === "ready" && app.panel === "ride" && <RidePanel key={app.panelArg ?? ""} />}
-      {app.phase === "ready" && app.panel === "settle" && <SettlePanel key={app.panelArg ?? "all"} />}
+      {app.phase === "ready" && <PanelStack />}
     </>
   );
 }

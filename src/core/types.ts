@@ -742,7 +742,12 @@ export type ServerFeature =
   | "paidUndo"
   // 2.16 part 2 (FR-375, FR-376): what joining / leaving a family and applying a contract to the past mean, asked first
   | "familyPreview"
-  | "contractPreview";
+  | "contractPreview"
+  // 2.17 (FR-382–387): one conversation per person (siosia_conversation) and the General thread (siosia_direct_room, about tags)
+  | "conversations"
+  | "direct"
+  // 2.17 part 2 (FR-392): History in pages (siosia_timeline_page)
+  | "historyPages";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);
@@ -875,8 +880,10 @@ export interface AttachedKid {
   myRating: number | null;
 }
 
-/** A chat room: a ride with its driver, or an accepted appointment. */
-export type ChatRoom = `ride:${string}` | `appt:${string}`;
+/** A chat room: a ride with its driver, or an accepted appointment; 2.17: a General thread of two people (dm:<id>). */
+export type ChatRoom = `ride:${string}` | `appt:${string}` | `dm:${string}`;
+/** 2.17 (FR-384): an event a General message can be about. */
+export type EventRoom = `ride:${string}` | `appt:${string}`;
 
 export interface ChatMessage {
   id: string;
@@ -904,6 +911,8 @@ export interface ChatThread {
   room: ChatRoom;
   /** The other party, as the viewer may see them. */
   other: PublicParty;
+  /** 2.17 (FR-391): their public id (null once their profile is gone) — the app opens their conversation; absent before 2.17. */
+  party?: string | null;
   messages: ChatMessage[];
   /** Sending still allowed (live, or within 24 h after the end). */
   open: boolean;
@@ -918,7 +927,8 @@ export type ChatUnread = Record<string, number>;
  * booked or request time). The app words it in the viewer's language ("Childcare · Tue 3 Nov").
  */
 export interface ChatTopic {
-  kind: "appt" | "ride";
+  /** 2.17: "general" = the General thread of two people (at = when it began). */
+  kind: "appt" | "ride" | "general";
   /** The appointment's catalog entry (null for a ride). */
   serviceId: string | null;
   /** The appointment's start, the ride's booked pickup (else when it was requested). */
@@ -945,6 +955,84 @@ export interface ChatEntry {
   unread: number;
   last: { text: string; at: number; mine: boolean; room: ChatRoom; topic: ChatTopic };
   rooms: ChatRoomEntry[];
+}
+
+/** 2.17 (FR-385): a topic's status chip. */
+export type TopicStatus = "planned" | "now" | "done" | "cancelled";
+
+/** 2.17 (FR-385): a message in a conversation; `later` = a General reply about this topic's event. */
+export interface ConversationMessage extends ChatMessage {
+  later: boolean;
+}
+
+/** 2.17 (FR-385, V124): one topic of a conversation — an appointment, a ride, or General. */
+export interface ConversationTopic {
+  /** The room it is written in (General: the thread written to). */
+  room: ChatRoom;
+  kind: "appointment" | "ride" | "general";
+  /** What it is about, for the header ("Childcare · Tue 3 Nov"); General: kind "general", at = when it began. */
+  title: ChatTopic;
+  /** Planned / Now / Done / Cancelled (null for General). */
+  status: TopicStatus | null;
+  /** The event's start (a ride: booked, else requested); null for General. */
+  startsAt: number | null;
+  /** What the arrow opens. */
+  appointmentId: string | null;
+  rideId: string | null;
+  /** Writable now (an event: live or within 24 h after its end; General: always). */
+  open: boolean;
+  /** Unread over the whole topic, not only this page. */
+  unread: number;
+  /**
+   * Review of 2.17 (V127): unread as the call began — the messages its read marks (markRead) just set
+   * still count. What the app folds by: a topic with something I had not seen never starts folded.
+   * Absent from a database before the review.
+   */
+  unreadBefore?: number;
+  /** Its messages of this page, oldest first. */
+  messages: ConversationMessage[];
+  /** 2.17 part 2 (FR-388): an appointment's booked end (the header's "16:00–19:00"); null for a ride and General. */
+  endsAt?: number | null;
+  /** 2.17 part 2 (FR-388): the messages under this topic over all pages (a folded topic's "5 messages"). */
+  count?: number;
+  /** 2.17 part 2 (FR-390): the appointment's session updates (notes and photos) and how many of them have a photo. */
+  updates?: number;
+  photos?: number;
+  /** 2.17 part 2 (FR-390): thin lines of what happened (requested, accepted, changes, cancelled, settled), oldest first. */
+  events?: ConversationEvent[];
+}
+
+/** 2.17 part 2 (FR-390): a thin line in a topic — what happened to the event, with its note. */
+export interface ConversationEvent {
+  kind: "requested" | "accepted" | "change" | "cancelled" | "settled";
+  at: number;
+  /** Who did it, seen from the viewer; "system" = a lapse or a gone account; null = nobody in particular (settled). */
+  by: "me" | "them" | "system" | null;
+  /** The request note, the change's note, the reason of a cancellation ("" = none). */
+  note: string;
+  /** kind "change": the proposal (a move: the new start and length; a length: the minutes) and its outcome. */
+  change: { kind: ChangeKind; status: "proposed" | "accepted" | "declined"; startsAt: number; durationMin: number; minutes: number | null } | null;
+}
+
+/** 2.17 part 2 (FR-392): a page of History — finished appointments and rides, newest first; `more` = older ones exist. */
+export interface HistoryPage {
+  items: HistoryItem[];
+  more: boolean;
+}
+
+/** 2.17 (FR-385): one conversation with a person — every room I share with them, as topics. */
+export interface Conversation {
+  /** The public id asked for. */
+  party: string;
+  other: PublicParty;
+  /** Topics, oldest activity first; the first page lists every open topic, even an empty one. */
+  topics: ConversationTopic[];
+  /** Older messages exist: ask again with `before` = the oldest sentAt shown. */
+  more: boolean;
+  /** The rooms one may write in now. */
+  writable: ChatRoom[];
+  /** A General thread exists or may be started with them (V122). */
+  canDirect: boolean;
 }
 
 /** 2.5 (FR-230): one session update as a party sees it. */
@@ -1219,7 +1307,9 @@ export type ServerErrorCode =
   | "no_change"
   | "ride_started"
   // 2.15 dobry Pancio checks what the dialog showed
-  | "changed";
+  | "changed"
+  // 2.17: no General thread may be started with this person (V122)
+  | "no_thread";
 
 export class ServerError extends Error {
   readonly code: ServerErrorCode;

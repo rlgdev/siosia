@@ -8,6 +8,7 @@ import type {
   ChangeInput,
   ChatMessage,
   ChatRoom,
+  EventRoom,
   ContractInput,
   DeploymentConfig,
   KidInput,
@@ -270,6 +271,9 @@ export class MockBackend implements Backend {
   timeline() {
     return this.call((e) => e.timeline(this.uid));
   }
+  timelinePage(opts: { before?: number | null; limit?: number } = {}) {
+    return this.call((e) => e.timelinePage(this.uid, opts));
+  }
   setOffers(ids: string[]) {
     return this.call((e) => e.setOffers(this.uid, ids));
   }
@@ -308,11 +312,18 @@ export class MockBackend implements Backend {
   chat(room: ChatRoom, markRead = false) {
     return this.call((e) => e.chat(this.uid, room, markRead));
   }
-  sendMessage(room: ChatRoom, text: string) {
-    return this.call((e) => e.sendMessage(this.uid, room, text));
+  sendMessage(room: ChatRoom, text: string, about: EventRoom | null = null) {
+    return this.call((e) => e.sendMessage(this.uid, room, text, about));
   }
   chats() {
     return this.call((e) => e.chats(this.uid));
+  }
+  // ---------- 2.17: one conversation per person ----------
+  conversation(party: string, opts: { before?: number | null; limit?: number; markRead?: boolean; focus?: ChatRoom | null } = {}) {
+    return this.call((e) => e.conversation(this.uid, party, opts));
+  }
+  directRoom(party: string) {
+    return this.call((e) => e.directRoom(this.uid, party));
   }
   // ---------- 2.5: session updates and heading home ----------
   updates(appointmentId: string, seen = false) {
