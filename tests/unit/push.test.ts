@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../src/backend/types";
 import { disablePush, enablePush, pushState } from "../../src/services/push";
-import { apptStatusText, CHAT_PUSH_CHARS, kidsText, leadText, PUSH_KINDS, pushText, rideLineText } from "../../supabase/functions/_shared/push-text";
-import { CHAT_GRACE_MS, claimRows, dispatch, MAX_ATTEMPTS, openUrl, type Deps, type OutboxRow, type Subscription } from "../../supabase/functions/push-dispatch/dispatch";
+import { apptStatusText, CHAT_PUSH_CHARS, kidsText, leadText, PUSH_KINDS, pushMaxAgeMin, pushText, pushUrl, rideLineText } from "../../supabase/functions/_shared/push-text";
+import { CHAT_GRACE_MS, claimRows, dispatch, MAX_ATTEMPTS, openUrl, RUN_BUDGET_MS, SEND_TIMEOUT_MS, tooOld, type Deps, type OutboxRow, type Subscription } from "../../supabase/functions/push-dispatch/dispatch";
 
 const AT = Date.UTC(2026, 9, 12, 12, 30); // 14:30 in Warsaw (CEST)
 
@@ -380,7 +380,7 @@ describe("push-dispatch", () => {
   it("sends an open request to a member as appt_open, tagged by the appointment, opening it (V36; 2.15: C3 with I can do it)", async () => {
     const params = { service: "Childcare", at: AT, end: AT + 3 * 3600_000, client: "Toria", provider: "", place: "Krakowskie Przedmieście 26", open: true };
     const { deps, log } = fake([{ ...row(11, "ewa", 1), kind: "appt_open", ride_id: null, appointment_id: "a11", params }], { ewa: [sub("https://push/e")] }, {});
-    expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+    expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
     expect(JSON.parse(log.payloads[0])).toEqual({
       title: "Can you help? Childcare",
       body: "Toria asks: Childcare Mon 12 Oct, 14:30–17:30 · Krakowskie Przedmieście 26. Open Siosia to take it.",
@@ -396,7 +396,7 @@ describe("push-dispatch", () => {
       { roman: [sub("https://push/r")] },
       {}
     );
-    expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+    expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
     // kind and room ride along, so the service worker can hand the message to an open thread.
     expect(JSON.parse(log.payloads[0])).toEqual({ title: "Toria", body: "Running 5 min late", tag: "chat:ride:r1", url: "./?chat=ride:r1", kind: "chat_message", room: "ride:r1" });
     // An appointment room: appointment_id set for the outbox, the room still rules the tag and the URL.
@@ -414,7 +414,7 @@ describe("push-dispatch", () => {
     for (const kind of kinds) expect(openUrl(kind)).toBe("./?open=planned");
     expect(openUrl("booking_later" as never)).toBe("./?open=planned"); // any later booking_* kind
     for (const kind of ["time_to_go", "driver_coming", "driver_arrived", "request_new"] as const) expect(openUrl(kind)).toBe("./");
-    const { deps, log } = fake([{ ...row(7, "driver", 1), kind: "booking_new", params: { pickup: "Home", dropoff: "School", at: AT } }], { driver: [sub("https://push/d")] }, {});
+    const { deps, log } = fake([{ ...row(7, "driver", 1), kind: "booking_new", params: { pickup: "Home", dropoff: "School", at: Date.now() + 3600_000 } }], { driver: [sub("https://push/d")] }, {});
     await dispatch(deps);
     expect(JSON.parse(log.payloads[0])).toMatchObject({ tag: "booking_new:r1", url: "./?open=planned" });
   });
@@ -426,7 +426,7 @@ describe("push-dispatch", () => {
       { rider: [sub("https://push/a"), sub("https://push/b")], gone: [sub("https://push/410")], flaky: [sub("https://push/503")] },
       { "https://push/410": 410, "https://push/503": 503 }
     );
-    expect(await dispatch(deps)).toEqual({ sent: 1, failed: 1, dropped: 1, skipped: 0 });
+    expect(await dispatch(deps)).toEqual({ sent: 1, failed: 1, dropped: 1, skipped: 0, expired: 0, released: 0 });
     expect(log.sent).toEqual(["https://push/a", "https://push/b"]);
     expect(JSON.parse(log.payloads[0])).toEqual({ title: "Roman is on the way", body: "Your driver is heading to the pickup.", tag: "driver_coming:r1", url: "./", kind: "driver_coming" });
     expect(log.dropped).toEqual(["https://push/410"]);
@@ -450,7 +450,7 @@ describe("push-dispatch", () => {
 
     it("drops a message the recipient read meanwhile: marked done, nothing sent (belt and braces to the SQL)", async () => {
       const { deps, log } = fake([chat(21, 10_000)], subs, {}, new Set(["m21"]));
-      expect(await dispatch(deps)).toEqual({ sent: 0, failed: 0, dropped: 0, skipped: 1 });
+      expect(await dispatch(deps)).toEqual({ sent: 0, failed: 0, dropped: 0, skipped: 1, expired: 0, released: 0 });
       expect(log.sent).toEqual([]);
       expect(log.marked).toEqual([21]); // done — not left for the next run
       expect(log.failed).toEqual([]);
@@ -459,7 +459,7 @@ describe("push-dispatch", () => {
 
     it("sends an unread message, asking right before the send; a read one in the same batch is skipped", async () => {
       const { deps, log } = fake([chat(22, 10_000), chat(23, 10_000, "m23", "appt:a1"), chat(24, 10_000)], subs, {}, new Set(["m23"]));
-      expect(await dispatch(deps)).toEqual({ sent: 2, failed: 0, dropped: 0, skipped: 1 });
+      expect(await dispatch(deps)).toEqual({ sent: 2, failed: 0, dropped: 0, skipped: 1, expired: 0, released: 0 });
       expect(log.asked).toEqual(["read?:m22", "send:chat:ride:r1", "read?:m23", "read?:m24", "send:chat:ride:r1"]);
       expect(log.marked).toEqual([22, 23, 24]);
       expect(JSON.parse(log.payloads[0])).toMatchObject({ title: "Toria", body: "Running 5 min late", tag: "chat:ride:r1", url: "./?chat=ride:r1", kind: "chat_message", room: "ride:r1" });
@@ -469,12 +469,12 @@ describe("push-dispatch", () => {
       expect(CHAT_GRACE_MS).toBe(2000);
       // Queued 300 ms ago: waits the remaining 1700 ms, then asks — and the answer (read meanwhile) counts.
       const fresh = fake([chat(31, 300)], subs, {}, new Set(["m31"]));
-      expect(await dispatch(fresh.deps)).toEqual({ sent: 0, failed: 0, dropped: 0, skipped: 1 });
+      expect(await dispatch(fresh.deps)).toEqual({ sent: 0, failed: 0, dropped: 0, skipped: 1, expired: 0, released: 0 });
       expect(fresh.log.waited).toEqual([1700]);
       expect(fresh.log.asked).toEqual(["read?:m31"]);
       // Queued just now: the whole grace; still unread after it: sent.
       const now = fake([chat(32, 0)], subs, {});
-      expect(await dispatch(now.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+      expect(await dispatch(now.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
       expect(now.log.waited).toEqual([2000]);
       // A row whose clock runs ahead of ours never waits longer than the grace.
       const ahead = fake([chat(33, -5000)], subs, {});
@@ -482,7 +482,7 @@ describe("push-dispatch", () => {
       expect(ahead.log.waited).toEqual([2000]);
       // Older than the grace (a retried row, the minute sweep): no wait at all, asked at once.
       const old = fake([chat(34, 2000), chat(35, 60_000)], subs, {});
-      expect(await dispatch(old.deps)).toEqual({ sent: 2, failed: 0, dropped: 0, skipped: 0 });
+      expect(await dispatch(old.deps)).toEqual({ sent: 2, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
       expect(old.log.waited).toEqual([]);
       expect(old.log.asked).toEqual(["read?:m34", "send:chat:ride:r1", "read?:m35", "send:chat:ride:r1"]);
       // Rows claimed together: the waits of one run add up to about the grace, not to a grace per row.
@@ -503,7 +503,7 @@ describe("push-dispatch", () => {
         expect(settled).toBe(false);
         expect(log.asked).toEqual([]);
         await vi.advanceTimersByTimeAsync(600);
-        expect(await run).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+        expect(await run).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
         expect(log.asked).toEqual(["read?:m41", "send:chat:ride:r1"]);
       } finally {
         vi.useRealTimers();
@@ -512,7 +512,7 @@ describe("push-dispatch", () => {
 
     it("neither waits for nor asks about a message without an id, a row without created_at, or the other kinds", async () => {
       const noId = fake([chat(51, 10_000, null)], subs, {}, new Set(["m51"]));
-      expect(await dispatch(noId.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+      expect(await dispatch(noId.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
       expect(noId.log.asked).toEqual(["send:chat:ride:r1"]);
       const noStamp = fake([{ ...chat(52, 0), created_at: undefined }, { ...chat(53, 0), created_at: null }], subs, {});
       await dispatch(noStamp.deps);
@@ -520,7 +520,7 @@ describe("push-dispatch", () => {
       expect(noStamp.log.asked).toEqual(["read?:m52", "send:chat:ride:r1", "read?:m53", "send:chat:ride:r1"]);
       // Another kind with a messageId in its params (never happens) and a fresh created_at: untouched.
       const other = fake([{ ...row(54, "roman", 1), created_at: new Date(NOW).toISOString(), params: { driver: "Roman", messageId: "m54" } }], subs, {}, new Set(["m54"]));
-      expect(await dispatch(other.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+      expect(await dispatch(other.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
       expect(other.log.waited).toEqual([]);
       expect(other.log.asked).toEqual(["send:driver_coming:r1"]);
       expect(JSON.parse(other.log.payloads[0])).not.toHaveProperty("room");
@@ -531,7 +531,7 @@ describe("push-dispatch", () => {
       deps.isMessageRead = async () => {
         throw new Error("db down");
       };
-      expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0 });
+      expect(await dispatch(deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 });
       expect(log.marked).toEqual([61]);
     });
   });
@@ -1029,5 +1029,244 @@ describe("2.12.3 push-dispatch claims the kinds it words — and still works on 
     const rpc = vi.fn(async () => ({ data: null, error: { code: "57014", message: "timeout" } }));
     await expect(claimRows(rpc, 50)).rejects.toMatchObject({ code: "57014" });
     expect(rpc).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("2.18 ride news texts (RIDE-1, RIDE-2, FR-394, FR-395, V132)", () => {
+  const TZ = "Europe/Warsaw";
+  const base = { pickup: "Centrum", dropoff: "Praga", rider: "Ola", driver: "Roman" };
+
+  it("words each case by who or why, in EN and PL, tagged per ride, opening the ride (or the app while it goes on)", () => {
+    const cases: [Parameters<typeof pushText>[0], Record<string, unknown>, string, string][] = [
+      ["ride_cancelled", { by: "rider" }, "Ola cancelled the ride", "Ola anuluje kurs"],
+      ["ride_cancelled", { by: "driver", reason: "no_show" }, "Roman ended the ride", "Roman kończy kurs"],
+      ["ride_cancelled", { by: "system", reason: "other" }, "Ride cancelled", "Kurs anulowany"],
+      ["ride_cancelled", { by: "system", reason: "expired", at: AT }, "Booking cancelled", "Rezerwacja anulowana"],
+      ["ride_searching", { reason: "driver" }, "Looking for another driver", "Szukamy innego kierowcy"],
+      ["ride_searching", { reason: "driver_lost" }, "Looking for another driver", "Szukamy innego kierowcy"],
+      ["ride_expired", { by: "system" }, "No driver found", "Nie znaleziono kierowcy"],
+      ["ride_taken_away", { reason: "driver_lost" }, "Ride no longer yours", "Kurs nie jest już Twój"],
+      ["ride_taken_away", { reason: "busy", at: AT }, "Booking no longer yours", "Rezerwacja nie jest już Twoja"],
+      ["ride_ended", { by: "rider" }, "Ola ended the ride", "Ola kończy kurs"],
+      ["ride_ended", { by: "system" }, "Ride ended by itself", "Kurs zakończył się sam"]
+    ];
+    for (const [kind, extra, en, pl] of cases) {
+      const params = { ...base, ...extra };
+      const e = pushText(kind, params, "en", TZ, "r7");
+      expect(e.title, kind + " " + JSON.stringify(extra)).toBe(en);
+      expect(pushText(kind, params, "pl", TZ, "r7").title).toBe(pl);
+      expect(e.tag).toBe("ride:r7");
+      for (const t of [e.title, e.body]) expect(t).not.toMatch(/undefined|null|\{|\}|^\s|\s\s/);
+    }
+    expect(pushText("ride_searching", { ...base, reason: "driver_lost" }, "en", TZ, "r7").body).toBe(
+      "No sign of Roman for 15 minutes, so we offer your ride from Centrum to other drivers. The fare stays."
+    );
+    expect(pushText("ride_expired", { ...base, at: AT }, "en", TZ, "r7").body).toBe("Nobody took your ride from Centrum for Mon 12 Oct, 14:30. Ask again if you still need it.");
+    // nobody named: never " cancelled the ride"
+    expect(pushText("ride_cancelled", { by: "rider", pickup: "Centrum" }, "en", TZ, "r7").title).toBe("Someone cancelled the ride");
+    expect(pushText("ride_searching", { reason: "driver", pickup: "Centrum" }, "en", TZ, "r7").body).toMatch(/^Your driver can't take/);
+    for (const kind of ["ride_cancelled", "ride_expired", "ride_ended"] as const) {
+      expect(pushUrl(kind, {}, null, "r7")).toBe("./?open=history&ride=r7");
+      expect(pushUrl(kind, {}, null, null)).toBe("./?open=history");
+    }
+    for (const kind of ["ride_searching", "ride_taken_away"] as const) expect(pushUrl(kind, {}, null, "r7")).toBe("./");
+  });
+
+  it("are claimed by push-dispatch and shipped in its bundle (B8)", () => {
+    for (const k of ["ride_cancelled", "ride_searching", "ride_expired", "ride_taken_away", "ride_ended"]) expect(PUSH_KINDS).toContain(k);
+    const bundle = readFileSync("supabase/functions/push-dispatch/dist-bundle.ts", "utf-8");
+    for (const s of ["ride_taken_away", "Ride ended by itself", "pushMaxAgeMin", "too_old", "SEND_TIMEOUT_MS", "RUN_BUDGET_MS", "next_attempt_at"]) expect(bundle, s).toContain(s);
+  });
+});
+
+describe("2.18 push-dispatch: maximum age, isolation, time-out, run budget (OPS-2, OPS-3, V133)", () => {
+  const NOW = Date.UTC(2026, 10, 30, 9, 0, 0);
+  const iso = (agoMin: number) => new Date(NOW - agoMin * 60_000).toISOString();
+  const row = (id: number, kind: OutboxRow["kind"], agoMin: number | null, user = "u", attempts = 1): OutboxRow => ({
+    id,
+    user_id: user,
+    kind,
+    ride_id: "r1",
+    params: { driver: "Roman", pickup: "Centrum" },
+    lang: "en",
+    tz: "Europe/Warsaw",
+    created_at: agoMin === null ? null : iso(agoMin),
+    attempts
+  });
+  const sub = (endpoint: string): Subscription => ({ endpoint, p256dh: "p".repeat(20), auth: "a".repeat(12) });
+
+  function fake(
+    rows: OutboxRow[],
+    opts: { send?: Deps["send"]; subscriptions?: Deps["subscriptions"]; markSent?: Deps["markSent"]; clock?: () => number; withDrop?: boolean } = {}
+  ) {
+    const log = { sent: [] as number[], failed: [] as number[], dropped: [] as string[], released: [] as number[], ttl: [] as number[], signals: [] as boolean[] };
+    let current = 0;
+    const deps: Deps = {
+      pending: async () => rows,
+      subscriptions: opts.subscriptions ?? (async () => [sub("https://push/a")]),
+      send:
+        opts.send ??
+        (async (_s, _p, o) => {
+          log.ttl.push(o?.ttlS ?? -1);
+          log.signals.push(!!o?.signal);
+        }),
+      markSent: opts.markSent ?? (async (id) => void log.sent.push(id)),
+      markFailed: async (id) => void log.failed.push(id),
+      ...(opts.withDrop === false ? {} : { markDropped: async (id: number, reason: string) => void log.dropped.push(id + ":" + reason) }),
+      release: async (r) => void log.released.push(r.id),
+      dropSubscription: async () => {},
+      isMessageRead: async () => false,
+      now: opts.clock ?? (() => NOW + current),
+      wait: async () => {}
+    };
+    return { deps, log, tick: (ms: number) => (current += ms) };
+  }
+
+  it("drops a row past its kind's maximum age with the reason, never sending it — 'the driver is here' after 10 min, a chat after 24 h", async () => {
+    expect([pushMaxAgeMin("driver_arrived"), pushMaxAgeMin("request_new"), pushMaxAgeMin("chat_message"), pushMaxAgeMin("appt_new")]).toEqual([10, 15, 24 * 60, 72 * 60]);
+    const rows = [row(1, "driver_arrived", 11), row(2, "driver_arrived", 9), row(3, "chat_message", 23 * 60), row(4, "appt_new", 73 * 60), row(5, "driver_arrived", null)];
+    const { deps, log } = fake(rows);
+    expect(await dispatch(deps)).toEqual({ sent: 3, failed: 0, dropped: 0, skipped: 0, expired: 2, released: 0 });
+    expect(log.dropped).toEqual(["1:too_old", "4:too_old"]);
+    expect(log.sent).toEqual([2, 3, 5]); // a row whose age is unknown is sent
+    // the push service keeps it only while it is worth showing (at least a minute, at most an hour)
+    expect(log.ttl).toEqual([60, 3600, 600]);
+    expect(log.signals.every(Boolean)).toBe(true);
+    expect(tooOld(row(9, "ride_cancelled", 61), NOW)).toBe(true);
+    expect(tooOld(row(9, "ride_cancelled", 59), NOW)).toBe(false);
+    // a row about a moment that has passed: "In 1 hour" after the start, a booking's news after its ride
+    const about = (kind: string, params: Record<string, unknown>) => ({ ...row(9, kind as never, 1), params } as OutboxRow);
+    expect(tooOld(about("appt_reminder", { at: new Date(NOW - 60_000).toISOString() }), NOW)).toBe(true);
+    expect(tooOld(about("appt_reminder", { at: new Date(NOW + 60_000).toISOString() }), NOW)).toBe(false);
+    expect(tooOld(about("booking_taken", { at: NOW - 1 }), NOW)).toBe(true);
+    // not "needs a driver": the sweep hands a ride back after its time while it is still looked for
+    expect(tooOld(about("appt_ride_lost", { at: NOW + 3600_000, time: NOW - 1 }), NOW)).toBe(false);
+    expect(tooOld(about("chat_message", { at: NOW - 1 }), NOW)).toBe(false); // not about a moment
+    expect(tooOld(about("booking_new", { at: "not a time" }), NOW)).toBe(false);
+    // without markDropped (an index.ts before 2.18) the row is marked done
+    const old = fake([row(1, "driver_arrived", 11)], { withDrop: false });
+    await dispatch(old.deps);
+    expect(old.log.sent).toEqual([1]);
+  });
+
+  it("one failing row never costs the others: a failed query costs that row its attempt only", async () => {
+    const rows = [row(1, "driver_coming", 1, "ok"), row(2, "driver_coming", 1, "broken"), row(3, "driver_coming", 1, "ok")];
+    const { deps, log } = fake(rows, {
+      subscriptions: async (u) => {
+        if (u === "broken") throw new Error("connection reset");
+        return [sub("https://push/a")];
+      }
+    });
+    expect(await dispatch(deps)).toEqual({ sent: 2, failed: 1, dropped: 0, skipped: 0, expired: 0, released: 0 });
+    expect(log.sent).toEqual([1, 3]);
+    expect(log.failed).toEqual([2]);
+    // markSent itself failing: that row is released for a retry, the next one still goes
+    const flaky = fake([row(1, "driver_coming", 1), row(2, "driver_coming", 1)], {
+      markSent: async (id) => {
+        if (id === 1) throw new Error("timeout");
+      }
+    });
+    expect(await dispatch(flaky.deps)).toMatchObject({ sent: 1, failed: 1 });
+    expect(flaky.log.failed).toEqual([1]);
+  });
+
+  it("gives up a send that hangs after SEND_TIMEOUT_MS (aborting it) and tries the row again later", async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const { deps, log } = fake([row(1, "driver_coming", 1), row(2, "driver_coming", 1, "other")], {
+        clock: () => NOW,
+        send: (s, _p, o) =>
+          s.endpoint === "https://push/hang"
+            ? new Promise<void>((_, reject) =>
+                o?.signal?.addEventListener("abort", () => {
+                  aborted = true;
+                  reject(new Error("aborted"));
+                })
+              )
+            : Promise.resolve(),
+        subscriptions: async (u) => [sub(u === "other" ? "https://push/a" : "https://push/hang")]
+      });
+      const run = dispatch(deps);
+      await vi.advanceTimersByTimeAsync(SEND_TIMEOUT_MS + 10);
+      expect(await run).toEqual({ sent: 1, failed: 1, dropped: 0, skipped: 0, expired: 0, released: 0 });
+      expect(aborted).toBe(true);
+      expect(log.failed).toEqual([1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts no row after RUN_BUDGET_MS: the rest are released without spending an attempt", async () => {
+    const rows = [row(1, "driver_coming", 1), row(2, "driver_coming", 1), row(3, "driver_coming", 1)];
+    const f = fake(rows);
+    f.deps.send = async () => void f.tick(RUN_BUDGET_MS + 1); // the first send eats the whole budget
+    expect(await dispatch(f.deps)).toEqual({ sent: 1, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 2 });
+    expect(f.log.released).toEqual([2, 3]);
+    // without release (an older index.ts): markFailed
+    const g = fake(rows);
+    delete g.deps.release;
+    g.deps.send = async () => void g.tick(RUN_BUDGET_MS + 1);
+    await dispatch(g.deps);
+    expect(g.log.failed).toEqual([2, 3]);
+  });
+});
+
+describe("2.18 part 2 change texts (FR-400, FR-402, FR-403, FR-408, FR-409, V139–V145)", () => {
+  const TZ = "Europe/Warsaw";
+  const H = 3600_000;
+  // Mon 12 Oct 14:30–16:30
+  const base = { service: "Childcare", serviceId: "childcare", at: AT, end: AT + 2 * H, fromAt: AT, fromEnd: AT + 2 * H, provider: "Siosia", client: "Toria" };
+
+  it("words 'it did not take place' in each change notification, EN and PL, tagged and opening C3", () => {
+    const nh = { ...base, change: "not_held", who: "Toria" };
+    expect(pushText("appt_change_proposed", { ...nh, text: "she was ill" }, "en", TZ, "a1")).toEqual({
+      title: "Did it take place? Childcare",
+      body: "Toria says Childcare Mon 12 Oct, 14:30–16:30 did not take place. “she was ill”",
+      tag: "change:a1"
+    });
+    expect(pushText("appt_change_proposed", nh, "pl", TZ, "a1").body).toBe("Toria pisze, że Childcare pon., 12 paź, 14:30–16:30 się nie odbyło.");
+    expect(pushText("appt_change_accepted", { ...nh, who: "Siosia" }, "en", TZ, "a1").title).toBe("Siosia agreed: it did not take place");
+    expect(pushText("appt_change_accepted", { ...nh, who: "Siosia" }, "en", TZ, "a1").body).toContain("Its rides stay as they were.");
+    expect(pushText("appt_change_declined", { ...nh, who: "Siosia" }, "pl", TZ, "a1").title).toBe("Siosia pisze, że się odbyło");
+    expect(pushText("appt_change_lapsed", nh, "en", TZ, "a1").body).toBe("Nobody answered in time: Childcare Mon 12 Oct, 14:30–16:30 stays as it was.");
+    expect(pushText("appt_change_withdrawn", nh, "pl", TZ, "a1").title).toBe("Toria wycofuje „nie odbyło się”");
+    for (const k of ["appt_change_lapsed", "appt_change_withdrawn"] as const) expect(pushUrl(k, nh, "a1")).toBe("./?appointment=a1");
+  });
+
+  it("a lapsed or withdrawn move or length names what it asked for (CH-12)", () => {
+    const move = { ...base, at: AT + 24 * H, end: AT + 26 * H, change: "move", who: "Toria" };
+    expect(pushText("appt_change_lapsed", move, "en", TZ, "a1")).toEqual({
+      title: "Your proposal lapsed",
+      body: "Nobody answered your proposal (Tue 13 Oct, 14:30–16:30) in time. Childcare stays Mon 12 Oct, 14:30–16:30.",
+      tag: "change:a1"
+    });
+    expect(pushText("appt_change_lapsed", { ...base, change: "length", minutes: 180, who: "Toria" }, "pl", TZ, "a1").body).toBe(
+      "Nikt nie odpowiedział w porę na Twoją propozycję (3 godz. (do 17:30)). Childcare bez zmian: 2 godz."
+    );
+    expect(pushText("appt_change_withdrawn", move, "en", TZ, "a1")).toMatchObject({ title: "Toria withdrew the change", body: "Childcare stays Mon 12 Oct, 14:30–16:30." });
+  });
+
+  it("tells the passenger why a change cancelled their ride, and that a series ride was not booked (APT-3, APT-11, APT-12)", () => {
+    const r = { at: AT, pickup: "Park", dropoff: "Home", rider: "Toria", by: "system" };
+    expect(pushText("ride_cancelled", { ...r, reason: "appointment_changed" }, "en", TZ, "r1")).toEqual({
+      title: "Ride cancelled",
+      body: "The appointment changed and left too little time for your ride from Park for Mon 12 Oct, 14:30, so it was cancelled. Book it again if you still need it.",
+      tag: "ride:r1"
+    });
+    expect(pushText("ride_cancelled", { ...r, reason: "same_place" }, "pl", TZ, "r1").body).toBe(
+      "Po zmianie Twój kurs z Park na pon., 12 paź, 14:30 zaczynałby się i kończył w tym samym miejscu, więc został anulowany."
+    );
+    const skipped = { ...base, leg: "there", time: AT - 0.5 * H, count: 12 };
+    expect(pushText("appt_ride_skipped", skipped, "en", TZ, "a1")).toEqual({
+      title: "Ride not booked: Childcare Mon 12 Oct, 14:30",
+      body: "You already have 12 bookings open, so your ride there at 14:00 was not booked. Cancel one you no longer need — Siosia tries again tomorrow.",
+      tag: "appt_ride_skipped:a1"
+    });
+    expect(pushText("appt_ride_skipped", skipped, "pl", TZ, "a1").body).toContain("przejazd tam o 14:00 nie został zarezerwowany");
+    expect(pushUrl("appt_ride_skipped", skipped, "a1")).toBe("./?appointment=a1");
+    for (const k of ["appt_change_lapsed", "appt_change_withdrawn", "appt_ride_skipped"]) expect(PUSH_KINDS).toContain(k);
+    const bundle = readFileSync("supabase/functions/push-dispatch/dist-bundle.ts", "utf-8");
+    for (const s of ["appt_change_lapsed", "appt_change_withdrawn", "appt_ride_skipped", "same_place", "not_held"]) expect(bundle).toContain(s);
   });
 });

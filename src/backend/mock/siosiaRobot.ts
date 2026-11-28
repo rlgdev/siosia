@@ -104,7 +104,7 @@ export class RobotSiosia {
         this.seen.set(key, first);
         if (now - first >= THINK_MS) {
           this.seen.delete(key);
-          await this.api.answerChange(a.id, "accept").catch(() => {});
+          await this.api.answerChange(a.id, "accept", a.change.id).catch(() => {});
         }
       }
       // 2.6 (FR-261): a contract proposed to her is accepted after a moment.

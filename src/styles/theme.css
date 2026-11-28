@@ -1307,6 +1307,16 @@ body:has(.sharing-banner):has(.wake-hint) .leaflet-top {
     opacity: 0;
   }
 }
+/* 2.18 (RIDE-4, FR-398): the offer card is rendered on <body>, over the panels (1500) and under the
+   dialogs (2000) — a panel opened while it is up never covers it. */
+body > .offer {
+  position: fixed;
+  z-index: 1550;
+}
+/* focused on arrival for VoiceOver (2.18): no ring for a focus nobody tabbed to */
+.offer:focus:not(:focus-visible) {
+  outline: none;
+}
 .offer-head {
   display: flex;
   justify-content: space-between;

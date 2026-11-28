@@ -13,7 +13,7 @@ import { driverShares, riderMayShare } from "../core/lifecycle";
 import { PositionThrottle } from "../core/throttle";
 import type { DriverPos, LatLng, MyState, RideView, RiderPos } from "../core/types";
 import { ServerError } from "../core/types";
-import { chime, unlockAudio } from "../services/device";
+import { chime, readPref, unlockAudio, writePref } from "../services/device";
 import { screenWake, useScreenWake } from "../services/wakeLock";
 import { geo, useGeo, type GeoFix } from "../services/geolocation";
 import { getRoute, type RouteResult } from "../services/routing";
@@ -22,6 +22,49 @@ import { useApp, useStore } from "./store";
 
 /** The rider's live marker (on the driver's map) disappears this long after its last update (FR-034). */
 const PEER_GONE_MS = 10_000;
+
+/**
+ * 2.18 (RIDE-6, V138): a position whose own fix is older than this is a GPS that stopped, not a slow
+ * network — the rider's map shows the car as last seen at the fix's time.
+ */
+export const STALE_FIX_MS = 2 * 60_000;
+
+/**
+ * 2.18 (RIDE-6, V138): when a received position counts as seen — when it arrived, unless the sender
+ * says its fix is older than STALE_FIX_MS (`age`, measured on the sender's own clock, so two phones'
+ * clocks never matter): then that long before it arrived. A position without `age` (an app before
+ * 2.18) is live. Pure, so the rule is unit-tested.
+ */
+export function seenAtOf(age: number | undefined, now: number): number {
+  return typeof age === "number" && Number.isFinite(age) && age > STALE_FIX_MS ? now - age : now;
+}
+
+/**
+ * 2.18 (RIDE-6, V138): how old the fix a position goes out with is, on this phone's clock (a keep-alive
+ * resending an old fix must not look live); a simulated position (?sim=, tests) is always current.
+ */
+export function fixAge(f: GeoFix, simulated: boolean, now: number): number {
+  return simulated || !Number.isFinite(f.t) ? 0 : Math.max(0, now - f.t);
+}
+
+/**
+ * 2.18 (RIDE-6): a fix older than this is asked for afresh before the keep-alive resends it — a phone
+ * standing still may deliver no new fix for minutes with its GPS fine; only a GPS that cannot answer
+ * lets the fix grow older than STALE_FIX_MS.
+ */
+export const REFRESH_FIX_MS = 45_000;
+
+/** 2.18 (RIDE-6, V138): "share my location" turned off for this ride survives a reload (one ride at a time). */
+const SHARE_OFF_KEY = "rideShareOff";
+export function sharingFor(rideId: string | null): boolean {
+  return !rideId || readPref<string | null>(SHARE_OFF_KEY, null) !== rideId;
+}
+function rememberSharing(rideId: string | null, on: boolean): void {
+  if (!rideId) return;
+  if (on) {
+    if (readPref<string | null>(SHARE_OFF_KEY, null) === rideId) writePref(SHARE_OFF_KEY, null);
+  } else writePref(SHARE_OFF_KEY, rideId);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Live position sender shared by both sides
@@ -77,7 +120,10 @@ function liveSender(emit: (f: GeoFix, heading: number | null) => void) {
       if (latest) send(latest, "resend");
     },
     tick: () => {
-      if (latest) send(latest, "keepalive");
+      if (!latest) return;
+      // 2.18 (RIDE-6): a quiet watch is asked for a fresh fix (it arrives through geo.onFix).
+      if (Date.now() - latest.t > REFRESH_FIX_MS) geo.refresh();
+      send(latest, "keepalive");
     }
   };
 }
@@ -121,6 +167,8 @@ export interface DriverRuntime {
   autoOffline: boolean;
   /** Pending requests within the dispatch radius (from the last heartbeat); null = unknown yet. */
   nearbyRequests: number | null;
+  /** 2.18: opening the app is bringing a standby driver back online right now (the fix may take a while). */
+  resuming: boolean;
   /** "Show requests": re-offer every pending request nearby, including earlier declines. */
   refreshOffers: () => Promise<MyState | null>;
   goOnline: () => Promise<void>;
@@ -242,8 +290,11 @@ export function useDriverRuntime(): DriverRuntime {
   );
   beatRef.current = beat;
 
+  /** Bumped by every go-offline: a go-online still waiting for its fix then stops (2.18). */
+  const offlineGen = useRef(0);
   const goOnline = useCallback(async () => {
     unlockAudio();
+    const gen = offlineGen.current;
     // Ask for the screen lock now, inside the tap: iOS honours a tap for 5 s only, and the location
     // fix plus the server round trips can take longer (the online effect below keeps it after that).
     void screenWake.want("online", true);
@@ -253,6 +304,11 @@ export function useDriverRuntime(): DriverRuntime {
         f = await firstFix();
       } catch (e) {
         throw new ServerError("not_online", (e as Error).message);
+      }
+      // The driver went offline (Stop notifications, Go offline) while the fix was coming: stay so.
+      if (gen !== offlineGen.current) {
+        if (!store.get().my?.driverOnline) void screenWake.want("online", false);
+        return;
       }
       await api.setOnline(true);
       // Use the fresh position right away (the shared watch may not have delivered yet).
@@ -276,21 +332,28 @@ export function useDriverRuntime(): DriverRuntime {
   }, [api, store, takeNearby]);
 
   // Standby: the server kept this driver "on call" while the app was closed. Opening the app (for
-  // example from a "new request" notification) brings them back online at once.
+  // example from a "new request" notification) brings them back online at once — 2.18 (RIDE-5,
+  // V137): not standby a booked ride switched on (D1 offers Stop notifications / Go online then).
   const standby = !!app.my?.standby;
+  const standbyBooked = !!app.my?.standbyBooked;
   const resumeTried = useRef(false);
+  const [resuming, setResuming] = useState(false);
   useEffect(() => {
     if (online) {
       resumeTried.current = false;
       return;
     }
-    if (!standby || resumeTried.current || offlineByUser.current) return;
+    if (!standby || standbyBooked || resumeTried.current || offlineByUser.current) return;
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
     resumeTried.current = true;
-    void goOnline().catch(() => {});
-  }, [online, standby, goOnline]);
+    setResuming(true);
+    void goOnline()
+      .catch(() => {})
+      .finally(() => setResuming(false));
+  }, [online, standby, standbyBooked, goOnline]);
 
   const goOffline = useCallback(async () => {
+    offlineGen.current++;
     offlineByUser.current = true;
     try {
       await api.setOnline(false);
@@ -417,9 +480,11 @@ export function useDriverRuntime(): DriverRuntime {
   // Send own position to the rider every 3 s or 25 m (keep-alive 5 s) while accepted/arrived/in_progress.
   useEffect(() => {
     if (!rideKey || !rideStatus || !driverShares(rideStatus)) return;
-    const sender = liveSender((f, heading) =>
-      channel.current?.sendDriverPos({ lat: f.lat, lng: f.lng, heading, accuracy: Math.round(f.accuracy), t: Date.now() })
-    );
+    // 2.18 (RIDE-6): the fix's age, so a keep-alive repeating an old fix shows as stale.
+    const sender = liveSender((f, heading) => {
+      const now = Date.now();
+      channel.current?.sendDriverPos({ lat: f.lat, lng: f.lng, heading, accuracy: Math.round(f.accuracy), t: now, age: fixAge(f, geo.isSimulated(), now) });
+    });
     resend.current = sender.resend;
     if (fixRef.current) sender.onFix(fixRef.current);
     const off = geo.onFix(sender.onFix);
@@ -493,7 +558,7 @@ export function useDriverRuntime(): DriverRuntime {
     });
   }, [rideId, rideStatus]);
 
-  return { online, fix, geoStatus, wakeOk, riderPos, riderStopped, riderPresent, tripKm, autoOffline, nearbyRequests, refreshOffers, goOnline, goOffline };
+  return { online, fix, geoStatus, wakeOk, riderPos, riderStopped, riderPresent, tripKm, autoOffline, nearbyRequests, resuming, refreshOffers, goOnline, goOffline };
 }
 
 export function clearTripKm(rideId: string): void {
@@ -531,14 +596,17 @@ export function useRiderRuntime(ride: RideView | null): RiderRuntime {
   const [driverPos, setDriverPos] = useState<DriverPos | null>(null);
   const [driverSeenAt, setDriverSeenAt] = useState<number | null>(null);
   const [driverPresent, setDriverPresent] = useState<boolean | null>(null);
-  const [sharingOn, setSharingOnState] = useState(true);
+  // 2.18 (RIDE-6): a choice made for this ride comes back after a reload.
+  const [sharingOn, setSharingOnState] = useState(() => sharingFor(rideId));
   const channel = useRef<RideChannel | null>(null);
   const resend = useRef<(() => void) | null>(null);
   const fixRef = useRef(fix);
   fixRef.current = fix;
+  const rideIdRef = useRef(rideId);
+  rideIdRef.current = rideId;
 
   useEffect(() => {
-    setSharingOnState(true);
+    setSharingOnState(sharingFor(rideId));
   }, [rideId]);
 
   const clearDriver = useCallback(() => {
@@ -552,7 +620,8 @@ export function useRiderRuntime(ride: RideView | null): RiderRuntime {
     const ch = api.openRide({ id: r.id, round: r.round }, "rider", {
       onDriverPos: (p) => {
         setDriverPos(p);
-        setDriverSeenAt(Date.now());
+        // 2.18 (RIDE-6): a fix older than 2 min is last seen that long ago (the driver's GPS stopped).
+        setDriverSeenAt(seenAtOf(p.age, Date.now()));
       },
       onSharingStop: clearDriver,
       onPeer: (present) => {
@@ -580,7 +649,10 @@ export function useRiderRuntime(ride: RideView | null): RiderRuntime {
   const sends = !!rideKey && !!status && riderMayShare(status) && status !== "requested" && sharingOn && hasFix;
   useEffect(() => {
     if (!sends) return;
-    const sender = liveSender((f) => channel.current?.sendRiderPos({ lat: f.lat, lng: f.lng, accuracy: Math.round(f.accuracy), t: Date.now() }));
+    const sender = liveSender((f) => {
+      const now = Date.now();
+      channel.current?.sendRiderPos({ lat: f.lat, lng: f.lng, accuracy: Math.round(f.accuracy), t: now, age: fixAge(f, geo.isSimulated(), now) });
+    });
     resend.current = sender.resend;
     if (fixRef.current) sender.onFix(fixRef.current);
     const off = geo.onFix(sender.onFix);
@@ -589,6 +661,7 @@ export function useRiderRuntime(ride: RideView | null): RiderRuntime {
       role: "rider",
       stop: () => {
         setSharingOnState(false);
+        rememberSharing(rideIdRef.current, false);
         channel.current?.sendSharingStop({ from: "rider" });
       }
     });
@@ -607,6 +680,7 @@ export function useRiderRuntime(ride: RideView | null): RiderRuntime {
 
   const setSharingOn = useCallback((on: boolean) => {
     setSharingOnState(on);
+    rememberSharing(rideIdRef.current, on);
     if (!on) channel.current?.sendSharingStop({ from: "rider" });
   }, []);
 

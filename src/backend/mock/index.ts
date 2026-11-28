@@ -213,6 +213,9 @@ export class MockBackend implements Backend {
   depart(rideId: string) {
     return this.call((e) => e.depart(this.uid, rideId));
   }
+  riderEnd(rideId: string) {
+    return this.call((e) => e.riderEnd(this.uid, rideId));
+  }
   advance(rideId: string, to: "arrived" | "in_progress" | "completed", actualKm?: number) {
     return this.call((e) => e.advance(this.uid, rideId, to, actualKm));
   }
@@ -410,8 +413,8 @@ export class MockBackend implements Backend {
   proposeChange(appointmentId: string, input: ChangeInput) {
     return this.call((e) => e.proposeChange(this.uid, appointmentId, input));
   }
-  answerChange(appointmentId: string, decision: "accept" | "decline") {
-    return this.call((e) => e.answerChange(this.uid, appointmentId, decision));
+  answerChange(appointmentId: string, decision: "accept" | "decline", changeId?: string) {
+    return this.call((e) => e.answerChange(this.uid, appointmentId, decision, changeId));
   }
   withdrawChange(appointmentId: string) {
     return this.call((e) => e.withdrawChange(this.uid, appointmentId));

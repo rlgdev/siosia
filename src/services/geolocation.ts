@@ -21,6 +21,18 @@ export interface GeoState {
 
 type Listener = () => void;
 
+// t = when the fix reached the app, on this device's own clock (not p.timestamp: the location provider
+// stamps a GNSS fix with satellite time, which a phone whose clock is set by hand disagrees with — every
+// fix would then look minutes old, or never old). Its age (runtime fixAge) is then one clock's measure.
+const fixOf = (p: GeolocationPosition): GeoFix => ({
+  lat: p.coords.latitude,
+  lng: p.coords.longitude,
+  accuracy: p.coords.accuracy,
+  heading: p.coords.heading !== null && !Number.isNaN(p.coords.heading) ? p.coords.heading : null,
+  speed: p.coords.speed,
+  t: Date.now()
+});
+
 class GeoService {
   private state: GeoState = { status: "idle", fix: null };
   private readonly listeners = new Set<Listener>();
@@ -60,6 +72,32 @@ class GeoService {
     this.set({ status: "ok", fix });
   }
 
+  private refreshing = false;
+  private refreshedAt = 0;
+
+  /**
+   * 2.18 (RIDE-6): asks the device for a fresh fix while the watch runs but has delivered nothing new
+   * (a phone standing still) — at most one request at a time and one per 30 s; the answer goes to
+   * everyone as a watch fix would. A failure is ignored (the fix kept simply grows older).
+   */
+  refresh(): void {
+    if (this.simulated || this.watchId === null || this.refreshing || Date.now() - this.refreshedAt < 30_000) return;
+    if (typeof navigator === "undefined" || !navigator.geolocation) return;
+    this.refreshing = true;
+    this.refreshedAt = Date.now();
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        this.refreshing = false;
+        if (this.watchId === null) return; // stopped meanwhile: no fix is "current" now
+        this.set({ status: "ok", fix: fixOf(p) });
+      },
+      () => {
+        this.refreshing = false;
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 }
+    );
+  }
+
   /** True when positions come from ?sim= or tests instead of the device. */
   isSimulated = (): boolean => this.simulated;
 
@@ -83,18 +121,7 @@ class GeoService {
     }
     if (this.state.status !== "ok") this.set({ ...this.state, status: "pending" });
     this.watchId = navigator.geolocation.watchPosition(
-      (p) =>
-        this.set({
-          status: "ok",
-          fix: {
-            lat: p.coords.latitude,
-            lng: p.coords.longitude,
-            accuracy: p.coords.accuracy,
-            heading: p.coords.heading !== null && !Number.isNaN(p.coords.heading) ? p.coords.heading : null,
-            speed: p.coords.speed,
-            t: p.timestamp || Date.now()
-          }
-        }),
+      (p) => this.set({ status: "ok", fix: fixOf(p) }),
       (err) => {
         if (err.code === err.PERMISSION_DENIED) this.set({ status: "denied", fix: null });
         else if (!this.state.fix) this.set({ status: "unavailable", fix: null });

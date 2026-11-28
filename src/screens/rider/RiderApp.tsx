@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MapView, type MapMarker } from "../../components/MapView";
 import { TopBar, useBusy } from "../../components/ui";
 import { haversineKm, haversineM } from "../../core/geo";
-import type { DriverPresence, LatLng, Place, RideView } from "../../core/types";
+import { ServerError, type DriverPresence, type LatLng, type Place, type RideView } from "../../core/types";
 import { useI18n, type Translate } from "../../i18n";
 import { en, type MessageKey } from "../../i18n/en";
 import { readPref, writePref } from "../../services/device";
@@ -244,6 +244,23 @@ export function RiderApp() {
       await store.refresh();
     });
 
+  // 2.18 (FR-395): the driver never pressed Complete — the rider ends the ride; its receipt follows.
+  const endRide = () =>
+    run(async () => {
+      if (!ride) return;
+      try {
+        await api.riderEnd(ride.id);
+      } catch (e) {
+        // Ended meanwhile (the driver's Complete, or by itself): its receipt follows all the same.
+        // Too early by the server's clock (this phone's estimate ran ahead): said in the ride's words,
+        // not the no-show's err.too_early.
+        if (e instanceof ServerError && e.code === "too_early") setError(t("active.endTooEarly"));
+        else if (!(e instanceof ServerError && e.code === "illegal_transition")) throw e;
+      } finally {
+        await store.refresh();
+      }
+    });
+
   const doneReceipt = () => {
     if (!receipt) return;
     const next = [...dismissed, receipt.id].slice(-20);
@@ -293,7 +310,7 @@ export function RiderApp() {
     sheet = <Searching ride={expired} expiresAt={expired.expiresAt} expired nearbyCount={nearby.length} busy={busy} error={error} onCancel={cancel} onTryAgain={() => void tryAgain()} onBack={() => setEnded(null)} />;
   else if (ride?.status === "requested")
     sheet = <Searching ride={ride} expiresAt={ride.expiresAt} expired={false} nearbyCount={nearby.length} busy={busy} error={error} onCancel={() => void cancel()} onTryAgain={() => {}} onBack={() => {}} />;
-  else if (ride) sheet = <RiderActive ride={ride} rt={rt} route={live} busy={busy} error={error} onCancel={() => void cancel()} />;
+  else if (ride) sheet = <RiderActive ride={ride} rt={rt} route={live} busy={busy} error={error} onCancel={() => void cancel()} onEnd={() => void endRide()} />;
   else
     sheet = (
       <RiderHome

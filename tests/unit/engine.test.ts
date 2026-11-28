@@ -712,7 +712,8 @@ describe("notifications (who hears what)", () => {
       "booking_new>far"
     ]);
     expect(ev((e) => e.claimBooking("d1", id))).toEqual(["booking_taken>rider"]);
-    expect(ev((e) => e.releaseBooking("d1", id))).toEqual(["booking_released>rider"]);
+    // 2.18 (FR-396, V136): given back, it is offered to the other drivers again
+    expect(ev((e) => e.releaseBooking("d1", id))).toEqual(["booking_released>rider", "booking_new>d2", "booking_new>d3", "booking_new>far"]);
     ev((e) => e.claimBooking("d2", id));
     const t = db.rides[id].scheduledFor!;
     now = t - 30 * MIN;
@@ -763,7 +764,8 @@ describe("driver standby (iOS gives web apps no background time)", () => {
     online("d3", near(3)); // app in front: the offer card shows it, no notification
     expect(ev((e) => e.requestRide("rider", trip))).toEqual(["request_new>d1"]);
     now += 5 * 3600_000; // standby lasts 4 h
-    expect(ev((e) => e.requestRide("rider2", trip))).toEqual([]);
+    // (2.18, FR-394: only the rider's first request, expired meanwhile, is news — to the rider)
+    expect(ev((e) => e.requestRide("rider2", trip))).toEqual(["ride_expired>rider"]);
     expect(at((e) => e.myState("d1")).standby).toBe(false);
   });
 

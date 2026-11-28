@@ -22,6 +22,7 @@ import { comingText, updateCountText } from "../components/SessionFeed";
 import { dayText, rangeTimes, sameDay, timeText } from "../components/when";
 import { Confirm, Money, Page, RatingBadge, useBusy } from "../components/ui";
 import type { AppointmentView, Planned as PlannedData, RideView } from "../core/types";
+import { hasFeature, ServerError } from "../core/types";
 import { useI18n } from "../i18n";
 import { useApp, useListsKey, useStore } from "../state/store";
 import { DriverBookingCard, OpenBookingsList, RiderBookingCard, Route, useOpenBookings } from "./Bookings";
@@ -179,16 +180,24 @@ function AppointmentItem({ a, now, onChanged, answer }: { a: AppointmentView; no
   // An overlap seen by the client is the provider's own clash (named so, not "you have a booking").
   const answerChange = async (decision: "accept" | "decline") => {
     let theirs = false;
+    let changed = false;
     await run(async () => {
       try {
-        if (decision === "accept") await answerChangeOrBusy(store.api, a, () => (theirs = true));
+        // 2.18 (FR-404, APT-6): the proposal on screen, by its id, once the database takes it
+        const withId = hasFeature(app.deployment, "changeId") && !!a.change;
+        if (decision === "accept") await answerChangeOrBusy(store.api, a, () => (theirs = true), withId);
+        else if (withId) await store.api.answerChange(a.id, decision, a.change!.id);
         else await store.api.answerChange(a.id, decision);
+      } catch (e) {
+        if (e instanceof ServerError && e.code === "changed") changed = true;
+        else throw e;
       } finally {
         onChanged();
         await store.refresh().catch(() => {});
       }
     });
     if (theirs) setError(t("change.providerBusy", { name: otherName(a, t) }));
+    if (changed) setError(t("change.changed"));
   };
   // "Now until 17:00" / "In 40 min" / "In 2 h" markers (FR-123), then the time range.
   const soonMark = inProgress
@@ -280,10 +289,10 @@ function AppointmentItem({ a, now, onChanged, answer }: { a: AppointmentView; no
             onClick={() => void answerChange("accept")}
             data-testid="planned-change-accept"
           >
-            {t("change.accept")}
+            {t(a.change?.kind === "not_held" ? "notHeld.accept" : "change.accept")}
           </button>
           <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => void answerChange("decline")} data-testid="planned-change-decline">
-            {t("change.decline")}
+            {t(a.change?.kind === "not_held" ? "notHeld.decline" : "change.decline")}
           </button>
         </div>
       )}

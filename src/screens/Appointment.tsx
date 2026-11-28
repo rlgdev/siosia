@@ -117,7 +117,12 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
   const pastMoves = hasFeature(dep, "pastMoves");
   const kinds = proposeKind(a, now, pastMoves);
   const canPropose = changes && kinds.length > 0 && !a.change?.mine;
-  const [mode, setMode] = useState<"view" | "accept" | "take" | "cancel" | "kids" | "change" | Leg>(
+  // 2.18 (FR-400, PAY-6): "It did not take place", once the database does it (V89) — from the start
+  // until 30 days after the end, the two parties only; a pending one of theirs is countered by it.
+  const canNotHeld = changes && hasFeature(dep, "notHeld") && notHeldAllowed(a, now) && !a.change?.mine;
+  // 2.18 (FR-404, APT-6): Accept / Decline name the proposal on screen
+  const withId = hasFeature(dep, "changeId");
+  const [mode, setMode] = useState<"view" | "accept" | "take" | "cancel" | "kids" | "change" | "notHeld" | Leg>(
     accepting && a.status === "requested" && a.role === "provider"
       ? "accept"
       : taking && a.status === "requested" && a.role === "candidate"
@@ -142,7 +147,8 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
   const family = a.role === "family";
   const canCancel = !family && (a.status === "accepted" || (a.status === "requested" && a.role === "client")) && now < a.startsAt;
   const canAddRide = !family && a.status === "accepted" && now < a.endsAt && !!a.place;
-  const rateUntil = (a.endedAt ?? a.endsAt) + 24 * 3600_000;
+  // 2.18 (FR-406, APT-9): one moved into the past counts its 24 h from the move
+  const rateUntil = windowFrom(a) + 24 * 3600_000;
   const canRate = !family && a.status === "done" && a.myRating === null && now < rateUntil;
   // 2.3: the kids — the client changes them until the end (FR-201), given they have kids to attach
   // (C20); the provider rates each once it is done, within 24 h (FR-203); a candidate learns only
@@ -165,11 +171,25 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
       }
     });
   // 2.14: an overlap on accepting is the provider's clash — the client is told so, not "you have a booking".
-  const acceptChange = async () => {
+  // 2.18 (FR-404): another proposal pending now than the one on screen → "changed", the screen reloads.
+  const answer = async (decision: "accept" | "decline") => {
     let theirs = false;
-    await act(() => answerChangeOrBusy(store.api, a, () => (theirs = true)));
+    let changed = false;
+    await act(async () => {
+      try {
+        if (decision === "accept") await answerChangeOrBusy(store.api, a, () => (theirs = true), withId);
+        else if (withId && a.change) await store.api.answerChange(a.id, "decline", a.change.id);
+        else await store.api.answerChange(a.id, "decline");
+      } catch (e) {
+        if (e instanceof ServerError && e.code === "changed") changed = true;
+        else throw e;
+      }
+    });
     if (theirs) setError(t("change.providerBusy", { name: otherName(a, t) }));
+    if (changed) setError(t("change.changed"));
   };
+  const acceptChange = () => answer("accept");
+  const declineChange = () => answer("decline");
   const sheet = mode === "change" && (
     <ProposeChange a={a} kinds={kinds} past={pastMoves} initial={kinds.includes(changeKind) ? changeKind : (kinds[0] ?? "length")} onDone={() => setMode("view")} reload={reload} />
   );
@@ -212,7 +232,8 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
           )}
         </p>
         {a.note && <p className="note" data-testid="appt-note">„{a.note}”</p>}
-        {a.price !== null && !a.cost && (
+        {/* 2.18 (FR-400): one that did not take place costs nothing — no price line */}
+        {a.price !== null && !a.cost && a.status !== "not_held" && (
           <p data-testid="appt-price">
             <Money amount={a.price} currency={a.currency} />
             {a.rate !== null && (
@@ -241,10 +262,19 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
             {t(`appt.cancelledBy.${a.cancelledBy}` as MessageKey, { name: a.cancelledBy === "client" ? a.client.nickname : (a.provider?.nickname ?? t("appt.anyone")) })}
           </p>
         )}
+        {/* 2.18 (FR-400): both agreed it did not take place — out of costs; its rides as they were */}
+        {a.status === "not_held" && (
+          <p className="notice notice-info small" data-testid="appt-not-held-line">
+            {t("notHeld.line")}
+            {a.pay?.due && ` ${t("notHeld.owedBack")}`}
+          </p>
+        )}
+        {/* 2.18 (FR-403, CH-12): what became of the last proposal, when it lapsed or was withdrawn */}
+        {a.changeTrace && !a.change && <TraceLine a={a} />}
       </section>
 
       {/* 2.14.2 (FR-347): a done appointment's pending change sits in its Payment card instead */}
-      {a.change && !done && <ChangeCard a={a} c={a.change} busy={busy} act={act} accept={acceptChange} />}
+      {a.change && !done && <ChangeCard a={a} c={a.change} busy={busy} act={act} accept={acceptChange} decline={declineChange} />}
 
       {showKids && (
         <section className="card stack" data-testid="appt-kids">
@@ -273,7 +303,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
           reload={reload}
           changes={changes}
           moves={kinds.includes("move")}
-          changeCard={a.change && <ChangeCard a={a} c={a.change} busy={busy} act={act} accept={acceptChange} inline />}
+          changeCard={a.change && <ChangeCard a={a} c={a.change} busy={busy} act={act} accept={acceptChange} decline={declineChange} inline />}
           onPropose={canPropose && mode === "view" ? () => openChange(kinds[0]) : undefined}
           sheet={sheet}
         />
@@ -282,11 +312,17 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
       {a.role !== "candidate" && a.coming && <ComingLine a={a} />}
       {a.role !== "candidate" && (a.updateCount > 0 || a.feedOpen) && <SessionFeedSection a={a} />}
 
-      {(lines.length > 0 || myTemplates.length > 0) && (
+      {(lines.length > 0 || myTemplates.length > 0 || (a.ridesSkipped ?? []).length > 0) && (
         <section className="card stack" data-testid="appt-rides">
           {lines.map((l, i) => (
             <p key={i} className="ride-line">
               {l}
+            </p>
+          ))}
+          {/* 2.18 (FR-409, APT-12): my series ride not booked — I already had the most open bookings */}
+          {(a.ridesSkipped ?? []).map((leg) => (
+            <p key={`skipped-${leg}`} className="notice notice-warn small" data-testid={`ride-skipped-${leg}`}>
+              {t("appt.rideSkipped", { leg: t(`appt.leg.${leg}` as MessageKey), n: dep.booking.maxOpen })}
             </p>
           ))}
           {/* 2.15 (FR-350): my ride's thread with its driver, from the moment one took it (not only once it is live) */}
@@ -345,6 +381,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
       {mode === "take" && <AcceptSheet a={a} take onDone={() => setMode("view")} reload={reload} />}
       {(mode === "there" || mode === "back") && <AddRide a={a} leg={mode} onDone={() => setMode("view")} reload={reload} />}
       {!done && sheet}
+      {mode === "notHeld" && <NotHeldSheet a={a} onDone={() => setMode("view")} reload={reload} />}
 
       {mode === "cancel" && (
         <section className="card stack" data-testid="cancel-box">
@@ -419,6 +456,11 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
               <Icon name="calendar" className="ico-inline" /> {t("change.propose")}
             </button>
           )}
+          {canNotHeld && (
+            <button type="button" className="btn btn-secondary" onClick={() => setMode("notHeld")} data-testid="appt-not-held">
+              {t("notHeld.button")}
+            </button>
+          )}
           {canCancel && (
             <button type="button" className="btn btn-danger-outline" onClick={() => setMode("cancel")} data-testid="appt-cancel">
               {t(a.status === "accepted" ? "appt.cancel" : "appt.withdraw")}
@@ -477,7 +519,7 @@ function PaymentSection({
   const cost = a.cost;
   const tip = tipState(a, now);
   // A database before 2.14 (no "changes", V89): the provider still corrects the time one-sidedly (2.6).
-  const canCorrect = !!cost && !changes && a.role === "provider" && now < (a.endedAt ?? a.endsAt) + 24 * 3600_000;
+  const canCorrect = !!cost && !changes && a.role === "provider" && now < windowFrom(a) + 24 * 3600_000;
   const withTip = cost?.total != null && a.tip ? round2(cost.total + a.tip.amount) : null;
   const setAmount = cost?.rate === null;
   if (!cost && !tip && !changeCard && !onPropose && !sheet) return null;
@@ -960,6 +1002,8 @@ const BACK_MS = 30 * DAY_MS;
 export function proposeKind(a: AppointmentView, now: number, pastMoves = true): ChangeKind[] {
   if (a.role !== "client" && a.role !== "provider") return [];
   const end = a.endedAt ?? a.endsAt;
+  // 2.18 (FR-406, APT-9): a new length counts its 24 h from a move into the past too
+  const lengthEnd = windowFrom(a);
   const kinds: ChangeKind[] = [];
   if (!pastMoves) {
     if (a.status === "accepted" && now < a.startsAt) kinds.push("move");
@@ -967,8 +1011,91 @@ export function proposeKind(a: AppointmentView, now: number, pastMoves = true): 
     return kinds;
   }
   if (a.status === "accepted" || (a.status === "done" && now <= end + BACK_MS)) kinds.push("move");
-  if ((a.status === "accepted" && a.startsAt <= now && now < a.endsAt) || (a.status === "done" && now <= end + DAY_MS)) kinds.push("length");
+  if ((a.status === "accepted" && a.startsAt <= now && now < a.endsAt) || (a.status === "done" && now <= lengthEnd + DAY_MS)) kinds.push("length");
   return kinds;
+}
+
+/** 2.18 (FR-406, APT-9): where the 24 h windows count from — the end, or the move that put it in the past. */
+export function windowFrom(a: Pick<AppointmentView, "endedAt" | "endsAt" | "recordedAt">): number {
+  return Math.max(a.endedAt ?? a.endsAt, a.recordedAt ?? -Infinity);
+}
+
+/** 2.18 (FR-400): "It did not take place" may be proposed from the start until 30 days after the end (the two parties). */
+export function notHeldAllowed(a: AppointmentView, now: number): boolean {
+  if (a.role !== "client" && a.role !== "provider") return false;
+  if (a.status === "accepted") return now >= a.startsAt;
+  return a.status === "done" && now <= (a.endedAt ?? a.endsAt) + BACK_MS;
+}
+
+/** 2.18 (FR-403, CH-12): "Roman's proposal to move to Wed 16:00 lapsed" — one line, with when. */
+function TraceLine({ a }: { a: AppointmentView }) {
+  const { t, locale } = useI18n();
+  const store = useStore();
+  const now = store.serverNow();
+  const c = a.changeTrace!;
+  const what =
+    c.kind === "not_held"
+      ? t("trace.what.notHeld")
+      : c.kind === "length"
+        ? t("trace.what.length", { len: durationText(c.minutes ?? c.durationMin, t) })
+        : t("trace.what.move", { when: `${whenText(c.startsAt, now, locale, t)} · ${rangeTimes(c.startsAt, c.startsAt + c.durationMin * 60_000, locale)}` });
+  const key = `trace.${c.status}.${c.mine ? "mine" : "theirs"}` as MessageKey;
+  return (
+    <p className="muted small" data-testid="change-trace" data-status={c.status}>
+      {t(key, { name: otherName(a, t), what })} · {whenText(c.at, now, locale, t)}
+    </p>
+  );
+}
+
+/**
+ * 2.18 (FR-400, PAY-6): the "It did not take place" sheet — what it means, an optional note, Send.
+ * The other party answers (C3 or Planned); nothing changes until they agree.
+ */
+function NotHeldSheet({ a, onDone, reload }: { a: AppointmentView; onDone: () => void; reload: () => void }) {
+  const { t } = useI18n();
+  const store = useStore();
+  const [busy, run, error] = useBusy();
+  const [note, setNote] = useState("");
+  const noteId = useId();
+  const send = () =>
+    run(async () => {
+      try {
+        await store.api.proposeChange(a.id, { kind: "not_held", note: note.trim() });
+        onDone();
+      } finally {
+        reload();
+        await store.refresh().catch(() => {});
+      }
+    });
+  return (
+    <section className="card stack" data-testid="not-held-sheet">
+      <strong>{t("notHeld.title")}</strong>
+      <p className="small">{t("notHeld.hint", { name: otherName(a, t) })}</p>
+      <p className="muted small" data-testid="not-held-rides">
+        {t("notHeld.rides")}
+      </p>
+      {a.pay?.settledAt != null && (
+        <p className="notice notice-info small" data-testid="not-held-settled">
+          {t("notHeld.settled")}
+        </p>
+      )}
+      <label htmlFor={noteId}>{t("change.note")}</label>
+      <textarea id={noteId} maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} data-testid="not-held-note" />
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="row wrap">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void send()} data-testid="not-held-send">
+          {t("change.send")}
+        </button>
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onDone}>
+          {t("appt.keep")}
+        </button>
+      </div>
+    </section>
+  );
 }
 
 const samePlace = (p: Place | null, q: Place | null) => (p === null || q === null ? p === q : p.label === q.label && p.lat === q.lat && p.lng === q.lng);
@@ -996,11 +1123,58 @@ function UnderwayLine({ leg, testId }: { leg: Leg; testId: string }) {
  * The pending change as a card above everything (FR-339) — or, on a done appointment, inside its
  * Payment card (`inline`, FR-347): old → new, what each ride does, the note, the answer.
  */
-function ChangeCard({ a, c, busy, act, accept, inline }: { a: AppointmentView; c: ChangeView; busy: boolean; act: (fn: () => Promise<unknown>) => unknown; accept: () => unknown; inline?: boolean }) {
+function ChangeCard({
+  a,
+  c,
+  busy,
+  act,
+  accept,
+  decline,
+  inline
+}: {
+  a: AppointmentView;
+  c: ChangeView;
+  busy: boolean;
+  act: (fn: () => Promise<unknown>) => unknown;
+  accept: () => unknown;
+  decline: () => unknown;
+  inline?: boolean;
+}) {
   const { t, locale } = useI18n();
   const store = useStore();
   const now = store.serverNow();
   const name = otherName(a, t);
+  // 2.18 (FR-400): "it did not take place" — what it means, the note, the answer
+  if (c.kind === "not_held")
+    return (
+      <section className={inline ? "notice notice-info stack" : "card stack"} data-testid="change-card" data-kind="not_held">
+        <strong>{c.mine ? t("notHeld.cardMine", { name }) : t("notHeld.cardTheirs", { name })}</strong>
+        <p className="small">{t("notHeld.effect")}</p>
+        <p className="muted small">{t("notHeld.rides")}</p>
+        {c.note && (
+          <p className="note" data-testid="change-note-text">
+            „{c.note}”
+          </p>
+        )}
+        <small className="muted" data-testid="change-expires">
+          {t("change.expires", { when: whenText(c.expiresAt, now, locale, t) })}
+        </small>
+        {c.mine ? (
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void act(() => store.api.withdrawChange(a.id))} data-testid="change-withdraw">
+            {t("change.withdraw")}
+          </button>
+        ) : (
+          <div className="row">
+            <button type="button" className="btn btn-primary grow" disabled={busy} onClick={() => void accept()} data-testid="change-accept">
+              {t("notHeld.accept")}
+            </button>
+            <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => void decline()} data-testid="change-decline">
+              {t("notHeld.decline")}
+            </button>
+          </div>
+        )}
+      </section>
+    );
   const done = a.status === "done";
   // 2.14.1: a move of a done appointment shows its new time and length too (FR-343).
   const move = c.kind === "move";
@@ -1050,7 +1224,7 @@ function ChangeCard({ a, c, busy, act, accept, inline }: { a: AppointmentView; c
         ) : (
           <p key={r.rideId} className="ride-line small" data-testid={`change-ride-${r.leg}`}>
             {r.effect === "cancel"
-              ? t("change.ride.cancel", { leg: legWord(r.leg) })
+              ? t(r.zero ? "change.ride.cancelZero" : "change.ride.cancel", { leg: legWord(r.leg) })
               : r.effect === "move"
                 ? t("change.ride.move", { leg: legWord(r.leg), time: rideTime(r.to) })
                 : t("change.ride.keep", { leg: legWord(r.leg), time: rideTime(r.from ?? r.to) })}
@@ -1081,7 +1255,7 @@ function ChangeCard({ a, c, busy, act, accept, inline }: { a: AppointmentView; c
           <button type="button" className="btn btn-primary grow" disabled={busy} onClick={() => void accept()} data-testid="change-accept">
             {t("change.accept")}
           </button>
-          <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => void act(() => store.api.answerChange(a.id, "decline"))} data-testid="change-decline">
+          <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => void decline()} data-testid="change-decline">
             {t("change.decline")}
           </button>
         </div>
@@ -1227,7 +1401,7 @@ function ProposeChange({ a, kinds, past = true, initial, onDone, reload }: { a: 
       ? null
       : startMs < nowMs - BACK_MS
         ? t("change.tooOld")
-        : startMs > nowMs + dep.booking.maxDays * DAY_MS
+        : startMs !== a.startsAt && startMs > nowMs + dep.booking.maxDays * DAY_MS
           ? t("change.tooFar", { days: dep.booking.maxDays })
           : done && newEnd > nowMs
             ? t("change.doneFuture")

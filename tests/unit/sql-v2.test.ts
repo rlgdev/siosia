@@ -376,6 +376,8 @@ describe("series (FR-107–109, FR-117, V23–V26)", () => {
     const s = await request(U.client, "siosia", 48 * 60, { service: "learning", duration: 60, repeat: { every: 2, until: Date.now() + 40 * 24 * 3600_000 } });
     expect(s.series).toMatchObject({ rule: "biweekly", count: 3 });
     await h.admin("update public.appointment_series set first_start = now() - interval '1 minute' where id = $1", [(s.series as Json).id]);
+    // 2.18 (FR-407): the deadline is the earliest date still requested — that first date has begun
+    await h.admin("update public.appointments set starts_at = now() - interval '1 minute' where series_id = $1 and seq = 1", [(s.series as Json).id]);
     await h.admin("delete from public.push_outbox");
     await sweep();
     const st = (await h.admin("select status from public.appointments where series_id = $1", [(s.series as Json).id])).rows.map((r) => r.status);
@@ -959,6 +961,8 @@ describe("open requests (2.1: FR-160–164, V34–V37)", () => {
     await h.admin("delete from public.push_outbox");
     await shift(a.id, -1);
     await h.admin("update public.appointment_series set first_start = now() - interval '1 minute' where id = $1", [(s.series as Json).id]);
+    // 2.18 (FR-407): the deadline is the earliest date still requested — that first date has begun
+    await h.admin("update public.appointments set starts_at = now() - interval '1 minute' where series_id = $1 and seq = 1", [(s.series as Json).id]);
     await sweep();
     expect(await row(a.id)).toEqual({ provider_id: null, status: "expired" });
     const box = await outbox();

@@ -160,7 +160,7 @@ describe("the conversation view (FR-388, FR-390)", () => {
     const { store } = setup("en", <ConversationPanel />, b, { panel: "conversation", panelArg: "p:pub-siosia" });
     const list = await topicsShown();
     expect(list.map((el) => el.getAttribute("data-room"))).toEqual(["appt:a0", "appt:a1", "dm:g1", "ride:r1"]);
-    expect(screen.getByRole("dialog", { name: "Siosia" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Siosia" })).toBeInTheDocument();
     // the closed one: one line, with its counts
     expect(within(list[0]).getByTestId("conv-fold")).toHaveTextContent("Childcare · 26 Oct — 5 messages, 2 photos");
     expect(within(list[0]).queryByTestId("conv-thread")).toBeNull();

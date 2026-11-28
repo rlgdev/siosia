@@ -244,9 +244,9 @@ describe("C3 the pending change card (FR-336, FR-339, V93)", () => {
     expect(screen.getByTestId("appt-change")).toBeInTheDocument();
     expect(screen.queryByTestId("change-withdraw")).not.toBeInTheDocument();
     await userEvent.click(screen.getByTestId("change-accept"));
-    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept"));
+    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept", "c1"));
     await userEvent.click(screen.getByTestId("change-decline"));
-    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "decline"));
+    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "decline", "c1"));
   });
 
   it("the proposer waits and may withdraw; no second proposal meanwhile", async () => {
@@ -385,7 +385,7 @@ describe("P1 To answer and H1 (FR-339)", () => {
     const days = screen.getAllByTestId("planned-day");
     expect(days.some((d) => within(d).queryByText("Change sent"))).toBe(true);
     await userEvent.click(within(box).getByTestId("planned-change-accept"));
-    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept"));
+    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept", "c1"));
   });
 
   it("counts requests and changes together, in Polish, and Decline answers the change", async () => {
@@ -398,7 +398,7 @@ describe("P1 To answer and H1 (FR-339)", () => {
     expect(within(box).getAllByTestId("planned-appointment")).toHaveLength(2);
     expect(within(box).getByTestId("appt-change-chip")).toHaveTextContent("Propozycja zmiany");
     await userEvent.click(within(box).getByTestId("planned-change-decline"));
-    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "decline"));
+    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "decline", "c1"));
   });
 
   it("H1 shows the chip on a done appointment with a pending length change", async () => {
@@ -770,7 +770,7 @@ describe("2.14.2 a ride under way is a warning (FR-346, V97)", () => {
     expect(await screen.findByTestId("change-ride-back")).toHaveTextContent("Przejazd powrotny już jedzie — zostaje tak, jak był zamówiony");
     // a warning, not a blocker: Accept is there
     await userEvent.click(screen.getByTestId("change-accept"));
-    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept"));
+    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept", "c1"));
   });
 });
 
@@ -808,7 +808,7 @@ describe("2.14.2 Payment on a done appointment (FR-347, V98)", () => {
     for (let i = 1; i < order.length; i++) expect(follows(order[i - 1], order[i])).toBe(true);
     // the change is answered right there
     await userEvent.click(p.getByTestId("change-accept"));
-    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept"));
+    await waitFor(() => expect(answerChange).toHaveBeenCalledWith("a1", "accept", "c1"));
     // a counter-proposal opens the sheet inside the card, at the end
     await userEvent.click(p.getByTestId("payment-propose"));
     const sheet = p.getByTestId("change-sheet");

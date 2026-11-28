@@ -82,9 +82,20 @@ var TEXTS = {
     appt_change_proposed: ["Change proposed: {service}", "{who} proposes {newrange}{newplace} instead of {fromrange}.{note}"],
     appt_change_accepted: ["{who} accepted the change", "{service} is now {newrange}{newplace}."],
     appt_change_declined: ["{who} declined the change", "{service} stays {fromrange}."],
+    // 2.18 (FR-403): to the proposer / to the party who was asked
+    appt_change_lapsed: ["Your proposal lapsed", "Nobody answered your proposal ({newrange}{newplace}) in time. {service} stays {fromrange}."],
+    appt_change_withdrawn: ["{who} withdrew the change", "{service} stays {fromrange}."],
+    // 2.18 (FR-409): {count} = the most open bookings one may have
+    appt_ride_skipped: ["Ride not booked: {service} {when}", "You already have {count} bookings open, so your ride {leg}{attime} was not booked. Cancel one you no longer need \u2014 Siosia tries again tomorrow."],
     booking_moved: ["Booking moved", "From {pickup}: now {when}{was}."],
     // 2.12.3 (FR-331): the reaction, then what it is on (the message's or the update's words, 📷 a photo).
-    reaction: ["{sender} reacted {emoji}", "{item}"]
+    reaction: ["{sender} reacted {emoji}", "{item}"],
+    // 2.18 (FR-394): the neutral words; who and why come from RIDE_TEXTS below.
+    ride_cancelled: ["Ride cancelled", "The ride from {pickup}{bookedfor} was cancelled."],
+    ride_searching: ["Looking for another driver", "{driverwho} can't take your ride from {pickup}, so we offer it to other drivers. The fare stays."],
+    ride_expired: ["No driver found", "Nobody took your ride from {pickup}{bookedfor}. Ask again if you still need it."],
+    ride_taken_away: ["Ride no longer yours", "The ride from {pickup} went to other drivers."],
+    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} \u2192 {dropoff}. We\u017A j\u0105 w Siosi \u2192 Rezerwacje."],
@@ -132,8 +143,16 @@ var TEXTS = {
     appt_change_proposed: ["Propozycja zmiany: {service}", "{who} proponuje {newrange}{newplace} zamiast {fromrange}.{note}"],
     appt_change_accepted: ["{who} przyjmuje zmian\u0119", "{service} jest teraz {newrange}{newplace}."],
     appt_change_declined: ["{who} odrzuca zmian\u0119", "{service} bez zmian: {fromrange}."],
+    appt_change_lapsed: ["Twoja propozycja wygas\u0142a", "Nikt nie odpowiedzia\u0142 w por\u0119 na Twoj\u0105 propozycj\u0119 ({newrange}{newplace}). {service} bez zmian: {fromrange}."],
+    appt_change_withdrawn: ["{who} wycofuje zmian\u0119", "{service} bez zmian: {fromrange}."],
+    appt_ride_skipped: ["Przejazd niezarezerwowany: {service} {when}", "Masz ju\u017C {count} otwartych rezerwacji, wi\u0119c przejazd {leg}{attime} nie zosta\u0142 zarezerwowany. Anuluj niepotrzebn\u0105 \u2014 Siosia spr\xF3buje ponownie jutro."],
     booking_moved: ["Rezerwacja przesuni\u0119ta", "Z {pickup}: teraz {when}{was}."],
-    reaction: ["{sender} reaguje {emoji}", "{item}"]
+    reaction: ["{sender} reaguje {emoji}", "{item}"],
+    ride_cancelled: ["Kurs anulowany", "Kurs z {pickup}{bookedfor} zosta\u0142 anulowany."],
+    ride_searching: ["Szukamy innego kierowcy", "{driverwho} nie mo\u017Ce wzi\u0105\u0107 Twojego kursu z {pickup}, wi\u0119c proponujemy go innym kierowcom. Cena bez zmian."],
+    ride_expired: ["Nie znaleziono kierowcy", "Nikt nie wzi\u0105\u0142 Twojego kursu z {pickup}{bookedfor}. Zam\xF3w ponownie, je\u015Bli nadal go potrzebujesz."],
+    ride_taken_away: ["Kurs nie jest ju\u017C Tw\xF3j", "Kurs z {pickup} trafi\u0142 do innych kierowc\xF3w."],
+    ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."]
   }
 };
 var PUSH_KINDS = Object.keys(TEXTS.en);
@@ -185,7 +204,7 @@ var serviceName = (a, l) => a.service?.name[l] || a.service?.name.en || a.servic
 var isOpen = (a) => !a.provider;
 var other = (a) => a.role === "client" ? a.provider?.nickname ?? "" : a.client.nickname;
 var link = (ctx) => ctx.siteUrl ? `${bare(ctx.siteUrl).replace(/[?#].*$/, "")}?open=planned` : null;
-var gone = (status) => status === "cancelled" || status === "declined" || status === "expired";
+var gone = (status) => status === "cancelled" || status === "declined" || status === "expired" || status === "not_held";
 var icsStatus = (status) => gone(status) ? "CANCELLED" : status === "requested" ? "TENTATIVE" : "CONFIRMED";
 function asSeries(a) {
   const s = a.series;

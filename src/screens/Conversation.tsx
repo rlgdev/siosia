@@ -880,6 +880,12 @@ export function eventText(e: ConversationEvent, other: string, t: T, when: (ms: 
     case "change": {
       const c = e.change;
       if (!c) return "";
+      // 2.18 (FR-400): "it did not take place" — said, agreed, or turned down
+      if (c.kind === "not_held") {
+        if (c.status === "accepted") return t("conv.ev.notHeld");
+        if (c.status === "declined") return t("conv.ev.notHeldDeclined");
+        return e.by === "me" ? t("conv.ev.notHeldMe") : t("conv.ev.notHeldThem", { name: other });
+      }
       const what = c.kind === "length" ? t("common.minutes", { m: c.minutes ?? c.durationMin }) : when(c.startsAt);
       if (c.status === "accepted") return t(c.kind === "length" ? "conv.ev.lengthSet" : "conv.ev.moved", { what });
       if (c.status === "declined") return t("conv.ev.declined", { what });

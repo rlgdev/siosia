@@ -130,7 +130,8 @@ export interface AppointmentSettings {
   seriesMaxCount: number;
 }
 
-export type AppointmentStatus = "requested" | "accepted" | "declined" | "cancelled" | "expired" | "done";
+/** 2.18 (FR-400, PAY-6): "not_held" = both parties agreed it did not take place — out of costs, reports and To settle. */
+export type AppointmentStatus = "requested" | "accepted" | "declined" | "cancelled" | "expired" | "done" | "not_held";
 export type Leg = "there" | "back";
 export type PartyRole = "client" | "provider";
 /** 2.1: the viewer's side of an appointment; "candidate" = a member who could take an open request.
@@ -278,10 +279,37 @@ export interface AppointmentView {
   change: ChangeView | null;
   /** 2.16 (FR-369): still to pay, or settled by a dobry Pancio on that day (parties and families; absent: neither). */
   pay?: ItemPay | null;
+  /**
+   * 2.18 (FR-403, CH-12): the newest proposal, when it lapsed or was withdrawn and nothing is pending —
+   * the one-line trace an old notification about it opens to (the two parties only; absent: none).
+   */
+  changeTrace?: ChangeTrace | null;
+  /** 2.18 (FR-406, APT-9): when a move into the past was accepted — its 24 h windows count from then (absent / null: none). */
+  recordedAt?: number | null;
+  /** 2.18 (FR-409, APT-12): my series rides not booked because I already had the most open bookings (the passenger only). */
+  ridesSkipped?: Leg[];
 }
 
-/** 2.14 (FR-334): a move of a planned appointment, or a new length of a live or just-finished one. */
-export type ChangeKind = "move" | "length";
+/** 2.18 (FR-403, CH-12): a proposal that lapsed unanswered or was withdrawn by its proposer. */
+export interface ChangeTrace {
+  id: string;
+  kind: ChangeKind;
+  status: "expired" | "withdrawn";
+  /** Who proposed it, and whether that was me. */
+  by: PartyRole;
+  mine: boolean;
+  /** What it asked for (a move: the new start and length; a length: the minutes; not_held: the appointment as it is). */
+  startsAt: number;
+  durationMin: number;
+  minutes: number | null;
+  at: number;
+}
+
+/**
+ * 2.14 (FR-334): a move of a planned appointment, or a new length of a live or just-finished one.
+ * 2.18 (FR-400, PAY-6): "not_held" — it did not take place (from its start until 30 days after its end).
+ */
+export type ChangeKind = "move" | "length" | "not_held";
 
 /** 2.14: what an attached ride does when the pending change is accepted. */
 export interface ChangeRide {
@@ -298,6 +326,8 @@ export interface ChangeRide {
   pickup?: Place;
   dropoff?: Place;
   fare?: number;
+  /** 2.18 (FR-408, APT-11): effect "cancel" because the new place is where the ride starts (a 0 km trip). */
+  zero?: boolean;
 }
 
 /** 2.14 (FR-334–339): a pending change as one party sees it. */
@@ -338,6 +368,7 @@ export interface ChangePickup {
  * appointment has them when left out), my rides' pickups. length = live or done: minutes only.
  */
 export interface ChangeInput {
+  /** 2.18 (FR-400): "not_held" takes only a note. */
   kind: ChangeKind;
   startsAt?: number;
   durationMin?: number;
@@ -747,7 +778,13 @@ export type ServerFeature =
   | "conversations"
   | "direct"
   // 2.17 part 2 (FR-392): History in pages (siosia_timeline_page)
-  | "historyPages";
+  | "historyPages"
+  // 2.18 (FR-395, RIDE-2): the rider's End ride on a ride in progress past its time (siosia_rider_end)
+  | "riderEnd"
+  // 2.18 (FR-400, PAY-6): the change kind "not_held" (It did not take place)
+  | "notHeld"
+  // 2.18 (FR-404, APT-6): Accept / Decline name the proposal on screen (siosia_answer_change with p_change)
+  | "changeId";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);
@@ -1166,6 +1203,12 @@ export interface MyState {
   hasProfile: boolean;
   /** Driver standby is on: new requests are notified even with the app closed. */
   standby: boolean;
+  /**
+   * 2.18 (RIDE-5, V137): that standby was switched on by a booked ride, not by the driver going online
+   * — opening the app then offers Stop notifications / Go online instead of going online by itself.
+   * Absent from a database before 2.18 (treated as false).
+   */
+  standbyBooked?: boolean;
   /** Bookings without a driver that this user could take (0 for rider-only profiles). */
   openBookings: number;
   /** 2.0: requests waiting for my answer (a series counts once). */
@@ -1218,12 +1261,17 @@ export interface RideRequestInput {
 export interface DriverPos extends LatLng {
   heading: number | null;
   accuracy: number;
+  /** When it was sent (the sender's clock). */
   t: number;
+  /** 2.18 (RIDE-6, V138): how old its fix was when sent, in ms on the sender's clock (absent: an app before 2.18). */
+  age?: number;
 }
 
 export interface RiderPos extends LatLng {
   accuracy: number;
   t: number;
+  /** 2.18 (RIDE-6): as DriverPos.age. */
+  age?: number;
 }
 
 export interface SharingStop {

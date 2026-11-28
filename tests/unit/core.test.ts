@@ -76,7 +76,10 @@ describe("lifecycle (§5)", () => {
     expect(canTransition("requested", "accepted", "driver")).toBe(true);
     expect(canTransition("requested", "accepted", "rider")).toBe(false);
     expect(canTransition("requested", "expired", "system")).toBe(true);
-    expect(canTransition("in_progress", "completed", "rider")).toBe(false);
+    // 2.18 (FR-395, V135): the rider's End ride once the trip is long overdue; the sweep after the driver's silence
+    expect(canTransition("in_progress", "completed", "rider")).toBe(true);
+    expect(canTransition("in_progress", "completed", "system")).toBe(true);
+    expect(canTransition("in_progress", "cancelled", "rider")).toBe(false);
   });
   it("derives cancel and sharing permissions", () => {
     expect(all.filter(riderCanCancel)).toEqual(["requested", "accepted", "arrived"]);

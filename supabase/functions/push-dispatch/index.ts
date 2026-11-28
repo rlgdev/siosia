@@ -48,14 +48,37 @@ Deno.serve(async (req) => {
       if (error) throw error;
       return data ?? [];
     },
-    async send(sub, payload) {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, { TTL: 3600, urgency: "high" });
+    async send(sub, payload, opts) {
+      // 2.18 (OPS-3): web-push's own request timeout as well as the dispatcher's race (dispatch.ts);
+      // the push service keeps the message only while it is still worth showing (ttlS).
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
+        TTL: opts?.ttlS ?? 3600,
+        urgency: "high",
+        timeout: 10_000
+      });
     },
     async markSent(id) {
-      await db.from("push_outbox").update({ sent_at: new Date().toISOString() }).eq("id", id);
+      const { error } = await db.from("push_outbox").update({ sent_at: new Date().toISOString() }).eq("id", id);
+      if (error) throw error;
     },
     async markFailed(id) {
+      // The claim's next_attempt_at (2.18) keeps the backoff: the row is not taken again before it.
       await db.from("push_outbox").update({ claimed_at: null }).eq("id", id);
+    },
+    async markDropped(id, reason) {
+      // 2.18 (OPS-2): too old to be worth sending — done, with the reason (a database before 2.18 has
+      // no column `dropped`: then only done).
+      const at = new Date().toISOString();
+      const { error } = await db.from("push_outbox").update({ sent_at: at, dropped: reason }).eq("id", id);
+      if (error) await db.from("push_outbox").update({ sent_at: at }).eq("id", id);
+    },
+    async release(row) {
+      // 2.18 (OPS-3): not tried this run — the claim and its attempt given back.
+      const { error } = await db
+        .from("push_outbox")
+        .update({ claimed_at: null, attempts: Math.max(0, row.attempts - 1), next_attempt_at: null })
+        .eq("id", row.id);
+      if (error) await db.from("push_outbox").update({ claimed_at: null }).eq("id", row.id);
     },
     async dropSubscription(endpoint) {
       await db.from("push_subscriptions").delete().eq("endpoint", endpoint);

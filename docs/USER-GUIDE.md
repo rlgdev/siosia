@@ -70,6 +70,17 @@ the driving screen while online asks to go offline first.
 Cancel any time before the trip starts (☰ isn't needed — *Cancel ride* on the screen). Cancelling
 after the driver has arrived counts as a late cancellation (no fee).
 
+**You are told when the ride changes** (2.18) — even with the phone locked: your driver gave up or
+went silent and Siosia offers the ride to other drivers (the fare stays), your driver marked a
+no-show, or nobody took your ride. The notification opens the ride.
+
+**Driver forgot *Complete trip*?** An hour after the trip started (three times the estimated time
+on a long trip) the ride screen shows **End ride**. Tap it once you are out of the car: the ride is
+marked done at the agreed fare and your driver is told. If the driver's phone says nothing for that
+long, the ride ends by itself and you both get a notification. A car whose phone stopped sending
+its position shows as *Last seen n min ago*. *Share my location* switched off for a ride stays off
+after a reload.
+
 **Got a master-profile link?** Open it on your phone: you use that shared profile straight away —
 no invite code, no nickname. A **rider** link (e.g. *Lena*) opens *Ride* with the usual pickup
 and destination already filled in, and every ride costs the fixed fare shown under the name. A
@@ -105,6 +116,16 @@ it on that phone.
 Need to cancel? *Cancel* → choose a reason; the rider is automatically offered to another driver.
 **Rider no-show** becomes available 5 minutes after *I've arrived*.
 
+You get a notification (2.18) when the rider cancels — no need to drive to the pickup — when a ride
+is taken from you after 15 minutes without a sign from your phone, and when the rider ends a trip you
+forgot to complete. A new request always shows on top, even over an open panel.
+
+**Stop notifications.** If a booked ride you took put you on duty and new-request notifications are
+still on while you are offline, the driving screen says so and offers **Stop notifications** (or
+**Go online**) — no need to go online first. That standby ends by itself when that ride is cancelled
+or goes to another driver. If you went online yourself and your phone then locked, opening the
+driving screen puts you back online (once your location is known) — tap **Go offline** to stop.
+
 ## Siosia as an app on iPhone — and notifications
 
 An app added to the iPhone Home Screen keeps its **own** storage, separate from Safari and Chrome.
@@ -121,7 +142,7 @@ profile once:
 
 Web apps cannot run in the background on iPhone. Notifications fill the gap: an online driver
 can lock the phone or close Siosia and still gets a notification for each **new request** (for
-4 hours; *Go offline* stops it) — tap it and Siosia is back online with the request. During a
+4 hours; *Go offline* or *Stop notifications* stops it) — tap it and Siosia is back online with the request. During a
 trip keep Siosia open with the screen on (your live position needs it).
 
 **Keep the screen on** — the checkbox at the top of the Ride and Drive screens (also ☰ → *Siosia
@@ -146,7 +167,8 @@ minutes before.
 **Drivers:** **Planned → Rides to take (N)** lists the bookings with the distance from you →
 **Take this ride** (while online: *Booked rides → Browse* on the driving screen). Your taken
 bookings are in Planned with when to leave; **Give
-back** if you can't (within an hour of the ride it counts as a cancellation). Siosia notifies you
+back** if you can't (within an hour of the ride it counts as a cancellation) — the other drivers then
+get it as a new booking (2.18). Siosia notifies you
 when it is **time to go** — keep the app open from then on.
 
 ## Asking for a lesson or childcare
@@ -232,6 +254,21 @@ changed any more. Moved wholly into the past, a confirmed appointment is done at
 once (at its new end) and the cost summary goes out; a done one takes the new time, its total
 follows the rate (a set amount stays) and the corrected summary goes out again — its rides stay as
 they were. The weekly reports follow the new date.
+
+**What happened to a proposal** (2.18): you are told when yours lapses with no answer, and when the
+other person withdraws theirs; the appointment then keeps one line about it (*Siosia's proposal to
+move to … lapsed*). Accept and Decline always answer the proposal you see — if it was replaced in the
+meantime, Siosia asks you to look again. A ride a change cancels is told to its passenger too, also
+when the new place is where the ride starts (no trip left). Moved into the past, an appointment's
+rating, length and chat stay open for 24 hours from the move. A series ride that can't be booked
+because you already have 12 bookings open shows on that date (and you get one notification).
+
+**It did not take place** (2.18): from the start of a confirmed appointment until 30 days after its
+end, either of you may tap **It did not take place** (with a note, if you like). Once the other
+person taps **Yes, it did not take place**, it is left out of what it cost, the weekly report and
+settling up — if a dobry Pancio already settled it, what was paid becomes owed back (To settle). Its
+rides stay as they are: cancel or settle them on their own. *It took place* keeps everything as it
+was; with no answer it lapses after 7 days.
 
 ## Add to calendar
 
@@ -550,6 +587,17 @@ wyjście z ekranu kierowcy online najpierw pyta o przejście offline.
 Anulować możesz do rozpoczęcia kursu (*Anuluj kurs*). Anulowanie po przyjeździe kierowcy liczy się
 jako późne (bez opłat).
 
+**Dostajesz wiadomość, gdy kurs się zmienia** (2.18) — także przy zablokowanym telefonie: kierowca
+zrezygnował albo zamilkł i Siosia proponuje kurs innym kierowcom (cena bez zmian), kierowca
+zaznaczył, że nie przyszedłeś/aś, albo nikt nie wziął kursu. Powiadomienie otwiera kurs.
+
+**Kierowca zapomniał *Zakończ kurs*?** Godzinę po rozpoczęciu (przy długim kursie: trzy razy
+szacowany czas) ekran kursu pokazuje **Zakończ przejazd**. Dotknij, gdy już wysiądziesz: kurs jest
+oznaczony jako zakończony po ustalonej cenie, a kierowca dostaje wiadomość. Jeśli telefon kierowcy
+tak długo milczy, kurs kończy się sam i oboje dostajecie powiadomienie. Auto, którego telefon
+przestał wysyłać pozycję, widać jako *Ostatnio widziany n min temu*. Wyłączone *udostępnianie
+lokalizacji* zostaje wyłączone po przeładowaniu.
+
 **Masz link do profilu Master?** Otwórz go w telefonie: od razu używasz tego wspólnego profilu —
 bez kodu zaproszenia i pseudonimu. Link **pasażera** (np. *Lena*) otwiera *Jadę* z wypełnionym
 zwykłym miejscem odbioru i celem, a każdy kurs kosztuje stałą cenę podaną pod nazwą. Link
@@ -586,6 +634,17 @@ potwierdzenie zastępuje go na tym telefonie.
 Musisz anulować? *Anuluj* → wybierz powód; kurs automatycznie trafia do innego kierowcy.
 **Pasażer się nie pojawił** jest dostępne 5 minut po *Jestem na miejscu*.
 
+Dostajesz powiadomienie (2.18), gdy pasażer anuluje — nie musisz jechać do odbioru — gdy kurs trafia
+do innych kierowców po 15 minutach bez znaku od Twojego telefonu i gdy pasażer kończy kurs, którego
+nie zakończyłeś/aś. Nowe zamówienie zawsze pokazuje się na wierzchu, także nad otwartym panelem.
+
+**Wyłącz powiadomienia.** Jeśli rezerwacja, którą wziąłeś/ęłaś, postawiła Cię na dyżurze, a
+powiadomienia o nowych zamówieniach są nadal włączone, choć jesteś offline, ekran kierowcy to mówi i
+proponuje **Wyłącz powiadomienia** (albo **Przejdź online**) — bez przechodzenia online. Taki dyżur
+kończy się sam, gdy ten kurs zostanie anulowany albo trafi do innego kierowcy. Jeśli to Ty
+przeszedłeś/przeszłaś online, a telefon potem się zablokował, ekran kierowcy po otwarciu przywraca Cię
+online (gdy znana jest Twoja lokalizacja) — wyłączysz to przyciskiem **Przejdź offline**.
+
 ## Siosia jako aplikacja na iPhonie — i powiadomienia
 
 Aplikacja dodana do ekranu początkowego iPhone'a ma **własną** pamięć, oddzielną od Safari i
@@ -602,7 +661,7 @@ Przenieś profil raz:
 
 Aplikacje webowe nie działają w tle na iPhonie. Lukę wypełniają powiadomienia: kierowca online
 może zablokować telefon albo zamknąć Siosię i nadal dostanie powiadomienie o każdym **nowym
-zamówieniu** (przez 4 godziny; *Przejdź offline* to wyłącza) — dotknij, a Siosia wróci online z
+zamówieniu** (przez 4 godziny; *Przejdź offline* albo *Wyłącz powiadomienia* to wyłącza) — dotknij, a Siosia wróci online z
 zamówieniem. Podczas kursu trzymaj Siosię otwartą z włączonym ekranem (wymaga tego Twoja pozycja
 na żywo).
 
@@ -630,7 +689,8 @@ weźmie, trafi do kierowców w pobliżu 20 minut wcześniej.
 **Kierowcy:** **Zaplanowane → Przejazdy do wzięcia: N** z odległością od Ciebie → **Biorę ten
 kurs** (online: *Rezerwacje → Przeglądaj* na ekranie kierowcy). Wzięte rezerwacje są w
 Zaplanowanych z godziną wyjazdu; **Oddaj**, jeśli
-nie możesz (na mniej niż godzinę przed kursem liczy się to jako anulowanie). Siosia powiadomi Cię,
+nie możesz (na mniej niż godzinę przed kursem liczy się to jako anulowanie) — inni kierowcy dostają ją
+wtedy jako nową rezerwację (2.18). Siosia powiadomi Cię,
 gdy **czas jechać** — od tej chwili trzymaj aplikację otwartą.
 
 ## Prośba o lekcję albo opiekę nad dziećmi
@@ -717,6 +777,22 @@ Nie da się już tylko zmienić jego miejsca odbioru. Potwierdzony termin przesu
 całości w przeszłość od razu się kończy (z nowym końcem) i przychodzi podsumowanie kosztów;
 zakończony dostaje nowy czas, kwota liczy się ze stawki (ustalona kwota zostaje), a poprawione
 podsumowanie przychodzi ponownie — przejazdy zostają bez zmian. Raporty tygodniowe idą za nową datą.
+
+**Co się stało z propozycją** (2.18): dostajesz wiadomość, gdy Twoja wygasa bez odpowiedzi i gdy
+druga osoba wycofuje swoją; termin zachowuje wtedy jedną linię o niej (*Propozycja (od: Siosia) —
+przeniesienie na … — wygasła*). Przyjmij i Odrzuć odpowiadają zawsze na propozycję, którą widzisz —
+jeśli w międzyczasie ją zastąpiono, Siosia prosi, żeby obejrzeć ją ponownie. O przejeździe odwołanym
+przez zmianę dowiaduje się też pasażer, również wtedy, gdy nowe miejsce jest tam, skąd przejazd
+rusza (nie ma już dokąd jechać). Po przesunięciu w przeszłość ocena, długość i czat terminu są
+otwarte jeszcze 24 godziny od przesunięcia. Przejazd z serii, którego nie da się zarezerwować, bo
+masz już 12 otwartych rezerwacji, widać przy tym terminie (i przychodzi jedno powiadomienie).
+
+**Nie odbyło się** (2.18): od początku potwierdzonego terminu do 30 dni po jego końcu każde z was
+może dotknąć **Nie odbyło się** (z notatką, jeśli chcesz). Gdy druga osoba dotknie **Tak, nie
+odbyło się**, termin nie liczy się do kosztów, raportu tygodnia ani rozliczeń — jeśli był już
+rozliczony (dobry Pancio), zapłacona kwota jest do zwrotu (Do rozliczenia). Przejazdy zostają bez
+zmian: odwołaj je lub rozlicz osobno. *Odbyło się* zostawia wszystko jak było; bez odpowiedzi
+propozycja wygasa po 7 dniach.
 
 ## Dodaj do kalendarza
 

@@ -252,7 +252,8 @@ function AppointmentRow({ a }: { a: AppointmentView }) {
       <button type="button" className="planned-open" onClick={() => store.openPanel("appointment", a.id)}>
         <span className="row spread">
           <small className="muted">{date(a.startsAt)}</small>
-          <span className={`status status-${status === "done" ? "completed" : status}`}>{word}</span>
+          {/* 2.18 (FR-400): one that did not take place looks like a cancelled one */}
+          <span className={`status status-${status === "done" ? "completed" : status === "not_held" ? "cancelled" : status}`}>{word}</span>
         </span>
         <strong>
           <EventIcon icon={a.service?.icon ?? "📅"} serviceId={a.serviceId} /> {localText(a.service?.name, lang) || a.serviceId}
@@ -274,7 +275,7 @@ function AppointmentRow({ a }: { a: AppointmentView }) {
               )}
             </span>
           ) : (
-            a.price !== null && a.status !== "done" && <Money amount={a.price} currency={a.currency} />
+            a.price !== null && a.status !== "done" && a.status !== "not_held" && <Money amount={a.price} currency={a.currency} />
           )}
         </span>
         {a.myRating !== null && <small className="muted">{t("history.rated", { n: a.myRating })}</small>}

@@ -67,10 +67,24 @@ export type PushKind =
   | "appt_change_proposed"
   | "appt_change_accepted"
   | "appt_change_declined"
+  // 2.18 (FR-403, CH-12): a proposal lapsed unanswered (to its proposer) or was withdrawn (to the other party)
+  | "appt_change_lapsed"
+  | "appt_change_withdrawn"
+  // 2.18 (FR-409, APT-12): a series ride not booked — its passenger already has the most open bookings (opens C3)
+  | "appt_ride_skipped"
   | "booking_moved"
   // 2.12.3 (FR-331): someone reacted to my chat message (opens the thread) or session update (C3);
   // a push only, never a bell entry (like chat_message)
-  | "reaction";
+  | "reaction"
+  // 2.18 (FR-394, RIDE-1): a live ride cancelled (params.by: rider | driver | system, params.reason), back
+  // to searching (the rider; reason driver_lost or the driver's own), expired (nobody took it), taken
+  // away from a dropped driver (reason driver_lost | busy); 2.18 (FR-395, RIDE-2): a ride in progress
+  // ended without the driver's Complete (by rider: the rider's End ride; by system: silent too long)
+  | "ride_cancelled"
+  | "ride_searching"
+  | "ride_expired"
+  | "ride_taken_away"
+  | "ride_ended";
 
 /** Moments are ms or ISO timestamps (as Postgres sends them). */
 type Moment = number | string | null;
@@ -155,7 +169,7 @@ export interface PushParams {
   fromAt?: Moment;
   fromEnd?: Moment;
   fromPlace?: string | null;
-  /** 2.14: change kind ("move" | "length") and, for a driver, whether the booking was dropped. */
+  /** 2.14: change kind ("move" | "length"; 2.18: "not_held") and, for a driver, whether the booking was dropped. */
   change?: string;
   dropped?: boolean;
   /** 2.15 (FR-354): why a booking was cancelled — "rider", "appointment_cancelled", "appointment_changed" (none = neutral words). */
@@ -173,6 +187,8 @@ export interface PushParams {
   /** 2.16 (FR-375): contract_closed — the family joined (names), and whether it was only a proposal. */
   family?: string;
   proposal?: boolean;
+  /** 2.18 (FR-394, FR-395): who ended a ride — "rider" | "driver" | "system". */
+  by?: string;
 }
 
 export interface PushText {
@@ -346,9 +362,20 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     appt_change_proposed: ["Change proposed: {service}", "{who} proposes {newrange}{newplace} instead of {fromrange}.{note}"],
     appt_change_accepted: ["{who} accepted the change", "{service} is now {newrange}{newplace}."],
     appt_change_declined: ["{who} declined the change", "{service} stays {fromrange}."],
+    // 2.18 (FR-403): to the proposer / to the party who was asked
+    appt_change_lapsed: ["Your proposal lapsed", "Nobody answered your proposal ({newrange}{newplace}) in time. {service} stays {fromrange}."],
+    appt_change_withdrawn: ["{who} withdrew the change", "{service} stays {fromrange}."],
+    // 2.18 (FR-409): {count} = the most open bookings one may have
+    appt_ride_skipped: ["Ride not booked: {service} {when}", "You already have {count} bookings open, so your ride {leg}{attime} was not booked. Cancel one you no longer need — Siosia tries again tomorrow."],
     booking_moved: ["Booking moved", "From {pickup}: now {when}{was}."],
     // 2.12.3 (FR-331): the reaction, then what it is on (the message's or the update's words, 📷 a photo).
-    reaction: ["{sender} reacted {emoji}", "{item}"]
+    reaction: ["{sender} reacted {emoji}", "{item}"],
+    // 2.18 (FR-394): the neutral words; who and why come from RIDE_TEXTS below.
+    ride_cancelled: ["Ride cancelled", "The ride from {pickup}{bookedfor} was cancelled."],
+    ride_searching: ["Looking for another driver", "{driverwho} can't take your ride from {pickup}, so we offer it to other drivers. The fare stays."],
+    ride_expired: ["No driver found", "Nobody took your ride from {pickup}{bookedfor}. Ask again if you still need it."],
+    ride_taken_away: ["Ride no longer yours", "The ride from {pickup} went to other drivers."],
+    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} → {dropoff}. Weź ją w Siosi → Rezerwacje."],
@@ -396,10 +423,120 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     appt_change_proposed: ["Propozycja zmiany: {service}", "{who} proponuje {newrange}{newplace} zamiast {fromrange}.{note}"],
     appt_change_accepted: ["{who} przyjmuje zmianę", "{service} jest teraz {newrange}{newplace}."],
     appt_change_declined: ["{who} odrzuca zmianę", "{service} bez zmian: {fromrange}."],
+    appt_change_lapsed: ["Twoja propozycja wygasła", "Nikt nie odpowiedział w porę na Twoją propozycję ({newrange}{newplace}). {service} bez zmian: {fromrange}."],
+    appt_change_withdrawn: ["{who} wycofuje zmianę", "{service} bez zmian: {fromrange}."],
+    appt_ride_skipped: ["Przejazd niezarezerwowany: {service} {when}", "Masz już {count} otwartych rezerwacji, więc przejazd {leg}{attime} nie został zarezerwowany. Anuluj niepotrzebną — Siosia spróbuje ponownie jutro."],
     booking_moved: ["Rezerwacja przesunięta", "Z {pickup}: teraz {when}{was}."],
-    reaction: ["{sender} reaguje {emoji}", "{item}"]
+    reaction: ["{sender} reaguje {emoji}", "{item}"],
+    ride_cancelled: ["Kurs anulowany", "Kurs z {pickup}{bookedfor} został anulowany."],
+    ride_searching: ["Szukamy innego kierowcy", "{driverwho} nie może wziąć Twojego kursu z {pickup}, więc proponujemy go innym kierowcom. Cena bez zmian."],
+    ride_expired: ["Nie znaleziono kierowcy", "Nikt nie wziął Twojego kursu z {pickup}{bookedfor}. Zamów ponownie, jeśli nadal go potrzebujesz."],
+    ride_taken_away: ["Kurs nie jest już Twój", "Kurs z {pickup} trafił do innych kierowców."],
+    ride_ended: ["Kurs zakończony", "Przejazd do {dropoff} jest oznaczony jako zakończony. Zobacz rachunek."]
   }
 };
+
+/**
+ * 2.18 (FR-394, FR-395, RIDE-1, RIDE-2): a ride's news by who or why — `<kind>.<by|reason>`; a key
+ * not here falls back to the kind's neutral words above.
+ */
+const RIDE_TEXTS: Record<Lang, Record<string, [string, string]>> = {
+  en: {
+    "ride_cancelled.rider": ["{rider} cancelled the ride", "Pickup at {pickup}{bookedfor} is off — no need to go there."],
+    "ride_cancelled.no_show": ["{driver} ended the ride", "Your driver waited at {pickup} and marked that you did not come."],
+    "ride_cancelled.expired": ["Booking cancelled", "{when} from {pickup}: the rider was still on another ride, so it lapsed."],
+    // 2.18 (FR-402, FR-408): an accepted change of its appointment cancelled the passenger's ride
+    "ride_cancelled.appointment_changed": ["Ride cancelled", "The appointment changed and left too little time for your ride from {pickup}{bookedfor}, so it was cancelled. Book it again if you still need it."],
+    "ride_cancelled.same_place": ["Ride cancelled", "After the change your ride from {pickup}{bookedfor} would start and end in the same place, so it was cancelled."],
+    "ride_searching.driver_lost": ["Looking for another driver", "No sign of {driver} for 15 minutes, so we offer your ride from {pickup} to other drivers. The fare stays."],
+    "ride_taken_away.driver_lost": ["Ride no longer yours", "No sign of you for 15 minutes, so {rider}'s ride from {pickup} went to other drivers."],
+    "ride_taken_away.busy": ["Booking no longer yours", "{when} from {pickup}: you were still on another ride, so it went to other drivers."],
+    "ride_ended.rider": ["{rider} ended the ride", "The trip to {dropoff} is marked done — “Complete trip” was never pressed. The fare stays as agreed."],
+    "ride_ended.system": ["Ride ended by itself", "No sign of the driver's phone for a long time, so the trip to {dropoff} is marked done. See the receipt."],
+    // to the driver (reason driver_silent): their own phone
+    "ride_ended.driver_silent": ["Ride ended by itself", "No sign of your phone for a long time, so the trip to {dropoff} is marked done. See the receipt."],
+    // a booking that lapsed because its rider was still on another ride (a driver may have held it)
+    "ride_expired.busy": ["Booking lapsed", "{when} from {pickup}: you were still on another ride, so the booking lapsed. Book again if you still need it."]
+  },
+  pl: {
+    "ride_cancelled.rider": ["{rider} anuluje kurs", "Odbiór z {pickup}{bookedfor} odwołany — nie musisz tam jechać."],
+    "ride_cancelled.no_show": ["{driver} kończy kurs", "Kierowca czekał w miejscu odbioru ({pickup}) i zaznaczył, że nie przyszedłeś/aś."],
+    "ride_cancelled.expired": ["Rezerwacja anulowana", "{when} z {pickup}: pasażer był jeszcze w innym kursie, więc rezerwacja wygasła."],
+    "ride_cancelled.appointment_changed": ["Kurs anulowany", "Termin zmieniono i zostało za mało czasu na Twój kurs z {pickup}{bookedfor}, więc został anulowany. Zamów go ponownie, jeśli nadal jest potrzebny."],
+    "ride_cancelled.same_place": ["Kurs anulowany", "Po zmianie Twój kurs z {pickup}{bookedfor} zaczynałby się i kończył w tym samym miejscu, więc został anulowany."],
+    "ride_searching.driver_lost": ["Szukamy innego kierowcy", "{driver} od 15 minut nie daje znaku, więc proponujemy Twój kurs z {pickup} innym kierowcom. Cena bez zmian."],
+    "ride_taken_away.driver_lost": ["Kurs nie jest już Twój", "Od 15 minut brak znaku od Ciebie, więc kurs z {pickup} (pasażer: {rider}) trafił do innych kierowców."],
+    "ride_taken_away.busy": ["Rezerwacja nie jest już Twoja", "{when} z {pickup}: byłeś/aś jeszcze w innym kursie, więc trafiła do innych kierowców."],
+    "ride_ended.rider": ["{rider} kończy kurs", "Przejazd do {dropoff} oznaczony jako zakończony — nikt nie nacisnął „Zakończ kurs”. Cena bez zmian."],
+    "ride_ended.system": ["Kurs zakończył się sam", "Telefon kierowcy długo nie dawał znaku, więc przejazd do {dropoff} oznaczono jako zakończony. Zobacz rachunek."],
+    "ride_ended.driver_silent": ["Kurs zakończył się sam", "Twój telefon długo nie dawał znaku, więc przejazd do {dropoff} oznaczono jako zakończony. Zobacz rachunek."],
+    "ride_expired.busy": ["Rezerwacja wygasła", "{when} z {pickup}: byłeś/aś jeszcze w innym kursie, więc rezerwacja wygasła. Zarezerwuj ponownie, jeśli nadal jej potrzebujesz."]
+  }
+};
+
+/** 2.18: the ride kinds whose words depend on who or why (RIDE_TEXTS), tagged `ride:<id>` so the newest news of a ride replaces the older. */
+const RIDE_NEWS: readonly PushKind[] = ["ride_cancelled", "ride_searching", "ride_expired", "ride_taken_away", "ride_ended"];
+
+/**
+ * 2.18 (OPS-2, V133): how long a queued notification is still worth sending — after an outage an
+ * hour-old "your driver is here" says nothing true. push-dispatch drops an older row (dropped =
+ * too_old) instead of sending it; siosia_push_max_age is the SQL twin (the claim drops them first).
+ * Minutes.
+ */
+export function pushMaxAgeMin(kind: PushKind | string): number {
+  switch (kind) {
+    case "driver_arrived":
+    case "driver_departed":
+    case "driver_coming":
+    case "client_coming":
+      return 10;
+    case "request_new":
+    case "booking_open":
+    case "time_to_go":
+    case "ride_searching":
+    case "ride_taken_away":
+      return 15;
+    case "ride_cancelled":
+    case "ride_expired":
+      return 60;
+    case "chat_message":
+    case "reaction":
+    case "ride_ended":
+      return 24 * 60;
+    default:
+      return 72 * 60;
+  }
+}
+
+/**
+ * 2.18 (OPS-2, V133): the kinds about a moment still ahead — a reminder before an appointment, a
+ * booking's news before its ride — and the param that holds that moment. Once it has passed the row
+ * is dropped (too_old) whatever its age: "In 1 hour" after the start says nothing true.
+ * Not appt_ride_lost: the sweep hands a ride back to dispatch after its time (driver lost, a booking
+ * whose driver is still busy) while it is still looked for, so "needs a driver" stays true; its
+ * maximum age covers it. siosia_push_event_key is the SQL twin.
+ */
+export function pushEventKey(kind: PushKind | string): "at" | null {
+  switch (kind) {
+    case "appt_reminder":
+    case "booking_new":
+    case "booking_taken":
+    case "booking_released":
+    case "booking_moved":
+      return "at";
+    default:
+      return null;
+  }
+}
+
+/** 2.18 (OPS-2): whether the moment a row is about (pushEventKey) has passed; no such moment: never. */
+export function pushEventPassed(kind: PushKind | string, params: Record<string, unknown> | null | undefined, now: number): boolean {
+  const key = pushEventKey(kind);
+  const v = key ? params?.[key] : null;
+  if (v == null || v === "") return false;
+  const t = typeof v === "number" ? v : Date.parse(String(v));
+  return Number.isFinite(t) && t < now;
+}
 
 /** 2.12.3: every kind this module words — push-dispatch claims only these (siosia_claim_push). */
 export const PUSH_KINDS = Object.keys(TEXTS.en) as PushKind[];
@@ -451,6 +588,24 @@ const OPEN_TEXTS: Record<Lang, Partial<Record<PushKind, [string, string]>>> = {
 };
 
 /** 2.14 (FR-337): a booking the driver lost because its new time clashes with their other plans. */
+/** 2.18 (FR-400, PAY-6): the change kind "not_held" — "it did not take place" — in each change notification. */
+const NOT_HELD_TEXTS: Record<Lang, Partial<Record<PushKind, [string, string]>>> = {
+  en: {
+    appt_change_proposed: ["Did it take place? {service}", "{who} says {service} {fromrange} did not take place.{note}"],
+    appt_change_accepted: ["{who} agreed: it did not take place", "{service} {fromrange} is left out of costs and settling up. Its rides stay as they were."],
+    appt_change_declined: ["{who} says it took place", "{service} {fromrange} stays as it was."],
+    appt_change_lapsed: ["Your proposal lapsed", "Nobody answered in time: {service} {fromrange} stays as it was."],
+    appt_change_withdrawn: ["{who} withdrew “did not take place”", "{service} {fromrange} stays as it was."]
+  },
+  pl: {
+    appt_change_proposed: ["Czy się odbyło? {service}", "{who} pisze, że {service} {fromrange} się nie odbyło.{note}"],
+    appt_change_accepted: ["{who} potwierdza: nie odbyło się", "{service} {fromrange} nie liczy się do kosztów ani rozliczeń. Przejazdy zostają bez zmian."],
+    appt_change_declined: ["{who} pisze, że się odbyło", "{service} {fromrange} bez zmian."],
+    appt_change_lapsed: ["Twoja propozycja wygasła", "Nikt nie odpowiedział w porę: {service} {fromrange} bez zmian."],
+    appt_change_withdrawn: ["{who} wycofuje „nie odbyło się”", "{service} {fromrange} bez zmian."]
+  }
+};
+
 const DROPPED_TEXTS: Record<Lang, [string, string]> = {
   en: ["Booking no longer yours", "{when} from {pickup}: the new time clashes with your other plans, so it went back to other drivers."],
   pl: ["Rezerwacja nie jest już Twoja", "{when} z {pickup}: nowy termin koliduje z Twoimi innymi planami, więc wraca do innych kierowców."]
@@ -562,8 +717,10 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
   // 2.1: an open request has no provider (the backends send "" or nothing): its own words, never
   // "No answer from " or "With  · " (V37).
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || (!params.provider && params.role !== "provider"));
+  const rideNews = RIDE_NEWS.includes(kind);
   const [title, body] =
     (open ? OPEN_TEXTS[l][kind] : undefined) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : undefined) ??
+    (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : undefined) ??
     (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : undefined) ??
     (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : undefined) ??
     (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason]
@@ -572,6 +729,7 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     (kind === "pay_settled" && params.periodTo
       ? ([TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] as [string, string])
       : undefined) ??
+    (rideNews ? (RIDE_TEXTS[l][`${kind}.${params.reason ?? ""}`] ?? RIDE_TEXTS[l][`${kind}.${params.by ?? ""}`]) : undefined) ??
     TEXTS[l][kind] ??
     UNKNOWN[l];
   const ms = toMs(params.at);
@@ -619,8 +777,11 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     time: fmt(toMs(params.time) ?? ms, l, tz, false),
     pickup: params.pickup ?? "",
     dropoff: params.dropoff ?? "",
-    driver: params.driver ?? "",
-    rider: params.rider ?? "",
+    // 2.18: a ride's news never names nobody ("Someone cancelled the ride", never " cancelled the ride")
+    driver: params.driver || (rideNews ? SOMEONE[l] : ""),
+    rider: params.rider || (rideNews ? SOMEONE[l] : ""),
+    driverwho: params.driver || (l === "pl" ? "Kierowca" : "Your driver"),
+    bookedfor: ms === null ? "" : l === "pl" ? ` na ${fmt(ms, l, tz, true)}` : ` for ${fmt(ms, l, tz, true)}`,
     service: params.service ?? "",
     client: params.client || SOMEONE[l],
     provider: params.provider || SOMEONE[l],
@@ -704,6 +865,8 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
                 ? `change:${id ?? ""}`
               : kind === "reaction"
                 ? `reaction:${params.messageId ?? params.updateId ?? id ?? ""}`
+              : rideNews
+                ? `ride:${id ?? ""}`
               : kind.startsWith("family_")
                 ? "family"
                 : kind.startsWith("contract_")
@@ -728,7 +891,9 @@ export function pushUrl(kind: PushKind, params?: PushParams, appointmentId?: str
   if (kind === "session_update" || kind === "client_coming") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   // 2.6: the summary opens C3; the family and contract news the Family panel; the report its week.
   if (kind === "appt_summary" || kind === "appt_tip") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=history";
-  if (kind === "ride_tip" || kind === "ride_paid" || kind === "ride_unpaid")
+  // 2.18 (FR-394, FR-395): a ride that ended — cancelled, expired, ended without Complete — opens that
+  // ride (its status, its receipt); one back to searching or taken away opens the app (the ride screen).
+  if (kind === "ride_tip" || kind === "ride_paid" || kind === "ride_unpaid" || kind === "ride_cancelled" || kind === "ride_expired" || kind === "ride_ended")
     return rideId && /^[\w-]{1,64}$/.test(rideId) ? `./?open=history&ride=${rideId}` : "./?open=history";
   if (kind === "contract_applied" && params?.contract && /^[\w-]{1,64}$/.test(params.contract)) return `./?open=family&contract=${params.contract}`;
   if (kind.startsWith("family_") || kind.startsWith("contract_")) return "./?open=family";

@@ -142,9 +142,20 @@ var TEXTS = {
     appt_change_proposed: ["Change proposed: {service}", "{who} proposes {newrange}{newplace} instead of {fromrange}.{note}"],
     appt_change_accepted: ["{who} accepted the change", "{service} is now {newrange}{newplace}."],
     appt_change_declined: ["{who} declined the change", "{service} stays {fromrange}."],
+    // 2.18 (FR-403): to the proposer / to the party who was asked
+    appt_change_lapsed: ["Your proposal lapsed", "Nobody answered your proposal ({newrange}{newplace}) in time. {service} stays {fromrange}."],
+    appt_change_withdrawn: ["{who} withdrew the change", "{service} stays {fromrange}."],
+    // 2.18 (FR-409): {count} = the most open bookings one may have
+    appt_ride_skipped: ["Ride not booked: {service} {when}", "You already have {count} bookings open, so your ride {leg}{attime} was not booked. Cancel one you no longer need \u2014 Siosia tries again tomorrow."],
     booking_moved: ["Booking moved", "From {pickup}: now {when}{was}."],
     // 2.12.3 (FR-331): the reaction, then what it is on (the message's or the update's words, 📷 a photo).
-    reaction: ["{sender} reacted {emoji}", "{item}"]
+    reaction: ["{sender} reacted {emoji}", "{item}"],
+    // 2.18 (FR-394): the neutral words; who and why come from RIDE_TEXTS below.
+    ride_cancelled: ["Ride cancelled", "The ride from {pickup}{bookedfor} was cancelled."],
+    ride_searching: ["Looking for another driver", "{driverwho} can't take your ride from {pickup}, so we offer it to other drivers. The fare stays."],
+    ride_expired: ["No driver found", "Nobody took your ride from {pickup}{bookedfor}. Ask again if you still need it."],
+    ride_taken_away: ["Ride no longer yours", "The ride from {pickup} went to other drivers."],
+    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} \u2192 {dropoff}. We\u017A j\u0105 w Siosi \u2192 Rezerwacje."],
@@ -192,10 +203,95 @@ var TEXTS = {
     appt_change_proposed: ["Propozycja zmiany: {service}", "{who} proponuje {newrange}{newplace} zamiast {fromrange}.{note}"],
     appt_change_accepted: ["{who} przyjmuje zmian\u0119", "{service} jest teraz {newrange}{newplace}."],
     appt_change_declined: ["{who} odrzuca zmian\u0119", "{service} bez zmian: {fromrange}."],
+    appt_change_lapsed: ["Twoja propozycja wygas\u0142a", "Nikt nie odpowiedzia\u0142 w por\u0119 na Twoj\u0105 propozycj\u0119 ({newrange}{newplace}). {service} bez zmian: {fromrange}."],
+    appt_change_withdrawn: ["{who} wycofuje zmian\u0119", "{service} bez zmian: {fromrange}."],
+    appt_ride_skipped: ["Przejazd niezarezerwowany: {service} {when}", "Masz ju\u017C {count} otwartych rezerwacji, wi\u0119c przejazd {leg}{attime} nie zosta\u0142 zarezerwowany. Anuluj niepotrzebn\u0105 \u2014 Siosia spr\xF3buje ponownie jutro."],
     booking_moved: ["Rezerwacja przesuni\u0119ta", "Z {pickup}: teraz {when}{was}."],
-    reaction: ["{sender} reaguje {emoji}", "{item}"]
+    reaction: ["{sender} reaguje {emoji}", "{item}"],
+    ride_cancelled: ["Kurs anulowany", "Kurs z {pickup}{bookedfor} zosta\u0142 anulowany."],
+    ride_searching: ["Szukamy innego kierowcy", "{driverwho} nie mo\u017Ce wzi\u0105\u0107 Twojego kursu z {pickup}, wi\u0119c proponujemy go innym kierowcom. Cena bez zmian."],
+    ride_expired: ["Nie znaleziono kierowcy", "Nikt nie wzi\u0105\u0142 Twojego kursu z {pickup}{bookedfor}. Zam\xF3w ponownie, je\u015Bli nadal go potrzebujesz."],
+    ride_taken_away: ["Kurs nie jest ju\u017C Tw\xF3j", "Kurs z {pickup} trafi\u0142 do innych kierowc\xF3w."],
+    ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."]
   }
 };
+var RIDE_TEXTS = {
+  en: {
+    "ride_cancelled.rider": ["{rider} cancelled the ride", "Pickup at {pickup}{bookedfor} is off \u2014 no need to go there."],
+    "ride_cancelled.no_show": ["{driver} ended the ride", "Your driver waited at {pickup} and marked that you did not come."],
+    "ride_cancelled.expired": ["Booking cancelled", "{when} from {pickup}: the rider was still on another ride, so it lapsed."],
+    // 2.18 (FR-402, FR-408): an accepted change of its appointment cancelled the passenger's ride
+    "ride_cancelled.appointment_changed": ["Ride cancelled", "The appointment changed and left too little time for your ride from {pickup}{bookedfor}, so it was cancelled. Book it again if you still need it."],
+    "ride_cancelled.same_place": ["Ride cancelled", "After the change your ride from {pickup}{bookedfor} would start and end in the same place, so it was cancelled."],
+    "ride_searching.driver_lost": ["Looking for another driver", "No sign of {driver} for 15 minutes, so we offer your ride from {pickup} to other drivers. The fare stays."],
+    "ride_taken_away.driver_lost": ["Ride no longer yours", "No sign of you for 15 minutes, so {rider}'s ride from {pickup} went to other drivers."],
+    "ride_taken_away.busy": ["Booking no longer yours", "{when} from {pickup}: you were still on another ride, so it went to other drivers."],
+    "ride_ended.rider": ["{rider} ended the ride", "The trip to {dropoff} is marked done \u2014 \u201CComplete trip\u201D was never pressed. The fare stays as agreed."],
+    "ride_ended.system": ["Ride ended by itself", "No sign of the driver's phone for a long time, so the trip to {dropoff} is marked done. See the receipt."],
+    // to the driver (reason driver_silent): their own phone
+    "ride_ended.driver_silent": ["Ride ended by itself", "No sign of your phone for a long time, so the trip to {dropoff} is marked done. See the receipt."],
+    // a booking that lapsed because its rider was still on another ride (a driver may have held it)
+    "ride_expired.busy": ["Booking lapsed", "{when} from {pickup}: you were still on another ride, so the booking lapsed. Book again if you still need it."]
+  },
+  pl: {
+    "ride_cancelled.rider": ["{rider} anuluje kurs", "Odbi\xF3r z {pickup}{bookedfor} odwo\u0142any \u2014 nie musisz tam jecha\u0107."],
+    "ride_cancelled.no_show": ["{driver} ko\u0144czy kurs", "Kierowca czeka\u0142 w miejscu odbioru ({pickup}) i zaznaczy\u0142, \u017Ce nie przyszed\u0142e\u015B/a\u015B."],
+    "ride_cancelled.expired": ["Rezerwacja anulowana", "{when} z {pickup}: pasa\u017Cer by\u0142 jeszcze w innym kursie, wi\u0119c rezerwacja wygas\u0142a."],
+    "ride_cancelled.appointment_changed": ["Kurs anulowany", "Termin zmieniono i zosta\u0142o za ma\u0142o czasu na Tw\xF3j kurs z {pickup}{bookedfor}, wi\u0119c zosta\u0142 anulowany. Zam\xF3w go ponownie, je\u015Bli nadal jest potrzebny."],
+    "ride_cancelled.same_place": ["Kurs anulowany", "Po zmianie Tw\xF3j kurs z {pickup}{bookedfor} zaczyna\u0142by si\u0119 i ko\u0144czy\u0142 w tym samym miejscu, wi\u0119c zosta\u0142 anulowany."],
+    "ride_searching.driver_lost": ["Szukamy innego kierowcy", "{driver} od 15 minut nie daje znaku, wi\u0119c proponujemy Tw\xF3j kurs z {pickup} innym kierowcom. Cena bez zmian."],
+    "ride_taken_away.driver_lost": ["Kurs nie jest ju\u017C Tw\xF3j", "Od 15 minut brak znaku od Ciebie, wi\u0119c kurs z {pickup} (pasa\u017Cer: {rider}) trafi\u0142 do innych kierowc\xF3w."],
+    "ride_taken_away.busy": ["Rezerwacja nie jest ju\u017C Twoja", "{when} z {pickup}: by\u0142e\u015B/a\u015B jeszcze w innym kursie, wi\u0119c trafi\u0142a do innych kierowc\xF3w."],
+    "ride_ended.rider": ["{rider} ko\u0144czy kurs", "Przejazd do {dropoff} oznaczony jako zako\u0144czony \u2014 nikt nie nacisn\u0105\u0142 \u201EZako\u0144cz kurs\u201D. Cena bez zmian."],
+    "ride_ended.system": ["Kurs zako\u0144czy\u0142 si\u0119 sam", "Telefon kierowcy d\u0142ugo nie dawa\u0142 znaku, wi\u0119c przejazd do {dropoff} oznaczono jako zako\u0144czony. Zobacz rachunek."],
+    "ride_ended.driver_silent": ["Kurs zako\u0144czy\u0142 si\u0119 sam", "Tw\xF3j telefon d\u0142ugo nie dawa\u0142 znaku, wi\u0119c przejazd do {dropoff} oznaczono jako zako\u0144czony. Zobacz rachunek."],
+    "ride_expired.busy": ["Rezerwacja wygas\u0142a", "{when} z {pickup}: by\u0142e\u015B/a\u015B jeszcze w innym kursie, wi\u0119c rezerwacja wygas\u0142a. Zarezerwuj ponownie, je\u015Bli nadal jej potrzebujesz."]
+  }
+};
+var RIDE_NEWS = ["ride_cancelled", "ride_searching", "ride_expired", "ride_taken_away", "ride_ended"];
+function pushMaxAgeMin(kind) {
+  switch (kind) {
+    case "driver_arrived":
+    case "driver_departed":
+    case "driver_coming":
+    case "client_coming":
+      return 10;
+    case "request_new":
+    case "booking_open":
+    case "time_to_go":
+    case "ride_searching":
+    case "ride_taken_away":
+      return 15;
+    case "ride_cancelled":
+    case "ride_expired":
+      return 60;
+    case "chat_message":
+    case "reaction":
+    case "ride_ended":
+      return 24 * 60;
+    default:
+      return 72 * 60;
+  }
+}
+function pushEventKey(kind) {
+  switch (kind) {
+    case "appt_reminder":
+    case "booking_new":
+    case "booking_taken":
+    case "booking_released":
+    case "booking_moved":
+      return "at";
+    default:
+      return null;
+  }
+}
+function pushEventPassed(kind, params, now) {
+  const key = pushEventKey(kind);
+  const v = key ? params?.[key] : null;
+  if (v == null || v === "") return false;
+  const t = typeof v === "number" ? v : Date.parse(String(v));
+  return Number.isFinite(t) && t < now;
+}
 var PUSH_KINDS = Object.keys(TEXTS.en);
 var UNKNOWN = {
   en: ["Siosia", "Something new for you \u2014 open Siosia."],
@@ -226,6 +322,22 @@ var WITH_KIDS = { en: (k) => `, with ${k}`, pl: (k) => `, z: ${k}` };
 var OPEN_TEXTS = {
   en: { appt_expired: ["Nobody took it", "Nobody took your request: {service} {range}."] },
   pl: { appt_expired: ["Nikt si\u0119 nie zg\u0142osi\u0142", "Nikt nie przyj\u0105\u0142 Twojej pro\u015Bby: {service} {range}."] }
+};
+var NOT_HELD_TEXTS = {
+  en: {
+    appt_change_proposed: ["Did it take place? {service}", "{who} says {service} {fromrange} did not take place.{note}"],
+    appt_change_accepted: ["{who} agreed: it did not take place", "{service} {fromrange} is left out of costs and settling up. Its rides stay as they were."],
+    appt_change_declined: ["{who} says it took place", "{service} {fromrange} stays as it was."],
+    appt_change_lapsed: ["Your proposal lapsed", "Nobody answered in time: {service} {fromrange} stays as it was."],
+    appt_change_withdrawn: ["{who} withdrew \u201Cdid not take place\u201D", "{service} {fromrange} stays as it was."]
+  },
+  pl: {
+    appt_change_proposed: ["Czy si\u0119 odby\u0142o? {service}", "{who} pisze, \u017Ce {service} {fromrange} si\u0119 nie odby\u0142o.{note}"],
+    appt_change_accepted: ["{who} potwierdza: nie odby\u0142o si\u0119", "{service} {fromrange} nie liczy si\u0119 do koszt\xF3w ani rozlicze\u0144. Przejazdy zostaj\u0105 bez zmian."],
+    appt_change_declined: ["{who} pisze, \u017Ce si\u0119 odby\u0142o", "{service} {fromrange} bez zmian."],
+    appt_change_lapsed: ["Twoja propozycja wygas\u0142a", "Nikt nie odpowiedzia\u0142 w por\u0119: {service} {fromrange} bez zmian."],
+    appt_change_withdrawn: ["{who} wycofuje \u201Enie odby\u0142o si\u0119\u201D", "{service} {fromrange} bez zmian."]
+  }
 };
 var DROPPED_TEXTS = {
   en: ["Booking no longer yours", "{when} from {pickup}: the new time clashes with your other plans, so it went back to other drivers."],
@@ -307,7 +419,8 @@ var YOUR_OPEN = { en: "Your open request", pl: "Twoja otwarta pro\u015Bba" };
 function pushText(kind, params, lang, tz, id) {
   const l = lang === "pl" ? "pl" : "en";
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || !params.provider && params.role !== "provider");
-  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+  const rideNews = RIDE_NEWS.includes(kind);
+  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? (rideNews ? RIDE_TEXTS[l][`${kind}.${params.reason ?? ""}`] ?? RIDE_TEXTS[l][`${kind}.${params.by ?? ""}`] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
   const ms = toMs(params.at);
   const series = !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
   const status = params.status === "waiting" && open ? "open" : params.status;
@@ -345,8 +458,11 @@ function pushText(kind, params, lang, tz, id) {
     time: fmt(toMs(params.time) ?? ms, l, tz, false),
     pickup: params.pickup ?? "",
     dropoff: params.dropoff ?? "",
-    driver: params.driver ?? "",
-    rider: params.rider ?? "",
+    // 2.18: a ride's news never names nobody ("Someone cancelled the ride", never " cancelled the ride")
+    driver: params.driver || (rideNews ? SOMEONE[l] : ""),
+    rider: params.rider || (rideNews ? SOMEONE[l] : ""),
+    driverwho: params.driver || (l === "pl" ? "Kierowca" : "Your driver"),
+    bookedfor: ms === null ? "" : l === "pl" ? ` na ${fmt(ms, l, tz, true)}` : ` for ${fmt(ms, l, tz, true)}`,
     service: params.service ?? "",
     client: params.client || SOMEONE[l],
     provider: params.provider || SOMEONE[l],
@@ -382,14 +498,14 @@ function pushText(kind, params, lang, tz, id) {
   const fill = (s) => tidy(
     s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "").replace(/\s+/g, " ").trim()
   );
-  const tag = kind === "chat_message" ? `chat:${params.room ?? id ?? ""}` : kind === "session_update" ? `update:${id ?? ""}` : kind === "client_coming" ? `coming:${id ?? ""}` : kind === "appt_summary" ? `summary:${id ?? ""}` : kind === "weekly_report" ? `report:${params.week ?? ""}` : kind === "appt_tip" || kind === "ride_tip" ? `tip:${id ?? ""}` : kind.startsWith("appt_change_") ? `change:${id ?? ""}` : kind === "reaction" ? `reaction:${params.messageId ?? params.updateId ?? id ?? ""}` : kind.startsWith("family_") ? "family" : kind.startsWith("contract_") ? "contract" : `${kind}:${id ?? ""}`;
+  const tag = kind === "chat_message" ? `chat:${params.room ?? id ?? ""}` : kind === "session_update" ? `update:${id ?? ""}` : kind === "client_coming" ? `coming:${id ?? ""}` : kind === "appt_summary" ? `summary:${id ?? ""}` : kind === "weekly_report" ? `report:${params.week ?? ""}` : kind === "appt_tip" || kind === "ride_tip" ? `tip:${id ?? ""}` : kind.startsWith("appt_change_") ? `change:${id ?? ""}` : kind === "reaction" ? `reaction:${params.messageId ?? params.updateId ?? id ?? ""}` : rideNews ? `ride:${id ?? ""}` : kind.startsWith("family_") ? "family" : kind.startsWith("contract_") ? "contract" : `${kind}:${id ?? ""}`;
   return { title: fill(title), body: fill(body), tag };
 }
 function pushUrl(kind, params, appointmentId, rideId) {
   if (kind === "chat_message") return params?.room ? `./?chat=${params.room}` : "./";
   if (kind === "session_update" || kind === "client_coming") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   if (kind === "appt_summary" || kind === "appt_tip") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=history";
-  if (kind === "ride_tip" || kind === "ride_paid" || kind === "ride_unpaid")
+  if (kind === "ride_tip" || kind === "ride_paid" || kind === "ride_unpaid" || kind === "ride_cancelled" || kind === "ride_expired" || kind === "ride_ended")
     return rideId && /^[\w-]{1,64}$/.test(rideId) ? `./?open=history&ride=${rideId}` : "./?open=history";
   if (kind === "contract_applied" && params?.contract && /^[\w-]{1,64}$/.test(params.contract)) return `./?open=family&contract=${params.contract}`;
   if (kind.startsWith("family_") || kind.startsWith("contract_")) return "./?open=family";
@@ -412,13 +528,24 @@ async function claimRows(rpc, limit) {
   const two = await rpc("siosia_claim_push", { p_limit: limit, p_kinds: PUSH_KINDS });
   if (!two.error) return two.data ?? [];
   if (!missingFunction(two.error)) throw two.error;
-  const one = await rpc("siosia_claim_push", { p_limit: limit });
-  if (one.error) throw one.error;
-  return one.data ?? [];
+  const one2 = await rpc("siosia_claim_push", { p_limit: limit });
+  if (one2.error) throw one2.error;
+  return one2.data ?? [];
 }
 var openUrl = (kind, params, appointmentId, rideId) => pushUrl(kind, params, appointmentId, rideId);
 var MAX_ATTEMPTS = 5;
 var CHAT_GRACE_MS = 2e3;
+var SEND_TIMEOUT_MS = 1e4;
+var RUN_BUDGET_MS = 6e4;
+function rowAgeMs(row, now) {
+  const queued = Date.parse(row.created_at ?? "");
+  return Number.isFinite(queued) ? now - queued : null;
+}
+function tooOld(row, now) {
+  if (pushEventPassed(row.kind, row.params, now)) return true;
+  const age = rowAgeMs(row, now);
+  return age !== null && age > pushMaxAgeMin(row.kind) * 6e4;
+}
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function isRead(deps, messageId) {
   try {
@@ -427,50 +554,103 @@ async function isRead(deps, messageId) {
     return false;
   }
 }
-async function dispatch(deps, limit = 100) {
-  const result = { sent: 0, failed: 0, dropped: 0, skipped: 0 };
+async function sendWithTimeout(deps, sub, payload, ttlS) {
+  const ctl = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      ctl.abort();
+      reject(Object.assign(new Error("push send timed out"), { statusCode: 0, timeout: true }));
+    }, SEND_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([deps.send(sub, payload, { signal: ctl.signal, ttlS }), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function one(deps, row, result) {
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? sleep;
-  for (const row of await deps.pending(limit)) {
-    const params = row.params ?? {};
-    if (row.kind === "chat_message") {
-      const queued = Date.parse(row.created_at ?? "");
-      const left = Number.isFinite(queued) ? Math.min(CHAT_GRACE_MS, CHAT_GRACE_MS - (now() - queued)) : 0;
-      if (left > 0) await wait(left);
-      if (params.messageId && await isRead(deps, params.messageId)) {
-        await deps.markSent(row.id);
-        result.skipped++;
-        continue;
-      }
-    }
-    const text = pushText(row.kind, params, row.lang, row.tz, row.appointment_id ?? row.ride_id);
-    const payload = JSON.stringify({
-      ...text,
-      url: openUrl(row.kind, params, row.appointment_id, row.ride_id),
-      kind: row.kind,
-      ...row.kind === "chat_message" && params.room ? { room: params.room } : {}
-    });
-    const subs = await deps.subscriptions(row.user_id);
-    let delivered = 0;
-    let retry = false;
-    for (const sub of subs) {
-      try {
-        await deps.send(sub, payload);
-        delivered++;
-      } catch (e) {
-        const status = e.statusCode ?? 0;
-        if (status === 404 || status === 410) {
-          await deps.dropSubscription(sub.endpoint);
-          result.dropped++;
-        } else retry = true;
-      }
-    }
-    if (delivered > 0 || subs.length === 0 || !retry || row.attempts >= MAX_ATTEMPTS) {
+  const params = row.params ?? {};
+  if (tooOld(row, now())) {
+    if (deps.markDropped) await deps.markDropped(row.id, "too_old");
+    else await deps.markSent(row.id);
+    return "expired";
+  }
+  if (row.kind === "chat_message") {
+    const queued = Date.parse(row.created_at ?? "");
+    const left = Number.isFinite(queued) ? Math.min(CHAT_GRACE_MS, CHAT_GRACE_MS - (now() - queued)) : 0;
+    if (left > 0) await wait(left);
+    if (params.messageId && await isRead(deps, params.messageId)) {
       await deps.markSent(row.id);
-      if (delivered > 0) result.sent++;
-    } else {
-      await deps.markFailed(row.id);
+      return "skipped";
+    }
+  }
+  const text = pushText(row.kind, params, row.lang, row.tz, row.appointment_id ?? row.ride_id);
+  const payload = JSON.stringify({
+    ...text,
+    url: openUrl(row.kind, params, row.appointment_id, row.ride_id),
+    kind: row.kind,
+    ...row.kind === "chat_message" && params.room ? { room: params.room } : {}
+  });
+  const age = rowAgeMs(row, now()) ?? 0;
+  const ttlS = Math.max(60, Math.min(3600, Math.round((pushMaxAgeMin(row.kind) * 6e4 - Math.max(0, age)) / 1e3)));
+  const subs = await deps.subscriptions(row.user_id);
+  let delivered = 0;
+  let retry = false;
+  for (const sub of subs) {
+    try {
+      await sendWithTimeout(deps, sub, payload, ttlS);
+      delivered++;
+    } catch (e) {
+      const status = e.statusCode ?? 0;
+      if (status === 404 || status === 410) {
+        try {
+          await deps.dropSubscription(sub.endpoint);
+        } catch {
+        }
+        result.dropped++;
+      } else retry = true;
+    }
+  }
+  if (delivered > 0 || subs.length === 0 || !retry || row.attempts >= MAX_ATTEMPTS) {
+    await deps.markSent(row.id);
+    return delivered > 0 ? "sent" : "done";
+  }
+  await deps.markFailed(row.id);
+  return "failed";
+}
+async function dispatch(deps, limit = 100) {
+  const result = { sent: 0, failed: 0, dropped: 0, skipped: 0, expired: 0, released: 0 };
+  const now = deps.now ?? Date.now;
+  const started = now();
+  const rows = await deps.pending(limit);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (now() - started > RUN_BUDGET_MS) {
+      for (const rest of rows.slice(i)) {
+        try {
+          if (deps.release) await deps.release(rest);
+          else await deps.markFailed(rest.id);
+          result.released++;
+        } catch {
+        }
+      }
+      break;
+    }
+    try {
+      const outcome = await one(deps, row, result);
+      if (outcome === "sent") result.sent++;
+      else if (outcome === "failed") result.failed++;
+      else if (outcome === "skipped") result.skipped++;
+      else if (outcome === "expired") result.expired++;
+    } catch {
       result.failed++;
+      try {
+        await deps.markFailed(row.id);
+      } catch {
+      }
     }
   }
   return result;
@@ -505,14 +685,28 @@ Deno.serve(async (req) => {
       if (error) throw error;
       return data ?? [];
     },
-    async send(sub, payload) {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, { TTL: 3600, urgency: "high" });
+    async send(sub, payload, opts) {
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
+        TTL: opts?.ttlS ?? 3600,
+        urgency: "high",
+        timeout: 1e4
+      });
     },
     async markSent(id) {
-      await db.from("push_outbox").update({ sent_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+      const { error } = await db.from("push_outbox").update({ sent_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+      if (error) throw error;
     },
     async markFailed(id) {
       await db.from("push_outbox").update({ claimed_at: null }).eq("id", id);
+    },
+    async markDropped(id, reason) {
+      const at = (/* @__PURE__ */ new Date()).toISOString();
+      const { error } = await db.from("push_outbox").update({ sent_at: at, dropped: reason }).eq("id", id);
+      if (error) await db.from("push_outbox").update({ sent_at: at }).eq("id", id);
+    },
+    async release(row) {
+      const { error } = await db.from("push_outbox").update({ claimed_at: null, attempts: Math.max(0, row.attempts - 1), next_attempt_at: null }).eq("id", row.id);
+      if (error) await db.from("push_outbox").update({ claimed_at: null }).eq("id", row.id);
     },
     async dropSubscription(endpoint) {
       await db.from("push_subscriptions").delete().eq("endpoint", endpoint);

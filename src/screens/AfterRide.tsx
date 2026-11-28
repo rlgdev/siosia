@@ -61,6 +61,12 @@ export function RideReceipt({ r, onChange, live }: { r: RideView; onChange: (r: 
   return (
     <>
       <div className="receipt">
+        {/* 2.18 (FR-395): Complete was never pressed — say how the ride ended */}
+        {(r.cancelReason === "rider_ended" || r.cancelReason === "driver_silent") && (
+          <p className="hint" data-testid="receipt-ended-how">
+            {t(r.cancelReason === "rider_ended" ? (rider ? "receipt.endedByYou" : "receipt.endedByRider") : "receipt.endedBySystem")}
+          </p>
+        )}
         <div className="kv big">
           <span>{t("receipt.fare")}</span>
           <strong data-testid="receipt-fare">

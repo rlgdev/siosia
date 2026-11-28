@@ -1518,3 +1518,138 @@ every chat entry point), `direct` (General, Reply on a closed topic, Message on 
 - **FR-393 — Panels stay put (APT-14).** A panel opened over another (the chat or a bell item over an
   appointment) leaves the one beneath mounted but hidden: a draft there survives, and ← shows it as
   it was. A hidden chat or conversation marks nothing read.
+
+## Amendment 2.18 (2026-11-28): rides and the push pipeline
+
+Review of 2026-11-27 (`docs/plans/2026-11-27-review-fix-evolution-plan.md` §2.4, §3.4 first bullets):
+findings RIDE-1 … RIDE-6, OPS-2, OPS-3. Part 1 of 2 of the release; the change-proposal fixes (PAY-6 /
+APT-2, CH-12, APT-6 … APT-12) come in part 2. The one new screen action, the rider's End ride, is gated
+by the server's feature `riderEnd` (V89): without it the app behaves as 2.17. Everything else is
+server-side or works with a 2.17 database as it is.
+
+- **FR-394 — A live ride's news reaches the people it affects (RIDE-1).** A push and a bell entry,
+  tagged per ride (`ride:<id>`, the newest news of a ride replaces the older), EN/PL:
+  - cancelled by the rider → the driver ("Ola cancelled the ride — no need to go there");
+  - cancelled by the driver as a no-show → the rider;
+  - cancelled by Siosia for any other reason → both (a cancel that comes from the appointment itself
+    already tells the driver, `booking_cancelled`);
+  - expired with nobody taking it → the rider ("No driver found"); a booking that lapsed while its
+    rider was still on another ride → the rider, and its driver;
+  - back to searching because the driver gave up → the rider ("can't take your ride … we offer it to
+    other drivers"); because the driver's phone was silent for 15 minutes → the rider, and the
+    dropped driver ("Ride no longer yours");
+  - a booking whose driver was still on another ride at its time → that driver ("Booking no longer
+    yours").
+  A cancelled, expired or ended ride opens that ride (`./?open=history&ride=<id>`); a ride that is
+  searching again or was taken away opens the app. The passenger of an appointment's ride hears a
+  failure once, as "No driver found" for the appointment (`appt_ride_failed`) — also when its driver
+  ends it as a no-show. A booking that lapsed because its rider was still on another ride says so
+  ("Booking lapsed"), never "Nobody took your ride". New kinds:
+  `ride_cancelled`, `ride_searching`, `ride_expired`, `ride_taken_away`, `ride_ended`.
+- **FR-395 — A ride in progress never holds its rider for good (RIDE-2).** A ride in progress whose
+  driver's phone has said nothing for max(3 × the estimated minutes, 60 min) since the trip started
+  ends by itself. It ends as **completed** — the trip did start and the fare was agreed when it was
+  requested, so the receipt, the driver's earnings, the weekly report and settling up count it like
+  any finished ride; no distance or time is recorded, and the receipt says it ended by itself. It is
+  dated the moment it became overdue, so a ride stuck in progress since before 2.18 lands in its own
+  day and week; both are told (`ride_ended`, the driver in words about their own phone) unless that
+  moment is over 24 hours ago. After the same time the rider also sees **End ride** on the ride screen
+  (the driver's app may still be open and only Complete forgotten): it asks first, ends the ride the
+  same way, says so on the receipt, and tells the driver ("Ola ended the ride"). `siosia_rider_end` /
+  `Backend.riderEnd`; errors `not_found`, `illegal_transition`, `too_early` (said in the ride's own
+  words: "It is too early to end this ride"). A driver's Complete that lands after the ride already
+  ended (rider or system) is no error: the trip closes into its summary.
+- **FR-396 — A booking given back is offered again (RIDE-3).** When a driver gives a booking back (or
+  deletes their profile), every driver who could take it hears "New booking", as for a new booking —
+  but not the driver who gave it back, and never a driver the ride excludes. The rider's "we offer it
+  to other drivers again" is now true.
+- **FR-397 — Standby can always be stopped (RIDE-5).** While standby is on and the driver is offline,
+  the drive screen says new-request notifications are still on and offers **Stop notifications**
+  (no need to go online first). Standby that a booked ride switched on (its start puts the driver on
+  duty before their app is open) ends when that ride is cancelled, expires or is taken away; standby
+  the driver started by going online is theirs and stays — also when a booking of theirs starts while
+  it runs. Opening the drive screen with a booked ride's standby on does not put the driver online by
+  itself (it shows the row: Stop notifications or Go online); the driver's own standby is resumed as
+  before, the row waiting while the location comes.
+- **FR-398 — The offer card is never covered (RIDE-4).** The card is drawn over the panels, so a panel
+  opened while it is up (a notification, the chat) never hides it or its countdown; a new offer no
+  longer closes the open panels (a draft under it is kept). It takes the focus, so VoiceOver reaches
+  Accept and Decline.
+- **FR-399 — A stopped GPS looks stopped (RIDE-6).** Positions go out with the age of their fix (on the
+  sender's own clock, so the two phones' clocks never matter), so a keep-alive that repeats an old fix
+  shows on the rider's map as "Last seen n min ago" (no ETA, a grey car) once the fix is older than 2
+  minutes. A phone standing still is asked for a fresh fix first, so only a GPS that cannot answer
+  looks stopped. The rider's "share my location" choice for a ride stays
+  after a reload.
+- **Notifications that are too old are not sent (OPS-2).** Each kind has a maximum age — "the driver is
+  here" and other on-the-way news 10 minutes, rides to take 15 minutes, a ride's cancel or expiry
+  1 hour, chat, reactions and a ride's end 24 hours, the rest 72 hours — and one about a moment that
+  has passed (a reminder after the start, a booking's news after its ride time) whatever its age. A
+  push-dispatch from before 2.12.3 is given only the kinds it can word, and the per-minute retry no
+  longer calls push-dispatch for kinds it leaves waiting. An older one is dropped with
+  its reason (`dropped = 'too_old'`), never sent; the bell keeps it as before. The push service is told
+  to keep an undelivered message only as long as it is still worth showing.
+- **One failure costs one notification (OPS-3).** Between attempts a notification waits longer each time
+  (2, 4, 8, 16, 30 minutes); one that fails, or whose lookup fails, costs only itself an attempt; a send
+  that hangs is given up after 10 seconds and tried again later; what a run had no time left for goes
+  back without costing an attempt.
+- **A re-run of the migration never blocks for long.** The file starts with `set lock_timeout = '5s'`
+  and ends with `reset lock_timeout`: a statement that cannot get its lock within 5 seconds fails, and
+  the SQL editor rolls the whole run back — run it again a moment later.
+
+### Amendment 2.18, part 2 (2026-11-28): "it did not take place" and change proposals
+
+Review of 2026-11-27 (plan §3.4, last two bullets; findings PAY-6, APT-2, APT-3, APT-6 … APT-12, CH-12
+in §2.2/§2.3). Owner decision 8: add "it did not take place", agreed by both parties like a change.
+New screen parts are gated by the server's features `notHeld` (It did not take place) and `changeId`
+(Accept by the proposal's id) (V89); without them the app behaves as part 1.
+
+- **FR-400 — It did not take place (PAY-6, APT-2).** On C3, from the start of an accepted appointment
+  (while it runs, or once it is over and done) until 30 days after its end, either party may say **It
+  did not take place**, with an optional note — a change proposal of its own kind (`not_held`) that the
+  other party accepts (**Yes, it did not take place**) or declines (**It took place**), on C3 or in
+  Planned. A pending proposal of the other side is declined by it, as by any counter-proposal. It
+  lapses after 7 days, never later than those 30 days. Accepted, the appointment's status is
+  **Did not take place**: it is left out of its cost, the weekly report, To settle and the ledger; one
+  a dobry Pancio already settled shows what was paid for it as owed back (2.16: it is a correction to
+  0), and settling that clears it. Its rides stay exactly as they are — C3 says so; cancel or settle
+  them on their own. History lists it (no price), the calendar shows it cancelled, its chat stays, the
+  conversation's event line says "Agreed: it did not take place". The other side hears each step
+  (`appt_change_proposed` / `_accepted` / `_declined` with `change = not_held`, their own words).
+- **FR-401 — A move proposed while it runs lapses at the booked end (APT-2).** A move to a later time
+  proposed during the session lapses at the booked end at the latest (then it is done, and a done
+  appointment moves only within the past) — never again stuck failing Accept. Re-running the migration
+  applies this to such proposals already pending.
+- **FR-402 — The passenger hears that a change cancelled their ride (APT-3).** When accepting a change
+  cancels an attached ride because its new pickup falls inside the 30-minute lead, its passenger gets
+  a notification and a bell entry ("The appointment changed and left too little time for your ride …
+  Book it again if you still need it."); its driver, if any, still gets `booking_cancelled`.
+- **FR-403 — What became of a proposal is told and kept (CH-12).** A proposal that lapses unanswered
+  is told to its proposer (`appt_change_lapsed`: "Your proposal lapsed"); one its proposer withdraws is
+  told to the other party (`appt_change_withdrawn`). A proposal that ends because its appointment was
+  cancelled tells nothing more (the cancel does). While nothing is pending, C3 shows one line about the
+  newest proposal when it lapsed or was withdrawn ("Siosia's proposal to move to Wed 4 Nov · 16:00–19:00
+  lapsed"), so an old notification about it opens to a trace of it.
+- **FR-404 — Accept answers the proposal on screen (APT-6).** Accept and Decline carry the proposal's id;
+  when another one is pending by then the server answers `changed` and C3 says "The proposal changed in
+  the meantime — look at it again". The old call without an id still answers the pending one (cached
+  apps) — but never "it did not take place", which such an app cannot show: its Accept gets
+  `changed`, its Decline works.
+- **FR-405 — Two checks that refused too much (APT-7, APT-8).** A change that leaves the start as it is
+  skips the 30-days-ahead check (a new place for a series date six weeks out); the appointment's current
+  length is always allowed, also when it is off the entry's steps (after a live +15 min change).
+- **FR-406 — Windows of an appointment moved into the past (APT-9).** When an accepted move puts an
+  appointment wholly in the past, its rating, the kids' ratings, the length correction (a proposed new
+  length) and its chat count their 24 hours from that moment, not from its new end.
+- **FR-407 — A series expires by its earliest date still asked for (APT-10).** An unanswered series
+  expires when the earliest of its dates still requested starts — a first date the client withdrew is
+  no deadline.
+- **FR-408 — Series rides follow a moved date (APT-11).** A series date moved to another place gets its
+  template ride to that place (the end at the series' place goes to the date's place; distance scaled
+  as an estimate). A place change that would make a ride start and end in the same place cancels that
+  ride with a notice (the card says so beforehand) instead of keeping it booked. "Heading home" ends
+  with an accepted move.
+- **FR-409 — A series ride not booked is said (APT-12).** When a series ride cannot be booked because
+  its passenger already has the most open bookings (12), that date's C3 shows them "Your ride there was
+  not booked: you already have 12 bookings open. Cancel one you no longer need — Siosia tries again
+  tomorrow." and they get one notification (`appt_ride_skipped`); once booked, the line goes.

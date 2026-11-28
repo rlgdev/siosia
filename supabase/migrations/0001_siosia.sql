@@ -20,6 +20,12 @@
 --   * the invite code is stored as a bcrypt hash and checked server-side (FR-007).
 -- =============================================================================================
 
+-- 2.18 (V134): a re-run on a live database never queues behind a busy table for long — a statement
+-- that cannot get its lock within 5 s fails (the SQL editor then rolls the whole file back: run it
+-- again a moment later). Plain SET (not SET LOCAL), so it also works when the file is not run as one
+-- transaction; reset at the very end of the file.
+set lock_timeout = '5s';
+
 create extension if not exists pgcrypto with schema extensions;
 
 -- ---------------------------------------------------------------------------------------------
@@ -81,6 +87,9 @@ alter table public.app_config add constraint app_config_driver_standby_check che
 -- null = notifications not set up) and the site address (also the Web Push contact).
 alter table public.app_config add column if not exists push_function_url text;
 alter table public.app_config add column if not exists site_url text;
+-- 2.18 (OPS-3): the kinds the deployed push-dispatch claims (its last claim's list; null = not known
+-- yet), so the per-minute cron never calls it for rows it would leave anyway.
+alter table public.app_config add column if not exists push_kinds text[];
 -- 2.12 (FR-326, FR-329): how people sign in and become members. auth_mode 'anonymous' = every phone
 -- may still start with an anonymous session (the migration window); 'accounts' = only a signed-in
 -- account (email code or Google) may use Siosia — anonymous sessions get sign_in_required.
@@ -177,6 +186,10 @@ create table if not exists public.driver_status (
 -- Standby: until then, new requests are notified to this driver even after their app went quiet
 -- (phone locked, app closed). Extended by every heartbeat; explicit offline ends it.
 alter table public.driver_status add column if not exists standby_until timestamptz;
+-- 2.18 (RIDE-5, V137): the booked ride that switched standby on (its start puts the driver on duty
+-- before their app is open); standby ends with that ride when it is cancelled, expires or is taken
+-- away. Null once the driver goes online or offline themselves.
+alter table public.driver_status add column if not exists standby_ride uuid;
 
 -- Proof that the invite code was entered on a device (FR-007).
 create table if not exists public.memberships (
@@ -237,6 +250,10 @@ create table if not exists public.push_outbox (
 );
 create index if not exists push_outbox_pending_idx on public.push_outbox (id) where sent_at is null;
 alter table public.push_outbox add column if not exists claimed_at timestamptz;
+-- 2.18 (OPS-2, OPS-3, V133): not claimed again before this (the backoff after each attempt), and why a
+-- row was done without being sent ('too_old': past its kind's maximum age, siosia_push_max_age).
+alter table public.push_outbox add column if not exists next_attempt_at timestamptz;
+alter table public.push_outbox add column if not exists dropped text;
 
 create table if not exists public.invite_failures (
   user_id uuid not null,
@@ -420,7 +437,7 @@ create table if not exists public.appointments (
   provider_id   uuid not null,
   service_id    text not null,
   status        text not null default 'requested'
-                  check (status in ('requested', 'accepted', 'declined', 'cancelled', 'expired', 'done')),
+                  check (status in ('requested', 'accepted', 'declined', 'cancelled', 'expired', 'done', 'not_held')),
   starts_at     timestamptz not null,
   duration_min  int not null check (duration_min between 15 and 1440),
   place_lat     double precision check (place_lat between -90 and 90),
@@ -834,7 +851,7 @@ create table if not exists public.appointment_changes (
   expires_at     timestamptz not null
 );
 alter table public.appointment_changes drop constraint if exists appointment_changes_kind_check;
-alter table public.appointment_changes add constraint appointment_changes_kind_check check (kind in ('move', 'length'));
+alter table public.appointment_changes add constraint appointment_changes_kind_check check (kind in ('move', 'length', 'not_held'));
 alter table public.appointment_changes drop constraint if exists appointment_changes_status_check;
 alter table public.appointment_changes add constraint appointment_changes_status_check
   check (status in ('proposed', 'accepted', 'declined', 'withdrawn', 'expired', 'replaced'));
@@ -846,6 +863,16 @@ create unique index if not exists appointment_changes_proposed_uq on public.appo
   where status = 'proposed';
 create index if not exists appointment_changes_appt_idx on public.appointment_changes (appointment_id, created_at desc);
 create index if not exists appointment_changes_by_idx on public.appointment_changes (proposed_by);
+
+-- 2.18 (FR-400, PAY-6): "it did not take place" — a change kind both parties agree to; its appointment
+-- becomes not_held (out of costs, reports and To settle; its rides stay as they are). FR-406 (APT-9):
+-- when an accepted move put it in the past (its 24 h windows count from then). FR-409 (APT-12): the
+-- legs of a series ride its passenger had no room for (told once; the next run tries again).
+alter table public.appointments drop constraint if exists appointments_status_check;
+alter table public.appointments add constraint appointments_status_check
+  check (status in ('requested', 'accepted', 'declined', 'cancelled', 'expired', 'done', 'not_held'));
+alter table public.appointments add column if not exists recorded_at timestamptz;
+alter table public.appointments add column if not exists rides_skipped text[] not null default '{}';
 
 -- ---------------------------------------------------------------------------------------------
 -- Row level security: clients may only READ their own rows; all writes go through functions.
@@ -1169,6 +1196,14 @@ returns jsonb language sql immutable as $$
     'corrected', a.actual_min is not null) end;
 $$;
 
+-- 2.18 (FR-406, APT-9): where an appointment's 24 h windows (rating, kid rating, length, chat) count
+-- from — its end, or the moment an accepted move put it in the past, whichever is later (twin of
+-- Engine.windowFrom).
+create or replace function public.siosia_appt_window_from(a public.appointments)
+returns timestamptz language sql immutable as $$
+  select greatest(coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)), coalesce(a.recorded_at, '-infinity'::timestamptz));
+$$;
+
 create or replace function public.siosia_year()
 returns int language sql stable as $$
   select extract(year from now() at time zone 'UTC')::int;
@@ -1476,6 +1511,8 @@ begin
       'mine', (e ->> 'rider')::uuid = p_viewer,
       'from', siosia_ms((e ->> 'from')::timestamptz), 'to', siosia_ms((e ->> 'to')::timestamptz),
       'effect', e ->> 'effect')
+      -- 2.18 (FR-408, APT-11): cancelled because it would start and end in the same place
+      || case when (e ->> 'zero')::boolean then '{"zero": true}'::jsonb else '{}'::jsonb end
       -- FR-114: the new places and fare to the passenger only, when they change
       || case when (e ->> 'rider')::uuid = p_viewer and (e ->> 'moved')::boolean
               then jsonb_build_object('pickup', e -> 'pickup', 'dropoff', e -> 'dropoff', 'fare', (e ->> 'fare')::numeric)
@@ -1494,7 +1531,8 @@ begin
     'endsAt', siosia_ms(v_start + make_interval(mins => v_len)),
     'place', ch.place,
     'minutes', case when ch.kind = 'length' and a.status = 'done' then ch.minutes end,
-    'price', case when a.rate is not null then round(a.rate * v_len / 60.0, 2) else a.price end,
+    -- 2.18 (FR-400): "did not take place" costs nothing
+    'price', case when ch.kind = 'not_held' then 0 when a.rate is not null then round(a.rate * v_len / 60.0, 2) else a.price end,
     'note', ch.note, 'createdAt', siosia_ms(ch.created_at), 'expiresAt', siosia_ms(ch.expires_at),
     'rides', v_rides);
 end $$;
@@ -1513,7 +1551,8 @@ end $$;
 create or replace function public.siosia_appt_pay(a public.appointments)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
 begin
-  if a.status <> 'done' then return '{}'::jsonb; end if;
+  -- 2.18 (FR-400): one that did not take place after a dobry Pancio: what it settled is owed back
+  if a.status not in ('done', 'not_held') then return '{}'::jsonb; end if;
   return siosia_pay_json(siosia_appt_owing(a), a.settled_at);
 end $$;
 
@@ -1522,6 +1561,41 @@ returns jsonb language plpgsql stable security definer set search_path = public 
 begin
   if r.status <> 'completed' then return '{}'::jsonb; end if;
   return siosia_pay_json(siosia_ride_owing(r), r.settled_at);
+end $$;
+
+-- 2.18: what an appointment says beyond 2.17 (twin of Engine.apptView): FR-403 (CH-12) the newest
+-- proposal when it lapsed or was withdrawn and nothing is pending (the two parties; never on a
+-- cancelled one), FR-406 (APT-9) when a move put it in the past, FR-409 (APT-12) my series ride legs
+-- not booked for want of room (the passenger only, while it is accepted).
+create or replace function public.siosia_appt_extra_json(a public.appointments, p_viewer uuid, p_party boolean, p_sees boolean)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v jsonb := '{}'::jsonb; ch appointment_changes; v_role text; v_legs jsonb;
+begin
+  if p_party and a.status in ('accepted', 'done', 'not_held')
+     and not exists (select 1 from appointment_changes x where x.appointment_id = a.id and x.status = 'proposed') then
+    select * into ch from appointment_changes x where x.appointment_id = a.id
+     order by coalesce(x.answered_at, x.created_at) desc, x.created_at desc limit 1;
+    if ch.id is not null and ch.status in ('expired', 'withdrawn') then
+      v := v || jsonb_build_object('changeTrace', jsonb_build_object(
+        'id', ch.id, 'kind', ch.kind, 'status', ch.status,
+        'by', case when ch.proposed_by = a.client_id then 'client' else 'provider' end,
+        'mine', ch.proposed_by = p_viewer,
+        'startsAt', siosia_ms(ch.starts_at), 'durationMin', ch.duration_min, 'minutes', ch.minutes,
+        'at', siosia_ms(coalesce(ch.answered_at, ch.created_at))));
+    end if;
+  end if;
+  if p_sees and a.recorded_at is not null then v := v || jsonb_build_object('recordedAt', siosia_ms(a.recorded_at)); end if;
+  if p_party and a.status = 'accepted' and a.series_id is not null and cardinality(a.rides_skipped) > 0 then
+    v_role := case when a.client_id = p_viewer then 'client' else 'provider' end;
+    select coalesce(jsonb_agg(l order by array_position(a.rides_skipped, l)), '[]'::jsonb) into v_legs
+      from unnest(a.rides_skipped) l
+     where exists (select 1 from appointment_series s
+                     cross join lateral jsonb_array_elements(case when jsonb_typeof(s.ride_templates) = 'array'
+                                                                  then s.ride_templates else '[]'::jsonb end) t
+                    where s.id = a.series_id and t.value ->> 'passenger' = v_role and t.value ->> 'leg' = l);
+    if jsonb_array_length(v_legs) > 0 then v := v || jsonb_build_object('ridesSkipped', v_legs); end if;
+  end if;
+  return v;
 end $$;
 
 create or replace function public.siosia_appointment_json(a public.appointments, p_viewer uuid)
@@ -1580,6 +1654,8 @@ returns jsonb language sql stable security definer set search_path = public as $
     'change', case when v.party then siosia_change_json(a, p_viewer) end)
     -- 2.16 (FR-369): to pay / settled on — the parties and their families
     || case when v.sees then siosia_appt_pay(a) else '{}'::jsonb end
+    -- 2.18 (FR-403, FR-406, FR-409): the trace of a lapsed / withdrawn proposal, recordedAt, ridesSkipped
+    || siosia_appt_extra_json(a, p_viewer, v.party, v.sees)
   from (select r.role, r.role in ('client', 'provider') as party, r.role <> 'candidate' as sees
           from (select case when a.client_id = p_viewer then 'client' when a.provider_id = p_viewer then 'provider'
                             when siosia_sees(p_viewer, a) then 'family' else 'candidate' end as role) r) v;
@@ -1756,29 +1832,106 @@ end $$;
 -- The sender takes a batch atomically (overlapping runs never send a row twice): each claim counts
 -- as an attempt; a claim older than 2 minutes (crashed run) is taken again. Service role only.
 -- 2.12.3: p_kinds = the kinds the calling push-dispatch can word (it passes its push-text list); a
--- row of another kind waits for a push-dispatch that knows it (retention drops it after 2 days).
+-- row of another kind waits for a push-dispatch that knows it (2.18: dropped past its maximum age,
+-- deleted by the retention after 3 days).
+-- 2.18 (OPS-2, V133): how long a queued notification is still worth sending, by kind — minutes, twin of
+-- pushMaxAgeMin in supabase/functions/_shared/push-text.ts (the driver is here: 10 min; a ride to take:
+-- 15 min; a ride's end: 1 h; chat: 24 h; the rest: 72 h).
+create or replace function public.siosia_push_max_age(p_kind text)
+returns interval language sql immutable as $$
+  select make_interval(mins => case
+    when p_kind in ('driver_arrived', 'driver_departed', 'driver_coming', 'client_coming') then 10
+    when p_kind in ('request_new', 'booking_open', 'time_to_go', 'ride_searching', 'ride_taken_away') then 15
+    when p_kind in ('ride_cancelled', 'ride_expired') then 60
+    when p_kind in ('chat_message', 'reaction', 'ride_ended') then 24 * 60
+    else 72 * 60 end);
+$$;
+
+-- 2.18 (OPS-3, V133): the wait before attempt n + 1 after attempt n is claimed — 2, 4, 8, 16, 30 min; never
+-- under 2 min, which is also the lease of a claim (a crashed run's rows are taken again after it).
+create or replace function public.siosia_push_backoff(p_attempt int)
+returns interval language sql immutable as $$
+  select make_interval(mins => least(30, greatest(2, power(2, least(greatest(coalesce(p_attempt, 1), 1), 5))::int)));
+$$;
+
+-- 2.18 (OPS-2, V133): the kinds about a moment still ahead (a reminder before an appointment, a
+-- booking's news before its ride) and the param holding it — twin of pushEventKey in push-text.ts.
+-- Not appt_ride_lost: the sweep hands a ride back to dispatch after its time while it is still looked for.
+create or replace function public.siosia_push_event_key(p_kind text)
+returns text language sql immutable as $$
+  select case when p_kind in ('appt_reminder', 'booking_new', 'booking_taken', 'booking_released', 'booking_moved') then 'at' end;
+$$;
+
+-- Whether that moment has passed (a value that is no time: never).
+create or replace function public.siosia_push_event_passed(p_kind text, p_params jsonb)
+returns boolean language plpgsql stable set search_path = public as $$
+declare v_key text := siosia_push_event_key(p_kind); v text;
+begin
+  if v_key is null then return false; end if;
+  v := p_params ->> v_key;
+  if coalesce(v, '') = '' then return false; end if;
+  return v::timestamptz < now();
+exception when others then
+  return false;
+end $$;
+
+-- 2.18 (OPS-2): rows past their kind's maximum age, or about a moment that has passed, are done without
+-- being sent, with the reason.
+create or replace function public.siosia_drop_stale_push()
+returns void language sql security definer set search_path = public as $$
+  update push_outbox set sent_at = now(), dropped = 'too_old'
+   where sent_at is null and (created_at < now() - siosia_push_max_age(kind) or siosia_push_event_passed(kind, params));
+$$;
+
+-- 2.18 (OPS-3): each claim counts as an attempt and sets when the row may be claimed again
+-- (siosia_push_backoff); releasing it (claimed_at = null, as push-dispatch does after a failure)
+-- keeps that wait. A row of a claim before 2.18 (no next_attempt_at) waits its 2-minute lease.
+-- The kinds passed are kept (app_config.push_kinds): the siosia-push cron kicks only for those.
 create or replace function public.siosia_claim_push(p_limit int, p_kinds text[])
 returns setof public.push_outbox language sql security definer set search_path = public as $$
-  update push_outbox set attempts = attempts + 1, claimed_at = now()
+  select siosia_drop_stale_push();
+  update app_config set push_kinds = p_kinds where id = 1 and push_kinds is distinct from p_kinds;
+  update push_outbox set attempts = attempts + 1, claimed_at = now(), next_attempt_at = now() + siosia_push_backoff(attempts + 1)
    where id in (select id from push_outbox
                  where sent_at is null and attempts < 5 and kind = any (p_kinds)
-                   and (claimed_at is null or claimed_at < now() - interval '2 minutes')
+                   and coalesce(next_attempt_at, claimed_at + interval '2 minutes', '-infinity'::timestamptz) <= now()
                  order by id limit greatest(1, least(coalesce(p_limit, 100), 500))
                  for update skip locked)
   returning *;
 $$;
 
--- The claim of a push-dispatch from before 2.12.3 (no kinds passed): everything but the kinds it
--- would word as a booking ('reaction'); those wait for its redeploy instead of a wrong text.
+-- The claim of a push-dispatch from before 2.12.3 (no kinds passed): only the kinds it can word (its
+-- push-text list); every kind added since ('reaction', the 2.14 change kinds, 2.18's ride news …) would
+-- be worded wrongly (as booking_open) and waits for its redeploy instead (or is dropped past its age).
+create or replace function public.siosia_push_kinds_2_12()
+returns text[] language sql immutable as $$
+  select array['booking_new', 'booking_taken', 'booking_released', 'booking_cancelled', 'time_to_go',
+               'driver_coming', 'driver_departed', 'driver_arrived', 'booking_open', 'request_new',
+               'appt_new', 'appt_open', 'appt_accepted', 'appt_declined', 'appt_cancelled',
+               'appt_expired', 'appt_reminder', 'appt_ride_added', 'appt_ride_taken', 'appt_ride_lost',
+               'appt_ride_failed', 'chat_message', 'session_update', 'client_coming', 'family_invite',
+               'family_joined', 'contract_proposed', 'contract_accepted', 'contract_declined',
+               'contract_ended', 'contract_applied', 'appt_summary', 'weekly_report', 'appt_tip',
+               'ride_tip', 'pay_remind', 'pay_settled', 'pay_comment', 'sign_in'];
+$$;
+
 create or replace function public.siosia_claim_push(p_limit int)
 returns setof public.push_outbox language sql security definer set search_path = public as $$
-  update push_outbox set attempts = attempts + 1, claimed_at = now()
-   where id in (select id from push_outbox
-                 where sent_at is null and attempts < 5 and kind <> 'reaction'
-                   and (claimed_at is null or claimed_at < now() - interval '2 minutes')
-                 order by id limit greatest(1, least(coalesce(p_limit, 100), 500))
-                 for update skip locked)
-  returning *;
+  select * from siosia_claim_push(p_limit, siosia_push_kinds_2_12());
+$$;
+
+-- 2.18 (OPS-3): whether the siosia-push cron should call push-dispatch — a row is due (its backoff over)
+-- and of a kind the deployed push-dispatch claims (app_config.push_kinds; null = not known yet). Every
+-- 5th minute (p_at) a due row of any kind counts: push_kinds is written only by a claim, so after a
+-- redeploy that claims new kinds (the functions go out after the SQL) their rows are not left waiting
+-- for some other push to call it.
+create or replace function public.siosia_push_due(p_at timestamptz default now())
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from push_outbox
+                  where sent_at is null and attempts < 5
+                    and coalesce(next_attempt_at, claimed_at + interval '2 minutes', '-infinity'::timestamptz) <= now()
+                    and (kind = any (coalesce((select push_kinds from app_config where id = 1), array[kind]))
+                         or extract(minute from p_at)::int % 5 = 0));
 $$;
 
 -- Ask push-dispatch to send now (pg_net, asynchronous, after commit). No-op until
@@ -1832,10 +1985,81 @@ begin
   end loop;
 end $$;
 
+-- 2.18 (FR-394, FR-395, RIDE-1, RIDE-2, V132): what happened to a ride, told to the people it affects —
+-- a push and a bell entry (siosia_push). Twin of Engine.rideNews. A live ride (requested … in progress)
+-- cancelled: by the rider → its driver; by the driver (no-show) → the rider; by the system → both (an
+-- appointment's own cancel / change tells the driver itself, booking_cancelled). Expired → the rider
+-- (a booking that lapsed while a driver held it: the driver too). Back to searching → the rider; a
+-- driver dropped for silence → that driver; a booking whose driver was still busy at its time → that
+-- driver. Ended without the driver's Complete → the driver (and the rider when the system ended it).
+-- The passenger of an appointment's ride hears a failure as appt_ride_failed instead (the trigger
+-- below). RIDE-5 (V137): standby that this ride switched on ends when the ride ends unfinished or
+-- loses that driver.
+create or replace function public.siosia_ride_news(o public.rides, n public.rides)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  v_live boolean := o.status in ('requested', 'accepted', 'arrived', 'in_progress');
+  v_appt boolean := n.appointment_id is not null;
+  v_p jsonb := jsonb_build_object('at', n.scheduled_for, 'pickup', n.pickup_label, 'dropoff', n.dropoff_label,
+                                  'rider', siosia_nick(n.rider_id), 'driver', siosia_nick(coalesce(o.driver_id, n.driver_id)));
+begin
+  if o.driver_id is not null and (n.status in ('cancelled', 'expired') or n.driver_id is distinct from o.driver_id) then
+    -- The ride also put the driver online (the booking start), so that ends too: a heartbeat of an app
+    -- still open would otherwise turn standby back on as the driver's own.
+    if exists (select 1 from driver_status where user_id = o.driver_id and standby_ride = o.id) then
+      perform siosia_go_offline(o.driver_id);
+    end if;
+  end if;
+  if n.status = 'cancelled' and o.status <> 'cancelled' and v_live then
+    if n.cancelled_by = 'rider' then
+      perform siosia_push(o.driver_id, 'ride_cancelled', n.id, v_p || jsonb_build_object('by', 'rider', 'reason', n.cancel_reason));
+    elsif n.cancelled_by = 'driver' then
+      if not v_appt then -- an appointment's passenger hears appt_ride_failed instead (the trigger)
+        perform siosia_push(n.rider_id, 'ride_cancelled', n.id, v_p || jsonb_build_object('by', 'driver', 'reason', n.cancel_reason));
+      end if;
+    elsif coalesce(n.cancel_reason, '') not in ('appointment_cancelled', 'appointment_changed', 'user_gone') then
+      if not v_appt then
+        perform siosia_push(n.rider_id, 'ride_cancelled', n.id, v_p || jsonb_build_object('by', 'system', 'reason', n.cancel_reason));
+      end if;
+      perform siosia_push(o.driver_id, 'ride_cancelled', n.id, v_p || jsonb_build_object('by', 'system', 'reason', n.cancel_reason));
+    end if;
+  elsif n.status = 'expired' and o.status in ('requested', 'scheduled') then
+    if not v_appt then
+      perform siosia_push(n.rider_id, 'ride_expired', n.id,
+                          v_p || jsonb_build_object('by', 'system', 'reason', case when o.status = 'scheduled' then 'busy' end));
+    end if;
+    perform siosia_push(o.driver_id, 'ride_cancelled', n.id, v_p || jsonb_build_object('by', 'system', 'reason', 'expired'));
+  elsif n.status = 'requested' and o.status in ('accepted', 'arrived') and n.round > o.round then
+    perform siosia_push(n.rider_id, 'ride_searching', n.id,
+                        v_p || jsonb_build_object('reason', case when n.cancel_reason = 'driver_lost' then 'driver_lost' else 'driver' end));
+    if n.cancel_reason = 'driver_lost' then
+      perform siosia_push(o.driver_id, 'ride_taken_away', n.id, v_p || jsonb_build_object('reason', 'driver_lost'));
+    end if;
+  elsif n.status = 'requested' and o.status = 'scheduled' and o.driver_id is not null and n.driver_id is null then
+    perform siosia_push(o.driver_id, 'ride_taken_away', n.id, v_p || jsonb_build_object('reason', 'busy'));
+  elsif n.status = 'completed' and o.status = 'in_progress' and n.cancelled_by in ('rider', 'system')
+        and coalesce(n.ended_at, now()) > now() - interval '24 hours' then -- a backlog ended long ago: quietly
+    -- the driver's words name their own phone (reason driver_silent); the rider's name the driver's
+    perform siosia_push(n.driver_id, 'ride_ended', n.id, v_p || jsonb_build_object('by', n.cancelled_by)
+                        || case when n.cancelled_by = 'system' then jsonb_build_object('reason', 'driver_silent') else '{}'::jsonb end);
+    if n.cancelled_by = 'system' then
+      perform siosia_push(n.rider_id, 'ride_ended', n.id, v_p || jsonb_build_object('by', 'system'));
+    end if;
+  end if;
+end $$;
+
 create or replace function public.siosia_rides_trigger()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare a appointments; v_old text; v_new text; v_kind text; v_params jsonb;
 begin
+  -- 2.18 (V132): the ride's news to the people it affects; a failure never undoes the ride's change.
+  if tg_op = 'UPDATE' and (old.status is distinct from new.status or old.round is distinct from new.round) then
+    begin
+      perform siosia_ride_news(old, new);
+    exception when others then
+      raise warning 'siosia_ride_news: %', sqlerrm;
+    end;
+  end if;
   perform siosia_notify(new.rider_id);
   perform siosia_notify(new.driver_id);
   if tg_op = 'UPDATE' and old.driver_id is distinct from new.driver_id then
@@ -1958,11 +2182,19 @@ create or replace function public.siosia_go_offline(p_user uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare o record;
 begin
-  update driver_status set online = false, standby_until = null where user_id = p_user;
+  update driver_status set online = false, standby_until = null, standby_ride = null where user_id = p_user;
   for o in select id from offers where driver_id = p_user and status in ('offered','queued') order by status desc loop
     perform siosia_close_offer(o.id, 'withdrawn');
   end loop;
 end $$;
+
+-- 2.18 (RIDE-2, V135): how long a ride may stay in progress without a word from its driver before it
+-- ends by itself, and before its rider may end it: max(3 × the estimated minutes, 60 min). Twin of
+-- rideOverdueMs in src/core/lifecycle.ts.
+create or replace function public.siosia_ride_overdue(p_est_min int)
+returns interval language sql immutable as $$
+  select make_interval(mins => greatest(3 * coalesce(p_est_min, 0), 60));
+$$;
 
 -- Timeouts, expiry, stale drivers, lost drivers. Runs on every call ("expiry check on read",
 -- §6 rule 7) and, when pg_cron is available, every 10 seconds.
@@ -2011,9 +2243,15 @@ begin
                          and x.status in ('requested','accepted','arrived','in_progress')) then
         update rides set status = 'accepted', accepted_at = now(), dispatch_started_at = now()
          where id = r.id and status = 'scheduled';
-        -- The driver is on duty for this ride from now on, even before their app is open.
-        insert into driver_status (user_id, online, last_seen, standby_until) values (r.driver_id, true, now(), siosia_standby_until())
-        on conflict (user_id) do update set online = true, last_seen = now(), standby_until = siosia_standby_until();
+        -- The driver is on duty for this ride from now on, even before their app is open. 2.18 (RIDE-5,
+        -- V137): this ride switched standby on — it ends with the ride if that is cancelled or taken away.
+        -- Standby the driver's own going online started (still running, bound to no ride) stays theirs.
+        insert into driver_status (user_id, online, last_seen, standby_until, standby_ride)
+        values (r.driver_id, true, now(), siosia_standby_until(), r.id)
+        on conflict (user_id) do update set online = true, last_seen = now(), standby_until = siosia_standby_until(),
+                                            standby_ride = case when driver_status.standby_until > now()
+                                                                 and driver_status.standby_ride is null
+                                                                then null else r.id end;
         for o in select id from offers where driver_id = r.driver_id and status in ('offered','queued') order by status desc loop
           perform siosia_close_offer(o.id, 'withdrawn');
         end loop;
@@ -2086,6 +2324,25 @@ begin
                               and x.status in ('accepted','arrived','in_progress'))
            returning d.user_id loop
     perform siosia_notify(r.user_id);
+  end loop;
+  -- 7. 2.18 (RIDE-2, FR-395, V135): a ride in progress whose driver has been silent for
+  --    siosia_ride_overdue(est_min) — max(3 × the estimate, 60 min) — since the trip started ends by
+  --    itself: completed (the trip did start; the fare was agreed, so costs, earnings and settling up
+  --    count it as any completed ride), by 'system', reason 'driver_silent', no actual totals. The rider is
+  --    free again; both are told (siosia_ride_news). It ends at the moment it became overdue (never later
+  --    than now): a ride stuck from before 2.18 lands in its own day and week, not in the re-run's, and
+  --    one that ended over 24 h ago is not announced (siosia_ride_news).
+  for r in select x.id,
+                  least(now(), greatest(coalesce(x.started_at, x.accepted_at, x.requested_at),
+                                        coalesce(d.last_seen, '-infinity'::timestamptz)) + siosia_ride_overdue(x.est_min)) as ended
+             from rides x left join driver_status d on d.user_id = x.driver_id
+           where x.status = 'in_progress'
+             and coalesce(x.started_at, x.accepted_at, x.requested_at) + siosia_ride_overdue(x.est_min) <= now()
+             and (d.user_id is null or d.last_seen + siosia_ride_overdue(x.est_min) <= now())
+           for update of x skip locked loop
+    update rides set status = 'completed', ended_at = r.ended, cancelled_by = 'system', cancel_reason = 'driver_silent',
+                     actual_km = null, actual_min = null
+     where id = r.id and status = 'in_progress';
   end loop;
 end $$;
 
@@ -2178,6 +2435,8 @@ begin
     'driverBookings', (select count(*) from rides x where x.status = 'scheduled' and x.driver_id = p_user),
     'hasProfile', exists (select 1 from profiles where user_id = p_user and not deleted),
     'standby', coalesce((select standby_until > now() from driver_status where user_id = p_user), false),
+    -- 2.18 (RIDE-5, V137): that standby a booked ride switched on (the app does not resume it by itself)
+    'standbyBooked', coalesce((select standby_until > now() and standby_ride is not null from driver_status where user_id = p_user), false),
     'openBookings', case when siosia_master_role(p_user) = 'rider'
                            or not exists (select 1 from vehicles where user_id = p_user) then 0 else
       (select count(*) from rides x where x.status = 'scheduled' and x.driver_id is null
@@ -2343,7 +2602,11 @@ returns jsonb language sql stable security definer set search_path = public as $
     'membershipMode', membership_mode,
     -- What this database can do beyond 2.12.1: the app turns those parts on only then (V89).
     'features', jsonb_build_array('customPrice', 'reactions', 'changes', 'pastMoves', 'chats', 'settleCheck', 'settlePeriod', 'paidUndo',
-                                'familyPreview', 'contractPreview', 'conversations', 'direct', 'historyPages'))
+                                'familyPreview', 'contractPreview', 'conversations', 'direct', 'historyPages',
+                                -- 2.18 (FR-395): the rider's End ride (siosia_rider_end)
+                                'riderEnd',
+                                -- 2.18 (FR-400): the change kind not_held; (FR-404) siosia_answer_change with p_change
+                                'notHeld', 'changeId'))
   from app_config where id = 1;
 $$;
 
@@ -2824,7 +3087,7 @@ end $$;
 -- Delete = anonymise (nickname "Deleted user"), remove vehicle and memberships (§9 retention).
 create or replace function public.siosia_delete_profile()
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); r record; a appointments; v_ids uuid[];
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); r record; a appointments; v_ids uuid[]; v_given rides;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   if exists (select 1 from rides where status in ('requested','accepted','arrived','in_progress')
@@ -2864,7 +3127,10 @@ begin
   end loop;
   update rides set status = 'cancelled', ended_at = now(), cancelled_by = 'rider'
    where rider_id = v_uid and status = 'scheduled';
-  update rides set driver_id = null where driver_id = v_uid and status = 'scheduled';
+  -- 2.18 (RIDE-3, V136): a booking given back with the profile is offered to the other drivers again.
+  for v_given in update rides set driver_id = null where driver_id = v_uid and status = 'scheduled' returning * loop
+    perform siosia_announce_booking(v_given, v_uid);
+  end loop;
   -- 2.6 (FR-252, FR-263): I leave my family; my contracts as a provider end; my invitations go.
   perform siosia_drop_from_families(v_uid);
   perform siosia_go_offline(v_uid);
@@ -3095,8 +3361,11 @@ begin
   if r.scheduled_for - now() < interval '60 minutes' then
     update profiles set driver_cancels = driver_cancels + 1 where user_id = v_uid;
   end if;
-  update rides set driver_id = null where id = p_ride;
+  update rides set driver_id = null where id = p_ride returning * into r;
   perform siosia_push(r.rider_id, 'booking_released', r.id, jsonb_build_object('at', r.scheduled_for));
+  -- 2.18 (RIDE-3, FR-396, V136): offered again, as a new booking is — to everyone who could take it
+  -- but the driver who gave it back — so "we offer it to other drivers again" is true.
+  perform siosia_announce_booking(r, v_uid);
   return siosia_ok('true'::jsonb);
 end $$;
 
@@ -3192,8 +3461,9 @@ begin
     end if;
     select online into v_was from driver_status where user_id = v_uid for update;
     v_fresh := not coalesce(v_was, false);
-    insert into driver_status (user_id, online, last_seen, standby_until) values (v_uid, true, now(), siosia_standby_until())
-    on conflict (user_id) do update set online = true, last_seen = now(), standby_until = siosia_standby_until();
+    -- 2.18 (V137): standby is the driver's own from now on (no booked ride ends it).
+    insert into driver_status (user_id, online, last_seen, standby_until, standby_ride) values (v_uid, true, now(), siosia_standby_until(), null)
+    on conflict (user_id) do update set online = true, last_seen = now(), standby_until = siosia_standby_until(), standby_ride = null;
     -- A new online session reviews every pending request nearby again — including ones this
     -- driver declined or let lapse earlier.
     if v_fresh then perform siosia_clear_decisions(v_uid); end if;
@@ -3359,6 +3629,28 @@ begin
     update rides set departed_at = now() where id = p_ride returning * into r;
     perform siosia_push(r.rider_id, 'driver_departed', r.id, jsonb_build_object('driver', siosia_nick(v_uid)));
   end if;
+  return siosia_ok(siosia_ride_json(r, v_uid));
+end $$;
+
+-- 2.18 (RIDE-2, FR-395, V135, feature riderEnd): the rider ends a ride still in progress once it has
+-- run siosia_ride_overdue(est_min) — the driver forgot Complete (or their phone died). Completed as
+-- any finished ride (fare as agreed), by 'rider', reason 'rider_ended', no actual totals; the driver
+-- is told (siosia_ride_news). Order: not_found → illegal_transition → too_early. Twin of Engine.riderEnd.
+create or replace function public.siosia_rider_end(p_ride uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); r rides;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  select * into r from rides where id = p_ride for update;
+  if r.id is null or r.rider_id is distinct from v_uid then return siosia_err('not_found'); end if;
+  if r.status <> 'in_progress' then return siosia_err('illegal_transition'); end if;
+  if now() < coalesce(r.started_at, r.accepted_at, r.requested_at) + siosia_ride_overdue(r.est_min) then
+    return siosia_err('too_early');
+  end if;
+  update rides set status = 'completed', ended_at = now(), cancelled_by = 'rider', cancel_reason = 'rider_ended',
+                   actual_km = null, actual_min = null
+   where id = p_ride returning * into r;
   return siosia_ok(siosia_ride_json(r, v_uid));
 end $$;
 
@@ -3653,15 +3945,18 @@ begin
   end loop;
 end $$;
 
--- A new booking (or, 2.14, one that lost its driver to a change) to every driver who could take it.
-create or replace function public.siosia_announce_booking(r public.rides)
+-- A new booking (or, 2.14, one that lost its driver to a change; 2.18, one a driver gave back) to
+-- every driver who could take it — but p_except (the driver who just gave it back).
+create or replace function public.siosia_announce_booking(r public.rides, p_except uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare v_driver uuid; c app_config;
 begin
   select * into c from app_config where id = 1;
   -- 2.9 (V73): everyone who can take it finds it in the bell…
   for v_driver in select v.user_id from vehicles v join profiles p on p.user_id = v.user_id and not p.deleted
-                   where v.user_id <> r.rider_id and siosia_master_role(v.user_id) is distinct from 'rider'
+                   where v.user_id <> r.rider_id and v.user_id is distinct from p_except
+                     and not (v.user_id = any (r.excluded))
+                     and siosia_master_role(v.user_id) is distinct from 'rider'
                      and siosia_member_ok(v.user_id) and siosia_same_realm(r.rider_id, v.user_id) loop
     perform siosia_keep_notification(v_driver, 'booking_new', r.id, null,
       jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'dropoff', r.dropoff_label));
@@ -3674,9 +3969,16 @@ begin
     from push_subscriptions s
     join vehicles v on v.user_id = s.user_id
     join profiles p on p.user_id = s.user_id and not p.deleted
-   where s.user_id <> r.rider_id and siosia_master_role(s.user_id) is distinct from 'rider' and siosia_member_ok(s.user_id)
+   where s.user_id <> r.rider_id and s.user_id is distinct from p_except and not (s.user_id = any (r.excluded))
+     and siosia_master_role(s.user_id) is distinct from 'rider' and siosia_member_ok(s.user_id)
      and siosia_same_realm(r.rider_id, s.user_id);
   perform siosia_kick_push();
+end $$;
+
+create or replace function public.siosia_announce_booking(r public.rides)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform siosia_announce_booking(r, null);
 end $$;
 
 -- A booked ride for p_uid (v1 rules: lead, horizon, open bookings, fare frozen), optionally as
@@ -3765,9 +4067,16 @@ end $$;
 
 -- Bookings from a series' ride templates (V26): every accepted future occurrence whose pickup time
 -- is within the booking horizon gets its booking once; a ride its passenger removed stays removed.
+-- 2.18 (FR-408, APT-11): a date an accepted change moved goes to its own place — the end at the
+-- series' place (within 150 m: a there ride's dropoff, a back ride's pickup) is the date's place, the
+-- distance scaled by the template's route ratio (1–3, an estimate). FR-409 (APT-12): a booking refused
+-- because its passenger already has the most open bookings is marked on the date (rides_skipped) and
+-- told once (appt_ride_skipped); a later booking of that leg clears the mark. Twin of Engine.materialize.
 create or replace function public.siosia_materialize_templates(p_series uuid)
 returns void language plpgsql security definer set search_path = public as $$
-declare s appointment_series; t jsonb; a appointments; v_user uuid; v_at timestamptz; c app_config;
+declare
+  s appointment_series; t jsonb; a appointments; v_user uuid; v_at timestamptz; c app_config;
+  v_res jsonb; v_pu jsonb; v_do jsonb; v_end jsonb; v_km float8; v_min float8; v_ratio float8; v_est boolean;
 begin
   select * into c from app_config where id = 1;
   select * into s from appointment_series where id = p_series;
@@ -3782,8 +4091,33 @@ begin
         continue when v_at < now() + make_interval(mins => c.booking_min_lead_min)
                    or v_at > now() + make_interval(days => c.booking_max_days);
         continue when exists (select 1 from rides where appointment_id = a.id and rider_id = v_user and leg = t ->> 'leg');
-        perform siosia_book_for(v_user, t -> 'pickup', t -> 'dropoff', (t ->> 'estKm')::float8, (t ->> 'estMin')::float8,
-                                coalesce((t ->> 'fareIsEstimate')::boolean, false), v_at, a.id, t ->> 'leg', true);
+        v_pu := t -> 'pickup'; v_do := t -> 'dropoff';
+        v_km := (t ->> 'estKm')::float8; v_min := (t ->> 'estMin')::float8;
+        v_est := coalesce((t ->> 'fareIsEstimate')::boolean, false);
+        v_end := case when t ->> 'leg' = 'there' then v_do else v_pu end;
+        if s.place_lat is not null and a.place_lat is not null
+           and (a.place_lat, a.place_lng, a.place_label) is distinct from (s.place_lat, s.place_lng, s.place_label)
+           and siosia_km((v_end ->> 'lat')::float8, (v_end ->> 'lng')::float8, s.place_lat, s.place_lng) <= 0.15 then
+          v_ratio := least(3, greatest(1, v_km / greatest(siosia_km((v_pu ->> 'lat')::float8, (v_pu ->> 'lng')::float8,
+                                                                    (v_do ->> 'lat')::float8, (v_do ->> 'lng')::float8), 0.1)));
+          if t ->> 'leg' = 'there' then v_do := siosia_appt_place(a); else v_pu := siosia_appt_place(a); end if;
+          v_km := siosia_km((v_pu ->> 'lat')::float8, (v_pu ->> 'lng')::float8, (v_do ->> 'lat')::float8, (v_do ->> 'lng')::float8) * v_ratio;
+          v_min := greatest(1, round(((t ->> 'estMin')::float8 * v_km / greatest((t ->> 'estKm')::float8, 0.1))::numeric));
+          v_km := round(v_km::numeric, 3)::float8;
+          v_est := true;
+        end if;
+        v_res := siosia_book_for(v_user, v_pu, v_do, v_km, v_min, v_est, v_at, a.id, t ->> 'leg', true);
+        if v_res ->> 'error' = 'too_many' then
+          if not ((t ->> 'leg') = any (a.rides_skipped)) then
+            update appointments set rides_skipped = rides_skipped || (t ->> 'leg') where id = a.id;
+            perform siosia_push_appt(v_user, 'appt_ride_skipped', a.id,
+                                     siosia_appt_params(a) || jsonb_build_object('leg', t ->> 'leg', 'time', v_at, 'count', c.booking_max_open));
+            perform siosia_notify_household(a.client_id);
+            perform siosia_notify_household(a.provider_id);
+          end if;
+        elsif v_res ->> 'error' is null and (t ->> 'leg') = any (a.rides_skipped) then
+          update appointments set rides_skipped = array_remove(rides_skipped, t ->> 'leg') where id = a.id;
+        end if;
       exception when others then
         -- A bad template (or booking) must never stop the sweep, which runs inside every API call.
         raise warning 'siosia_materialize_templates: series % occurrence % skipped: %', s.id, a.id, sqlerrm;
@@ -3804,8 +4138,9 @@ begin
   -- Every row below is handled in its own block: one bad row is skipped with a warning and never
   -- fails the sweep, which runs inside every API call (and every 10 s from pg_cron).
   -- 2.14 (FR-336, V90): a change proposal lapses unanswered (expired) at its moment, and ends
-  -- (withdrawn) when its appointment is no longer accepted or done. Nobody is told; both refetch.
+  -- (withdrawn) when its appointment is no longer accepted or done (its own news tells); both refetch.
   -- 2.14.1 (FR-342): a pending move survives its appointment becoming done (moves stay open 30 days).
+  -- 2.18 (FR-403, CH-12): a lapse is told to its proposer (appt_change_lapsed).
   for ch in select x.* from appointment_changes x join appointments y on y.id = x.appointment_id
              where x.status = 'proposed' and (now() >= x.expires_at or y.status not in ('accepted', 'done'))
              for update of x skip locked loop
@@ -3814,14 +4149,21 @@ begin
       update appointment_changes set status = case when a.status in ('accepted', 'done') then 'expired' else 'withdrawn' end,
                                      answered_at = now()
        where id = ch.id and status = 'proposed';
+      if found and a.status in ('accepted', 'done') then
+        perform siosia_push_appt(ch.proposed_by, 'appt_change_lapsed', a.id, siosia_change_params(a, ch, ch.proposed_by));
+      end if;
       perform siosia_notify_household(a.client_id);
       perform siosia_notify_household(a.provider_id);
     exception when others then
       raise warning 'siosia_sweep_appointments: change % skipped: %', ch.id, sqlerrm;
     end;
   end loop;
-  -- An unanswered series expires as a whole when its first occurrence starts (one notification).
-  for s in select * from appointment_series where status = 'requested' and first_start <= now() for update skip locked loop
+  -- An unanswered series expires as a whole when its first occurrence starts (one notification) —
+  -- 2.18 (FR-407, APT-10): the earliest date still requested (a withdrawn first date is no deadline).
+  for s in select * from appointment_series x where x.status = 'requested'
+             and coalesce((select min(y.starts_at) from appointments y where y.series_id = x.id and y.status = 'requested'),
+                          x.first_start) <= now()
+             for update skip locked loop
     begin
       update appointments set status = 'expired', ended_at = now() where series_id = s.id and status = 'requested';
       update appointment_series set status = 'expired' where id = s.id;
@@ -4469,7 +4811,7 @@ begin
       select a.starts_at as at, jsonb_build_object('kind', 'appointment', 'at', siosia_ms(a.starts_at),
                                                    'appointment', siosia_appointment_json(a, v_uid)) as item
         from (select * from appointments x
-               where siosia_sees(v_uid, x) and x.status in ('done', 'declined', 'cancelled', 'expired')
+               where siosia_sees(v_uid, x) and x.status in ('done', 'not_held', 'declined', 'cancelled', 'expired')
                order by x.starts_at desc limit 50) a
       union all
       select coalesce(x.scheduled_for, x.requested_at), jsonb_build_object('kind', 'ride',
@@ -4489,7 +4831,7 @@ returns table (kind text, id uuid, at timestamptz)
 language sql stable security definer set search_path = public as $$
   select 'appointment'::text, x.id, date_trunc('milliseconds', x.starts_at)
     from appointments x
-   where siosia_sees(p_uid, x) and x.status in ('done', 'declined', 'cancelled', 'expired')
+   where siosia_sees(p_uid, x) and x.status in ('done', 'not_held', 'declined', 'cancelled', 'expired')
      and (p_before is null or date_trunc('milliseconds', x.starts_at) < p_before)
   union all
   select 'ride'::text, r.id, date_trunc('milliseconds', coalesce(r.scheduled_for, r.requested_at))
@@ -4559,7 +4901,8 @@ begin
   select * into a from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid);
   if a.id is null then return siosia_err('not_found'); end if;
   if a.status <> 'done' then return siosia_err('illegal_transition'); end if;
-  if now() > coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) + interval '24 hours' then
+  -- 2.18 (FR-406, APT-9): 24 h from its end, or from the move that put it in the past
+  if now() > siosia_appt_window_from(a) + interval '24 hours' then
     return siosia_err('window_closed');
   end if;
   if p_stars is null or p_stars not between 1 and 5 then return siosia_err('bad_input'); end if;
@@ -4646,7 +4989,8 @@ begin
   delete from appointment_series s where s.until < now() - interval '12 months'
      and not exists (select 1 from appointments a where a.series_id = s.id);
   delete from invite_failures where at < now() - interval '1 day';
-  delete from push_outbox where created_at < now() - interval '2 days';
+  -- 2.18 (OPS-2): 3 days, past the longest maximum age (72 h) — older rows are dropped unsent by then.
+  delete from push_outbox where created_at < now() - interval '3 days';
   delete from notifications where created_at < now() - interval '60 days'; -- 2.9 (V73)
   delete from account_transfers where expires_at < now();
   -- 2.3: presence matters for 45 s; a day-old mark is noise.
@@ -4805,7 +5149,8 @@ begin
   if a.client_id = v_uid then return siosia_err('forbidden'); end if;
   if not exists (select 1 from appointment_kids where appointment_id = a.id and kid_id = p_kid) then return siosia_err('not_found'); end if;
   if a.status <> 'done' then return siosia_err('illegal_transition'); end if;
-  if now() > coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) + interval '24 hours' then
+  -- 2.18 (FR-406, APT-9): 24 h from its end, or from the move that put it in the past
+  if now() > siosia_appt_window_from(a) + interval '24 hours' then
     return siosia_err('window_closed');
   end if;
   if p_stars is null or p_stars not between 1 and 5 then return siosia_err('bad_input'); end if;
@@ -4967,7 +5312,7 @@ begin
      where id = v_id and provider_id is not null and answered_at is not null and status not in ('declined', 'expired');
     if a.id is null then return; end if;
     return query select null::uuid, a.id, null::uuid, a.client_id, a.provider_id,
-                        a.ended_at is null or now() <= a.ended_at + interval '24 hours';
+                        a.ended_at is null or now() <= siosia_appt_window_from(a) + interval '24 hours';
   else
     select * into t from direct_threads where id = v_id;
     -- (review of 2.17: two accounts that became one person since — a thread with oneself — is none)
@@ -5154,7 +5499,7 @@ begin
       union all
       select 'appt:' || a.id::text, 'appt', a.service_id, a.starts_at,
              case when a.client_id = v_uid then a.provider_id else a.client_id end,
-             a.ended_at is null or now() <= a.ended_at + interval '24 hours'
+             a.ended_at is null or now() <= siosia_appt_window_from(a) + interval '24 hours'
         from appointments a
        where a.provider_id is not null and a.answered_at is not null and a.status not in ('declined', 'expired')
          and (a.client_id = v_uid or a.provider_id = v_uid)
@@ -5256,7 +5601,7 @@ language sql stable security definer set search_path = public as $$
      and ((r.rider_id = p_uid and siosia_same_person(r.driver_id, p_q)) or (r.driver_id = p_uid and siosia_same_person(r.rider_id, p_q)))
   union all
   select 'appt:' || a.id::text, 'appointment', null::uuid, a.id, null::uuid,
-         a.ended_at is null or now() <= a.ended_at + interval '24 hours', a.starts_at
+         a.ended_at is null or now() <= siosia_appt_window_from(a) + interval '24 hours', a.starts_at
     from appointments a
    where a.provider_id is not null and a.answered_at is not null and a.status not in ('declined', 'expired')
      and ((a.client_id = p_uid and siosia_same_person(a.provider_id, p_q)) or (a.provider_id = p_uid and siosia_same_person(a.client_id, p_q)))
@@ -5284,7 +5629,7 @@ $$;
 create or replace function public.siosia_topic_status(p_appt uuid, p_ride uuid)
 returns text language sql stable security definer set search_path = public as $$
   select case when p_appt is not null then
-                (select case when a.status in ('cancelled', 'declined', 'expired') then 'cancelled'
+                (select case when a.status in ('cancelled', 'declined', 'expired', 'not_held') then 'cancelled'
                              when a.status = 'done' or now() >= coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) then 'done'
                              when now() >= a.starts_at then 'now' else 'planned' end
                    from appointments a where a.id = p_appt)
@@ -6190,7 +6535,7 @@ begin
     items as (
       select a.provider_id in (select u from mine) as they_owe, false as rides, siosia_appt_due(a) as amount
         from appointments a
-       where a.status = 'done' and a.provider_id is not null and a.starts_at >= siosia_due_from() and siosia_appt_due(a) <> 0
+       where a.status in ('done', 'not_held') and a.provider_id is not null and a.starts_at >= siosia_due_from() and siosia_appt_due(a) <> 0
          and ((a.client_id in (select u from mine) and a.provider_id in (select u from stay))
               or (a.client_id in (select u from stay) and a.provider_id in (select u from mine)))
          and a.client_id in (select u from live) and a.provider_id in (select u from live)
@@ -6563,7 +6908,8 @@ begin
   if a.id is null then return siosia_err('not_found'); end if;
   if a.provider_id is distinct from v_uid then return siosia_err('forbidden'); end if;
   if a.status <> 'done' then return siosia_err('illegal_transition'); end if;
-  if now() > coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) + interval '24 hours' then
+  -- 2.18 (FR-406, APT-9): 24 h from its end, or from the move that put it in the past
+  if now() > siosia_appt_window_from(a) + interval '24 hours' then
     return siosia_err('window_closed');
   end if;
   if p_minutes is null or p_minutes not between 15 and 1440 or p_minutes % 15 <> 0 then return siosia_err('bad_input'); end if;
@@ -6699,7 +7045,9 @@ $$;
 -- all of it, or what changed since a dobry Pancio (below 0 when it went down).
 create or replace function public.siosia_appt_amount(a public.appointments)
 returns numeric language sql immutable as $$
-  select round(coalesce((siosia_cost_json(a) ->> 'total')::numeric, 0) + coalesce(a.tip, 0), 2);
+  -- 2.18 (FR-400): one that did not take place costs nothing, its tip neither
+  select case when a.status = 'not_held' then 0::numeric
+              else round(coalesce((siosia_cost_json(a) ->> 'total')::numeric, 0) + coalesce(a.tip, 0), 2) end;
 $$;
 
 create or replace function public.siosia_appt_due(a public.appointments)
@@ -6719,9 +7067,10 @@ $$;
 
 -- A done appointment still to pay (V78): something left to pay, between two sides; a completed
 -- ride: nobody marked it paid or collected, something left, between two sides.
+-- 2.18 (FR-400): one that did not take place after a dobry Pancio settled it — what it settled is owed back.
 create or replace function public.siosia_appt_owing(a public.appointments)
 returns boolean language sql stable security definer set search_path = public as $$
-  select a.status = 'done' and a.provider_id is not null and a.starts_at >= siosia_due_from()
+  select a.status in ('done', 'not_held') and a.provider_id is not null and a.starts_at >= siosia_due_from()
          and siosia_appt_due(a) <> 0 and siosia_apart(a.client_id, a.provider_id);
 $$;
 
@@ -6743,7 +7092,7 @@ language sql stable security definer set search_path = public as $$
   items as (
     select a.client_id as debtor, a.provider_id as creditor, false as rides, siosia_appt_due(a) as amount, a.starts_at as at,
            a.id as appt_id, null::uuid as ride_id
-      from appointments a where a.status = 'done' and siosia_appt_owing(a)
+      from appointments a where a.status in ('done', 'not_held') and siosia_appt_owing(a)
     union all
     select r.rider_id, r.driver_id, true, siosia_ride_due(r), r.ended_at, null::uuid, r.id
       from rides r where r.status = 'completed' and siosia_ride_owing(r)),
@@ -7169,7 +7518,8 @@ begin
              'at', siosia_ms(o.at),
              'serviceId', a.service_id,
              'amount', o.amount,
-             'tip', coalesce(case when o.ride_id is not null then r.tip else a.tip end, 0),
+             -- 2.18 (FR-400): a tip on one that did not take place is not owed either
+             'tip', coalesce(case when o.ride_id is not null then r.tip when a.status = 'not_held' then 0 else a.tip end, 0),
              'direction', case when o.they_owe then 'in' else 'out' end,
              'week', to_char(date_trunc('week', o.at at time zone c.timezone)::date, 'YYYY-MM-DD'),
              'changed', (case when o.ride_id is not null then r.settlement_id else a.settlement_id end) is not null)
@@ -7717,6 +8067,19 @@ returns text language plpgsql stable security definer set search_path = public a
 declare c app_config; e jsonb; d jsonb; p jsonb; v_leg text; v_legs text[] := '{}'; v_end timestamptz;
 begin
   select * into c from app_config where id = 1;
+  -- 2.18 (FR-400, PAY-6): "it did not take place" — from its start (under way, or over and done) until
+  -- 30 days after its end; a note only.
+  if ch.kind = 'not_held' then
+    if a.status = 'done' then
+      if now() > coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) + interval '30 days' then
+        return 'window_closed';
+      end if;
+    elsif a.status <> 'accepted' or now() < a.starts_at then
+      return 'illegal_transition';
+    end if;
+    if char_length(coalesce(ch.note, '')) > 200 then return 'bad_input'; end if;
+    return null;
+  end if;
   if ch.kind = 'move' then
     -- 2.14.1 (FR-342, V96): an accepted one at any time, a done one until 30 days after its end.
     if a.status = 'done' then
@@ -7729,15 +8092,18 @@ begin
     e := siosia_service(a.service_id);
     d := e -> 'duration';
     if jsonb_typeof(d) is distinct from 'object' then return 'bad_service'; end if;
-    -- the start within [now − 30 d, now + maxDays]; one still ahead keeps the booking lead
+    -- the start within [now − 30 d, now + maxDays]; one still ahead keeps the booking lead; 2.18
+    -- (FR-405, APT-7): a start left as it is skips the horizon (a place change of a date 6 weeks out)
     if ch.starts_at is null or ch.starts_at < now() - interval '30 days'
-       or ch.starts_at > now() + make_interval(days => c.booking_max_days)
+       or (ch.starts_at <> a.starts_at and ch.starts_at > now() + make_interval(days => c.booking_max_days))
        or (ch.starts_at > now() and ch.starts_at < now() + make_interval(mins => c.booking_min_lead_min)) then
       return 'bad_time';
     end if;
+    -- 2.18 (FR-405, APT-8): the current length is always allowed (after a live +15 min change)
     if ch.duration_min is null
-       or ch.duration_min < (d ->> 'min')::int or ch.duration_min > (d ->> 'max')::int
-       or (ch.duration_min - (d ->> 'min')::int) % (d ->> 'step')::int <> 0 then
+       or (ch.duration_min <> a.duration_min
+           and (ch.duration_min < (d ->> 'min')::int or ch.duration_min > (d ->> 'max')::int
+                or (ch.duration_min - (d ->> 'min')::int) % (d ->> 'step')::int <> 0)) then
       return 'bad_duration';
     end if;
     -- a done one stays in the past (its new end ≤ now)
@@ -7788,7 +8154,7 @@ begin
     v_end := a.starts_at + make_interval(mins => a.duration_min);
     if a.status = 'done' then
       -- at accepting, the stored lapse moment bounds it (a length proposed live: 24 h after the later end)
-      if now() > coalesce(ch.expires_at, coalesce(a.ended_at, v_end) + interval '24 hours') then return 'window_closed'; end if;
+      if now() > coalesce(ch.expires_at, siosia_appt_window_from(a) + interval '24 hours') then return 'window_closed'; end if;
     elsif not (a.status = 'accepted' and a.starts_at <= now() and now() < v_end) then
       return 'illegal_transition';
     end if;
@@ -7817,10 +8183,11 @@ declare
   c app_config; r rides; v_out jsonb := '[]'::jsonb; v_ns timestamptz; v_ne timestamptz; v_ds interval; v_de interval;
   v_follow boolean; v_t timestamptz; v_pick jsonb; v_pu jsonb; v_do jsonb; v_opu jsonb; v_odo jsonb; v_moved boolean;
   v_effect text; v_km float8; v_min float8; v_ratio float8; v_est boolean; v_fixed numeric; v_fare numeric;
-  v_ekm numeric; v_emin int; v_code text;
+  v_ekm numeric; v_emin int; v_code text; v_zero boolean;
 begin
-  -- A done appointment's change (a new length, 2.14.1 a move) touches no ride.
-  if a.status = 'done' then return v_out; end if;
+  -- A done appointment's change (a new length, 2.14.1 a move) touches no ride; 2.18 (FR-400): nor
+  -- does "it did not take place" — its rides stay exactly as they are.
+  if a.status = 'done' or ch.kind = 'not_held' then return v_out; end if;
   select * into c from app_config where id = 1;
   if ch.kind = 'move' then
     v_ns := ch.starts_at; v_ne := ch.starts_at + make_interval(mins => ch.duration_min);
@@ -7850,7 +8217,7 @@ begin
       end if;
     end if;
     v_moved := v_pu <> v_opu or v_do <> v_odo;
-    v_ekm := r.est_km; v_emin := r.est_min; v_fare := r.fare; v_est := r.fare_is_estimate;
+    v_ekm := r.est_km; v_emin := r.est_min; v_fare := r.fare; v_est := r.fare_is_estimate; v_zero := false;
     if v_t = r.scheduled_for and not v_moved then
       v_effect := 'keep';
     elsif r.status <> 'scheduled' then
@@ -7858,6 +8225,11 @@ begin
       v_effect := 'underway'; v_t := r.scheduled_for; v_pu := v_opu; v_do := v_odo; v_moved := false;
     elsif v_t < now() + make_interval(mins => c.booking_min_lead_min) then
       v_effect := 'cancel';
+    elsif v_moved and round(siosia_km((v_pu ->> 'lat')::float8, (v_pu ->> 'lng')::float8,
+                                      (v_do ->> 'lat')::float8, (v_do ->> 'lng')::float8)::numeric, 1) <= 0 then
+      -- 2.18 (FR-408, APT-11): the new place is where the ride starts (or ends) — a 0 km trip is no
+      -- ride: cancelled with a notice, never kept as booked
+      v_effect := 'cancel'; v_zero := true;
     else
       v_effect := 'move';
       if v_moved then
@@ -7895,7 +8267,7 @@ begin
     v_out := v_out || jsonb_build_array(jsonb_build_object(
       'rideId', r.id, 'leg', r.leg, 'rider', r.rider_id, 'driver', r.driver_id, 'status', r.status,
       'from', r.scheduled_for, 'to', case when v_effect = 'cancel' then null else v_t end,
-      'effect', v_effect, 'moved', v_moved, 'pickup', v_pu, 'dropoff', v_do,
+      'effect', v_effect, 'moved', v_moved, 'zero', v_zero, 'pickup', v_pu, 'dropoff', v_do,
       'estKm', v_ekm, 'estMin', v_emin, 'fare', v_fare, 'fareIsEstimate', v_est));
   end loop;
   return v_out;
@@ -7921,6 +8293,13 @@ begin
         perform siosia_push(r.driver_id, 'booking_cancelled', r.id,
                             jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'reason', 'appointment_changed'));
       end if;
+      -- 2.18 (FR-402, APT-3): its passenger is told too (a push and the bell) — too little time left,
+      -- or (FR-408) no trip left at all
+      perform siosia_push(r.rider_id, 'ride_cancelled', r.id,
+                          jsonb_build_object('at', r.scheduled_for, 'pickup', r.pickup_label, 'dropoff', r.dropoff_label,
+                                             'rider', siosia_nick(r.rider_id), 'driver', siosia_nick(r.driver_id), 'by', 'system',
+                                             'reason', case when coalesce((e ->> 'zero')::boolean, false) then 'same_place'
+                                                            else 'appointment_changed' end));
       perform siosia_end_ride(r.id, 'cancelled', 'system', 'appointment_changed', array['scheduled']);
       continue;
     end if;
@@ -7974,7 +8353,7 @@ begin
   if v_sid is not null then perform 1 from appointment_series where id = v_sid for update; end if;
   select * into a from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid) for update;
   if a.id is null then return siosia_err('not_found'); end if;
-  if jsonb_typeof(v_in) <> 'object' or coalesce(v_in ->> 'kind', '') not in ('move', 'length') then
+  if jsonb_typeof(v_in) <> 'object' or coalesce(v_in ->> 'kind', '') not in ('move', 'length', 'not_held') then
     return siosia_err('bad_input');
   end if;
   ch.id := gen_random_uuid(); ch.appointment_id := a.id; ch.proposed_by := v_uid; ch.kind := v_in ->> 'kind';
@@ -8006,6 +8385,11 @@ begin
     v_t := jsonb_typeof(v_in -> 'pickups');
     if v_t = 'array' then ch.pickups := v_in -> 'pickups';
     elsif coalesce(v_t, 'null') <> 'null' then return siosia_err('bad_input'); end if;
+  elsif ch.kind = 'not_held' then
+    -- 2.18 (FR-400): stored as the appointment is (a note only)
+    ch.starts_at := a.starts_at;
+    ch.duration_min := a.duration_min;
+    ch.place := siosia_appt_place(a);
   else
     v_t := jsonb_typeof(v_in -> 'minutes');
     if v_t = 'number' and (v_in ->> 'minutes')::numeric = trunc((v_in ->> 'minutes')::numeric)
@@ -8019,7 +8403,11 @@ begin
   v_code := siosia_change_check(a, ch);
   if v_code is not null then return siosia_err(v_code); end if;
   -- Stored as cleaned (V33): {lat, lng, label}; each pickup with its numbers.
-  if ch.kind = 'move' then
+  if ch.kind = 'not_held' then
+    -- 2.18 (FR-400): 7 days, never past the 30 days after the end it may be agreed in
+    ch.expires_at := least(ch.created_at + interval '7 days',
+                           coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) + interval '30 days');
+  elsif ch.kind = 'move' then
     ch.place := case when ch.place is null then null else siosia_clean_place(ch.place) end;
     ch.pickups := coalesce((select jsonb_agg(jsonb_build_object(
                      'leg', p ->> 'leg', 'pickup', siosia_clean_place(p -> 'pickup'),
@@ -8033,9 +8421,11 @@ begin
                           then ch.created_at + interval '7 days'
                           when a.starts_at > now()
                           then least(a.starts_at, ch.starts_at - make_interval(mins => (select booking_min_lead_min from app_config where id = 1)))
-                          else ch.starts_at - make_interval(mins => (select booking_min_lead_min from app_config where id = 1)) end;
+                          -- 2.18 (FR-401, APT-2): proposed while it runs — at the booked end at the latest
+                          else least(a.starts_at + make_interval(mins => a.duration_min),
+                                     ch.starts_at - make_interval(mins => (select booking_min_lead_min from app_config where id = 1))) end;
   elsif a.status = 'done' then
-    ch.expires_at := coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) + interval '24 hours';
+    ch.expires_at := siosia_appt_window_from(a) + interval '24 hours';
   else
     ch.expires_at := greatest(a.starts_at + make_interval(mins => a.duration_min),
                               a.starts_at + make_interval(mins => ch.minutes)) + interval '24 hours';
@@ -8066,7 +8456,11 @@ end $$;
 -- 2.14 (FR-336/337, V91): the other party answers the pending change. Accept checks everything
 -- again against now (+ overlap, V5, the appointment itself excepted), then in this transaction the
 -- appointment, its price (rate × length, V62), its reminders, its rides and (done) its cost follow.
-create or replace function public.siosia_answer_change(p_id uuid, p_decision text)
+-- 2.18 (FR-404, APT-6, feature changeId): p_change = the proposal on screen — another one pending is
+-- "changed" (never accepted unseen); null = the pending one (the 2-argument form of an app before 2.18).
+-- 2.18 (FR-400): accepting "it did not take place" makes it not_held (its rides stay as they are); only
+-- with p_change — the 2-argument form gets "changed" for it, since that app cannot show it.
+create or replace function public.siosia_answer_change(p_id uuid, p_decision text, p_change uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; v_old appointments; ch appointment_changes;
@@ -8084,6 +8478,7 @@ begin
   if ch.id is null then return siosia_err('not_found'); end if;
   if ch.status <> 'proposed' then return siosia_err('illegal_transition'); end if;
   if ch.proposed_by = v_uid then return siosia_err('not_found'); end if;
+  if p_change is not null and ch.id <> p_change then return siosia_err('changed'); end if;
   if p_decision = 'decline' then
     update appointment_changes set status = 'declined', answered_at = now() where id = ch.id;
     perform siosia_push_appt(ch.proposed_by, 'appt_change_declined', a.id, siosia_change_params(a, ch, v_uid));
@@ -8093,6 +8488,22 @@ begin
   end if;
   v_code := siosia_change_check(a, ch);
   if v_code is not null then return siosia_err(v_code); end if;
+  if ch.kind = 'not_held' then
+    -- Only an app before 2.18 answers without p_change, and it cannot show "it did not take place":
+    -- never accepted unseen there (its Decline still works).
+    if p_change is null then return siosia_err('changed'); end if;
+    v_old := a;
+    update appointments set status = 'not_held',
+                            ended_at = coalesce(ended_at, least(now(), starts_at + make_interval(mins => duration_min))),
+                            coming_at = null, eta_at = null
+     where id = a.id and status in ('accepted', 'done') returning * into a;
+    if a.id is null then return siosia_err('illegal_transition'); end if;
+    update appointment_changes set status = 'accepted', answered_at = now() where id = ch.id;
+    perform siosia_push_appt(ch.proposed_by, 'appt_change_accepted', a.id, siosia_change_params(v_old, ch, v_uid));
+    perform siosia_notify_household(a.client_id);
+    perform siosia_notify_household(a.provider_id);
+    return siosia_ok(siosia_appointment_json(a, v_uid));
+  end if;
   -- The live rides locked before their effects are read: a ride the cron sweep is starting right now
   -- is waited for and then seen dispatched: 2.14.2 (FR-346) left as booked (underway), never moved
   -- behind the dispatcher's back, and the change still goes through.
@@ -8122,7 +8533,12 @@ begin
                                           then 'done' else status end,
                             ended_at = case when status = 'done' or ch.starts_at + make_interval(mins => ch.duration_min) <= now()
                                             then ch.starts_at + make_interval(mins => ch.duration_min) else ended_at end,
-                            actual_min = case when status = 'done' then null else actual_min end
+                            actual_min = case when status = 'done' then null else actual_min end,
+                            -- 2.18 (FR-408, APT-11): "heading home" was for the appointment as it was;
+                            -- (FR-406, APT-9) moved into the past: its 24 h windows count from now
+                            coming_at = null, eta_at = null,
+                            recorded_at = case when ch.starts_at + make_interval(mins => ch.duration_min) <= now() then now()
+                                               else recorded_at end
      where id = a.id and status in ('accepted', 'done') returning * into a;
   elsif a.status = 'accepted' then
     update appointments set duration_min = ch.minutes,
@@ -8144,7 +8560,14 @@ begin
   return siosia_ok(siosia_appointment_json(a, v_uid));
 end $$;
 
--- 2.14 (FR-336): the proposer takes the pending change back (nobody is told; both refetch).
+-- 2.14: the two-argument form (an app before 2.18) — the pending proposal, whichever it is.
+create or replace function public.siosia_answer_change(p_id uuid, p_decision text)
+returns jsonb language sql security definer set search_path = public as $$
+  select public.siosia_answer_change(p_id, p_decision, null::uuid);
+$$;
+
+-- 2.14 (FR-336): the proposer takes the pending change back (both refetch); 2.18 (FR-403, CH-12): the
+-- other party, who was asked, is told (appt_change_withdrawn).
 create or replace function public.siosia_withdraw_change(p_id uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; ch appointment_changes; v_sid uuid;
@@ -8161,10 +8584,21 @@ begin
   if ch.status <> 'proposed' then return siosia_err('illegal_transition'); end if;
   if ch.proposed_by <> v_uid then return siosia_err('not_found'); end if;
   update appointment_changes set status = 'withdrawn', answered_at = now() where id = ch.id;
+  perform siosia_push_appt(case when a.client_id = v_uid then a.provider_id else a.client_id end, 'appt_change_withdrawn', a.id,
+                           siosia_change_params(a, ch, v_uid));
   perform siosia_notify_household(a.client_id);
   perform siosia_notify_household(a.provider_id);
   return siosia_ok(siosia_appointment_json(a, v_uid));
 end $$;
+
+-- 2.18 (FR-401, APT-2), on every re-run (idempotent): a pending move proposed while its appointment ran
+-- and aiming after it lapses at the booked end at the latest — also one proposed before 2.18 (the
+-- next sweep expires it, its proposer told, instead of Accept failing for good).
+update public.appointment_changes x set expires_at = a.starts_at + make_interval(mins => a.duration_min)
+  from public.appointments a
+ where a.id = x.appointment_id and x.status = 'proposed' and x.kind = 'move'
+   and x.created_at >= a.starts_at and x.starts_at > a.starts_at + make_interval(mins => a.duration_min)
+   and x.expires_at > a.starts_at + make_interval(mins => a.duration_min);
 
 -- ---------------------------------------------------------------------------------------------
 -- 2.12.2, once (app_config.prices_backfilled): coming appointments without a price take the one they
@@ -8322,6 +8756,7 @@ grant execute on function public.siosia_absorb_preview(text) to authenticated;
 -- 2.14
 grant execute on function public.siosia_propose_change(uuid, jsonb) to authenticated;
 grant execute on function public.siosia_answer_change(uuid, text) to authenticated;
+grant execute on function public.siosia_answer_change(uuid, text, uuid) to authenticated; -- 2.18 (FR-404)
 grant execute on function public.siosia_withdraw_change(uuid) to authenticated;
 -- 2.15
 grant execute on function public.siosia_chats() to authenticated;
@@ -8331,6 +8766,8 @@ grant execute on function public.siosia_direct_room(text) to authenticated;
 grant execute on function public.siosia_conversation(text, timestamptz, int, boolean, text) to authenticated;
 -- 2.17 part 2
 grant execute on function public.siosia_timeline_page(timestamptz, int) to authenticated;
+-- 2.18
+grant execute on function public.siosia_rider_end(uuid) to authenticated;
 -- evaluated by the Storage policies as the reading / uploading user — about themselves only (the
 -- 2-argument rules stay the server's: revoked above with everything else)
 grant execute on function public.siosia_can_see_photo(text) to authenticated;
@@ -8466,7 +8903,9 @@ begin
   -- Notifications left over (sender busy or down) are retried every minute.
   perform cron.unschedule(jobid) from cron.job where jobname = 'siosia-push';
   perform cron.schedule('siosia-push', '* * * * *',
-    'select public.siosia_kick_push() where exists (select 1 from public.push_outbox where sent_at is null and attempts < 5)');
+    -- 2.18 (OPS-3): only when a row is due (its backoff over), so a waiting row costs no call a minute —
+    -- and of a kind the deployed push-dispatch claims, or any kind every 5th minute (siosia_push_due).
+    'select public.siosia_kick_push() where public.siosia_push_due()');
 exception when others then
   raise notice 'pg_cron not available (%); expiry runs on read instead.', sqlerrm;
 end $$;
@@ -8487,3 +8926,6 @@ begin
 exception when others then
   raise notice 'cron history not purged (%)', sqlerrm;
 end $$;
+
+-- 2.18 (V134): the lock timeout set at the top of this file ends here.
+reset lock_timeout;

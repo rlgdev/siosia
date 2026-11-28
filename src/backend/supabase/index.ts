@@ -501,6 +501,9 @@ export class SupabaseBackend implements Backend {
   depart(rideId: string) {
     return this.rpc<RideView>("siosia_depart", { p_ride: rideId });
   }
+  riderEnd(rideId: string) {
+    return this.rpc<RideView>("siosia_rider_end", { p_ride: rideId });
+  }
   advance(rideId: string, to: "arrived" | "in_progress" | "completed", actualKm?: number) {
     return this.rpc<RideView>("siosia_advance", { p_ride: rideId, p_to: to, p_actual_km: actualKm ?? null });
   }
@@ -785,7 +788,10 @@ export class SupabaseBackend implements Backend {
     if (input.startsAt !== undefined) p_input.startsAt = new Date(input.startsAt).toISOString();
     return withOpen(await this.rpc<AppointmentView>("siosia_propose_change", { p_id: appointmentId, p_input }));
   }
-  async answerChange(appointmentId: string, decision: "accept" | "decline") {
+  async answerChange(appointmentId: string, decision: "accept" | "decline", changeId?: string) {
+    // 2.18 (FR-404): the three-argument form only when the caller names the proposal (feature changeId)
+    if (changeId !== undefined)
+      return withOpen(await this.rpc<AppointmentView>("siosia_answer_change", { p_id: appointmentId, p_decision: decision, p_change: changeId }));
     return withOpen(await this.rpc<AppointmentView>("siosia_answer_change", { p_id: appointmentId, p_decision: decision }));
   }
   async withdrawChange(appointmentId: string) {

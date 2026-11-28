@@ -201,7 +201,7 @@ describe("one pending change (FR-336)", () => {
     expect(view("siosia", a.id).change).toMatchObject({ by: "provider", mine: true, startsAt: appt(a.id).startsAt + 2 * HOUR });
   });
 
-  it("withdraw: the proposer only, nobody told; answering then is illegal_transition", () => {
+  it("withdraw: the proposer only; 2.18 (FR-403): the other party is told; answering then is illegal_transition", () => {
     const a = planned(4 * 60);
     expect(code(() => withdraw("client", a.id))).toBe("not_found"); // none at all
     expect(code(() => answerC("siosia", a.id))).toBe("not_found");
@@ -211,7 +211,8 @@ describe("one pending change (FR-336)", () => {
     expect(code(() => answerC("siosia", a.id, "maybe" as never))).toBe("bad_input");
     pushes = [];
     expect(withdraw("client", a.id).change).toBeNull();
-    expect(pushes).toEqual([]);
+    expect(pushes.map((p) => `${p.kind}>${p.userId}`)).toEqual(["appt_change_withdrawn>siosia"]);
+    expect(pushes[0].params).toMatchObject({ change: "move", who: "Toria", at: appt(a.id).startsAt + HOUR, fromAt: appt(a.id).startsAt });
     expect(changes()[0].status).toBe("withdrawn");
     expect(code(() => answerC("siosia", a.id))).toBe("illegal_transition");
     expect(code(() => withdraw("client", a.id))).toBe("illegal_transition");
@@ -227,7 +228,8 @@ describe("one pending change (FR-336)", () => {
     now = start - HOUR - lead;
     at((e) => e.sweep());
     expect(changes()[0].status).toBe("expired");
-    expect(pushes.filter((p) => p.kind.startsWith("appt_change"))).toEqual([]);
+    // 2.18 (FR-403, CH-12): its proposer hears it lapsed (and nobody else)
+    expect(pushes.filter((p) => p.kind.startsWith("appt_change")).map((p) => `${p.kind}>${p.userId}`)).toEqual(["appt_change_lapsed>client"]);
     expect(code(() => answerC("siosia", a.id))).toBe("illegal_transition");
 
     const b = planned(2 * 24 * 60);
@@ -438,9 +440,11 @@ describe("rides follow (FR-337, V92)", () => {
     pushes = [];
     answerC("siosia", a.id);
     expect(ride(there.id)).toMatchObject({ status: "cancelled", cancelledBy: "system", cancelReason: "appointment_changed" });
-    // No appt_ride_failed: a ride the change cancelled goes like a cancelled appointment's.
-    expect(kinds().sort()).toEqual(["appt_change_accepted", "booking_cancelled"]);
+    // No appt_ride_failed: a ride the change cancelled goes like a cancelled appointment's; 2.18
+    // (FR-402, APT-3): its passenger hears it was cancelled.
+    expect(kinds().sort()).toEqual(["appt_change_accepted", "booking_cancelled", "ride_cancelled"]);
     expect(pushesOf("booking_cancelled")[0].userId).toBe("driver");
+    expect(pushesOf("ride_cancelled")[0]).toMatchObject({ userId: "client", params: { by: "system", reason: "appointment_changed" } });
     expect(view("client", a.id).rides).toEqual([]);
     // Booked again by hand.
     expect(code(() => book("client", 20, a.id, "there"))).toBe("bad_time");
@@ -900,6 +904,8 @@ describe("2.14.2 a ride under way warns, never blocks (FR-346, V97)", () => {
     // the driver is still on another trip when the booking's lead comes: it is held, still scheduled
     db.rides.busy = { ...ride(there.id), id: "busy", appointmentId: null, leg: null, riderId: "other", driverId: "driver", status: "in_progress", scheduledFor: null };
     now += 3 * 60 * MIN + 31 * MIN;
+    // its app beats all along (2.18, V135: a driver silent that long would see the trip end by itself)
+    db.drivers.driver = { online: true, lastSeen: now };
     at((e) => e.sweep());
     expect(ride(there.id).status).toBe("scheduled");
     for (const u of ["client", "siosia"]) expect(view(u, a.id).rides[0]).toMatchObject({ status: "confirmed", underway: false });
@@ -969,7 +975,7 @@ describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
     expect(answerC("siosia", a.id)).toMatchObject({ status: "done", startsAt: y, change: null });
     expect(appt(a.id)).toMatchObject({ status: "done", startsAt: y, endedAt: y + 3 * HOUR, actualMin: null, price: 120, summarySent: true });
     expect(ride(there.id)).toMatchObject({ status: "cancelled", cancelledBy: "system", cancelReason: "appointment_changed" });
-    expect(kinds()).toEqual(["appt_change_accepted", "appt_summary", "appt_summary", "appt_summary"]);
+    expect(kinds()).toEqual(["ride_cancelled", "appt_change_accepted", "appt_summary", "appt_summary", "appt_summary"]);
     expect(pushesOf("appt_summary").map((p) => p.userId).sort()).toEqual(["client", "mum", "siosia"]);
     expect(pushesOf("appt_summary")[0].params).toMatchObject({ minutes: 180, total: 120, corrected: false });
     expect(view("client", a.id).cost).toMatchObject({ minutes: 180, total: 120, corrected: false });
@@ -1080,7 +1086,7 @@ describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
     pushes = [];
     at((e) => e.sweep());
     expect(c.status).toBe("expired");
-    expect(pushes.filter((p) => p.kind.startsWith("appt_change"))).toEqual([]);
+    expect(pushes.filter((p) => p.kind.startsWith("appt_change")).map((p) => `${p.kind}>${p.userId}`)).toEqual(["appt_change_lapsed>siosia"]);
   });
 
   it("the provider's schedule is checked only for a target still ahead or under way (FR-343)", () => {

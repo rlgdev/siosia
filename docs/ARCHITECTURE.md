@@ -514,3 +514,136 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
 - **History pages.** `siosia_timeline_page(before, limit)` over `siosia_history_keys` (both kinds,
   one order by ms), the same "whole oldest millisecond" rule as the conversation; the app reloads
   with `limit = max(50, shown)` (≤ 200) and keeps older pages (`mergeHistory`).
+
+## 2.18: rides and the push pipeline (part 1)
+
+- **Ride news in one place.** `siosia_ride_news(old, new)` runs from `siosia_rides_trigger` whenever a
+  ride's status or round changes (inside its own exception block: a failing notification never undoes
+  the ride's change); `Engine.rideNews(before, ride)` is its twin, called after `endRide`, `redispatch`,
+  `openBooking` and `endUnfinished`. One rule set for every path — the rider's or driver's cancel, the
+  sweep's expiry and re-dispatch, a booking that opens without its busy driver — so a new code path that
+  changes a ride's status tells people without knowing about it. Its five kinds (`ride_cancelled`,
+  `ride_searching`, `ride_expired`, `ride_taken_away`, `ride_ended`) share the tag `ride:<id>`.
+- **A ride in progress ends.** Sweep step 7 (and the engine's sweep) completes a ride in progress whose
+  driver has been silent for `siosia_ride_overdue(est_min)` = max(3 × estimate, 60 min) —
+  `cancelled_by = 'system'`, `cancel_reason = 'driver_silent'`. Completed, not cancelled: the fare was
+  frozen at request and the trip did start, so `rideOwing`, earnings, the weekly report and settling
+  count it as usual; `actual_km` / `actual_min` stay null (unknown). The rider's End ride
+  (`siosia_rider_end`, feature `riderEnd`) does the same once that time has passed, whatever the
+  driver's heartbeat (`cancelled_by = 'rider'`, `rider_ended`). `cancelled_by` on a completed ride is
+  read only by the receipt line and the driver's notice. A ride the sweep ends is dated the moment it
+  became overdue (`least(now, greatest(start, last_seen) + overdue)`), so rides stuck in progress from
+  before 2.18 land in their own day and week; one ended over 24 h ago is not announced (no
+  `ride_ended`). The rider's End ride is dated now.
+- **Standby owned by a ride.** `driver_status.standby_ride` remembers the booked ride whose start put
+  the driver on duty; the ride news takes the driver offline (standby ends, offers withdrawn) when that
+  ride is cancelled, expires or loses the driver — the start put them online, and a heartbeat of an
+  app still open would otherwise turn standby back on as the driver's own. Going online or offline by hand clears the marker — standby is the driver's then; a booking
+  that starts while the driver's own standby runs leaves the marker empty (their standby stays theirs).
+  The D1 "Stop notifications" is the existing `setOnline(false)`, which already ends standby while
+  offline. `my_state.standbyBooked` says the standby is a ride's: the app then does not resume it by
+  itself on opening Drive (it would put the driver online with a fresh standby), so the row shows.
+- **Outbox: age, backoff, isolation.** `siosia_claim_push` (both overloads, still `language sql`) first
+  drops rows past `siosia_push_max_age(kind)` (`dropped = 'too_old'`, twin of `pushMaxAgeMin` in
+  push-text.ts), then claims only rows whose `next_attempt_at` (or a pre-2.18 claim's 2-minute lease)
+  has passed, setting the next one by `siosia_push_backoff` (2 → 30 min). push-dispatch's `markFailed`
+  only clears `claimed_at`, so the backoff holds even with an older dispatcher. `dispatch.ts` handles
+  each row in its own try/catch, races every send against `SEND_TIMEOUT_MS` (10 s, AbortController;
+  `index.ts` also passes web-push's `timeout`), sets the Web Push TTL to what is left of the row's
+  maximum age, and after `RUN_BUDGET_MS` (60 s) gives the remaining rows back with `release` (attempt
+  and claim undone). A row about a moment that has passed (`pushEventKey`: a reminder's start, a
+  booking's ride time) is dropped whatever its age, in both twins. The 1-argument claim (a dispatcher
+  before 2.12.3) takes only that dispatcher's kinds (`siosia_push_kinds_2_12`). The 2-argument claim
+  keeps its kinds in `app_config.push_kinds`; the pg_cron kick (`siosia_push_due`) runs only when a
+  row of such a kind is due (unknown yet: any), so rows the deployed dispatcher would leave cost no
+  call a minute — and every 5th minute for a due row of any kind, because a redeployed dispatcher
+  writes its kinds only when it is first called. `appt_ride_lost` is not about a moment: the sweep
+  hands a ride back to dispatch after its time while it is still looked for.
+  Retention keeps the outbox 3 days.
+- **Positions carry their fix's age.** A fix is dated when it reaches the app (not the provider's
+  GNSS timestamp, which a hand-set phone clock disagrees with). A position goes out with `t` = now and
+  `age` = how old its fix is on the sender's own clock (`fixAge`; a simulated position: 0), so two phones' clocks never
+  matter; the rider counts it as seen when it arrived, unless `age` is over 2 minutes (`seenAtOf`: then
+  that long ago). A watch that has delivered nothing for 45 s (a phone standing still) is asked for a
+  fresh fix (`geo.refresh`, at most one per 30 s) before the keep-alive resends, so only a GPS that
+  cannot answer makes a car look stale. The rider's
+  sharing choice is kept in `localStorage` (`siosia.rideShareOff` = the ride id; one ride at a time).
+- **Offer card over panels.** `.screen` is `position: fixed`, its own stacking context under every
+  panel, so the card is rendered on `<body>` (`createPortal`) and styled `body > .offer` (fixed,
+  z-index 1550: over panels 1500, under dialogs 2000). A new offer therefore leaves the open panels
+  (and their drafts) alone; the card takes the focus (`tabIndex = -1`, `aria-modal`) for VoiceOver.
+- **Migration lock timeout.** `0001_siosia.sql` begins with `set lock_timeout = '5s'` and ends with
+  `reset lock_timeout`. Plain `SET` rather than `SET LOCAL`: the Supabase SQL editor runs the file as
+  one transaction (a failure rolls the SET back with everything else), and `SET LOCAL` would do nothing
+  where the file is run statement by statement (psql). A statement that waits more than 5 s for a lock
+  (an `alter table` behind a long sweep or a stuck client transaction) fails instead of queueing every
+  later query on that table behind it; the editor then rolls the run back and it is simply run again.
+
+### 2.18 live upgrade — the order and the risks
+
+- **Paste the new push-dispatch and calendar `dist-bundle.ts` before re-running the SQL** (the
+  calendar one shows `not_held` as cancelled). **Check the live database for rides `in_progress`
+  first**: the first sweep completes each as overdue (dated then, quietly if over 24 h ago). The 2.18 SQL queues the
+  five `ride_*` kinds; a 2.12.3–2.17 dispatcher claims with its own kind list and leaves them waiting
+  (dropped after their maximum age), a pre-2.12.3 one gets the 1-argument claim, which skips them. A
+  2.18 dispatcher on a 2.17 database works (no `dropped` column: `markDropped` falls back to done;
+  `release` falls back to clearing the claim).
+- **The app may go first (V89).** End ride appears only with `riderEnd`; Stop notifications, the
+  offer card and the position fixes need no SQL.
+- **Behaviour change on upgrade.** Rides already in progress for longer than their overdue time with a
+  silent driver are completed by the first sweep after the re-run (and both people notified); queued
+  notifications older than their maximum age are dropped at the first claim.
+
+## 2.18: "it did not take place" and change proposals (part 2)
+
+- **`not_held` is a status, not a flag.** Accepting a change of kind `not_held` (`appointment_changes`,
+  proposed by either party from the start until 30 days after the end, lapsing after 7 days but never
+  after that window) sets `appointments.status = 'not_held'` (`ended_at` kept or now, heading home
+  cleared). Every money rule already reads `status = 'done'` — the cost (`siosia_cost_json` /
+  `costOf`), the weekly report, Inside the family, Apply to past appointments, ratings, the tip — so
+  the appointment leaves them without a check of its own. Only the owing rules name it:
+  `siosia_appt_amount` / `apptAmount` is 0 for it (its tip too) and `siosia_appt_owing` / `apptOwing`
+  accepts `done` or `not_held`, so one a dobry Pancio settled is due `0 − settled_amount` — owed back,
+  exactly as any correction below a settled amount in 2.16 (the ledger item reads "−130, in" from the
+  creditor's side), and settling that clears it (`settled_amount` goes to 0). Its rides are untouched
+  (the change has no ride effects), the sweep never makes it done, History lists it, the calendar
+  (`ics.ts gone`) and the topic chip read it as cancelled, the chat room stays.
+- **What a proposal ends as is told.** The sweep's lapse pushes `appt_change_lapsed` to the proposer
+  (not for a change withdrawn because its appointment ended: that appointment's own news tells);
+  `siosia_withdraw_change` pushes `appt_change_withdrawn` to the other party. `siosia_appt_extra_json`
+  (engine `changeTrace`) adds `changeTrace` — the newest proposal when it is expired or withdrawn and
+  nothing is pending, on an accepted / done / not_held appointment, parties only — so an old
+  `change:<appt>` notification opens to one line about it.
+- **Accept by id.** `siosia_answer_change(p_id, p_decision, p_change)` answers `changed` when the
+  pending proposal is not `p_change`; the 2-argument form is a `language sql` wrapper passing null, so a
+  cached app answers as before. The app sends the id only with feature `changeId` (V89).
+- **Checks.** A move proposed while the appointment runs lapses at the booked end at the latest (it is
+  done then; a done one moves only within the past). The 30-day horizon is skipped when the start stays
+  as it is; the current length is accepted even off the entry's step. A move that ends in the past
+  stamps `appointments.recorded_at`; `siosia_appt_window_from` / `windowFrom` =
+  greatest(end, recorded_at) is where rating, kid rating, the length correction / proposal and the chat
+  count their 24 h from. A requested series expires at the earliest date still requested.
+- **Rides and a change.** A ride the change cancels (too soon, or — new — its new places 0 km apart at
+  one decimal, `zero` in the effect) is told to its passenger: `ride_cancelled` with `by = system`,
+  `reason = appointment_changed | same_place` (pushed by `siosia_change_apply_rides`, not by the ride
+  news, which leaves appointment cancels to their callers). A series template books a moved date to
+  the date's own place: the end within 150 m of the series' place goes to it, the distance scaled by
+  the template's route ratio (an estimate). A template booking refused with `too_many` marks the date
+  (`appointments.rides_skipped`, shown to its passenger as `ridesSkipped`) and pushes
+  `appt_ride_skipped` once; a later booking of that leg clears the mark.
+
+### 2.18 part 2 live upgrade — the order and the risks
+
+- **Bundle before SQL, as part 1.** The new kinds `appt_change_lapsed`, `appt_change_withdrawn`,
+  `appt_ride_skipped` and the `not_held` / `same_place` words are in the 2.18 push-dispatch bundle; an
+  older dispatcher leaves the new kinds queued and words `change = not_held` as a move.
+- **The app may go first (V89):** It did not take place waits for `notHeld`, Accept by id for
+  `changeId`. The SQL may also go first: a cached 2.17 app shows a `not_held` appointment's status
+  chip as the raw key until it updates (`appt.status.not_held` is new), shows its planned price in
+  History, and words `appt_change_lapsed` / `appt_change_withdrawn` / `appt_ride_skipped` in the bell
+  as the generic line.
+- **Behaviour change on upgrade.** The constraint `appointments_status_check` is dropped and re-added
+  (validated over every row: quick at this size, under the 5 s lock timeout). Pending proposals whose
+  moment passes after the re-run now tell their proposer. A pending move proposed while its
+  appointment ran gets the new lapse rule too: the file moves every such one to its booked end, so one
+  already past it lapses at the next sweep (its proposer told) instead of failing Accept for good.

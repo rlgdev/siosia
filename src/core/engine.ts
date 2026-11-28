@@ -15,7 +15,7 @@ import { DEFAULT_CONFIG, SERVER } from "./defaults";
 import { computeFare, CUSTOM_PRICE_MAX } from "./fare";
 import { isReaction, REACT_RATE_MS, REACT_RATE_N, REACTIONS } from "./reactions";
 import { haversineKm, isValidLatLng } from "./geo";
-import { isActive } from "./lifecycle";
+import { isActive, rideOverdueMs } from "./lifecycle";
 import { summarizeRatings } from "./rating";
 import { addDays, addWeeksWallClock, localDate, localMidnight, weekOf } from "./time";
 import { cents, priceFor, round2 } from "./money";
@@ -31,6 +31,7 @@ import {
   type CatalogProvider,
   type ChangeInput,
   type ChangeKind,
+  type ChangeTrace,
   type ChangePickup,
   type ChangeView,
   type ChatMessage,
@@ -182,6 +183,18 @@ export interface DriverRow {
   lastSeen: number;
   /** Standby: new requests are notified until then, even after the app went quiet. */
   standbyUntil?: number | null;
+  /**
+   * 2.18 (RIDE-5, V137): the booked ride whose start switched standby on; standby ends with it when it
+   * is cancelled, expires or is taken away. Cleared when the driver goes online or offline themselves.
+   */
+  standbyRide?: string | null;
+}
+
+/** 2.18: a ride as it was before a change (Engine.rideNews compares). */
+interface RideBefore {
+  status: RideStatus;
+  driverId: string | null;
+  round: number;
 }
 
 export interface RideRow {
@@ -276,6 +289,10 @@ export interface ApptRow {
   settledAt?: number | null;
   settlementId?: string | null;
   settledAmount?: number | null;
+  /** 2.18 (FR-406, APT-9): when an accepted move put it in the past — its 24 h windows count from then. */
+  recordedAt?: number | null;
+  /** 2.18 (FR-409, APT-12): the legs of a series ride its passenger had no room for (they were told once). */
+  ridesSkipped?: Leg[];
 }
 
 /**
@@ -320,6 +337,8 @@ interface RideEffect {
   fare: number;
   fareIsEstimate: boolean;
   placed: boolean;
+  /** 2.18 (FR-408, APT-11): cancelled because the new places make it a 0 km trip. */
+  zero?: boolean;
 }
 
 export interface StoredTemplate {
@@ -1597,6 +1616,7 @@ export class Engine {
         r.driverId = null;
         this.effects.notify.add(r.riderId);
         this.pushTo(r.riderId, "booking_released", r, {});
+        this.offerBooking(r, uid); // 2.18 (V136)
       }
     }
     // 2.6 (FR-252, FR-263): I leave my family; my contracts as a provider end; my invitations go.
@@ -1649,6 +1669,8 @@ export class Engine {
       driverBookings: Object.values(this.db.rides).filter((r) => r.status === "scheduled" && r.driverId === uid).length,
       hasProfile: !!this.db.users[uid] && !this.db.users[uid].deleted,
       standby: !!driver?.standbyUntil && driver.standbyUntil > this.now,
+      // 2.18 (RIDE-5, V137): that standby a booked ride switched on (the app does not resume it by itself)
+      standbyBooked: !!driver?.standbyUntil && driver.standbyUntil > this.now && !!driver.standbyRide,
       openBookings:
         this.linkedRole(uid) === "rider" || !this.db.vehicles[uid] ? 0 : Object.values(this.db.rides).filter((r) => this.claimable(r, uid)).length,
       unreadChats: this.unreadChats(uid),
@@ -1852,11 +1874,23 @@ export class Engine {
     return this.rideView(ride, uid);
   }
 
-  /** Everyone who can take a booking hears about it (Supabase: only those with notifications on). */
-  private offerBooking(ride: RideRow): void {
+  /**
+   * Everyone who can take a booking hears about it (Supabase: only those with notifications on) — 2.18
+   * (V136): but `except` (the driver who just gave it back) and drivers it excludes (they cannot take it).
+   */
+  private offerBooking(ride: RideRow, except: string | null = null): void {
     const uid = ride.riderId;
     for (const d of Object.keys(this.db.vehicles))
-      if (d !== uid && this.db.users[d] && !this.db.users[d].deleted && this.linkedRole(d) !== "rider" && this.isMember(d) && this.sameRealm(uid, d))
+      if (
+        d !== uid &&
+        d !== except &&
+        !ride.excluded.includes(d) &&
+        this.db.users[d] &&
+        !this.db.users[d].deleted &&
+        this.linkedRole(d) !== "rider" &&
+        this.isMember(d) &&
+        this.sameRealm(uid, d)
+      )
         this.pushTo(d, "booking_new", ride, { pickup: ride.pickup.label, dropoff: ride.dropoff.label });
   }
 
@@ -1921,6 +1955,8 @@ export class Engine {
     this.effects.notify.add(uid);
     this.effects.notify.add(r.riderId);
     this.pushTo(r.riderId, "booking_released", r, {});
+    // 2.18 (RIDE-3, FR-396, V136): offered again as a new booking is — to all but the driver who gave it back.
+    this.offerBooking(r, uid);
     this.attachedChanged(r);
   }
 
@@ -2245,8 +2281,47 @@ export class Engine {
           this.redispatch(r, "driver_lost");
           this.effects.notify.add(lost);
         }
+      } else if (r.status === "in_progress") {
+        // 2.18 (RIDE-2, FR-395, V135): the driver silent for max(3 × estimate, 60 min) since the trip
+        // started — the ride ends by itself, completed (the fare as agreed), by the system.
+        // It ends at the moment it became overdue (never later than now): a ride stuck from before 2.18
+        // lands in its own day and week; one that ended over 24 h ago is not announced (rideNews).
+        const overdue = rideOverdueMs(r.estMin);
+        const d = r.driverId ? this.db.drivers[r.driverId] : undefined;
+        const from = r.startedAt ?? r.acceptedAt ?? r.requestedAt;
+        if (this.now >= from + overdue && (!d || this.now >= d.lastSeen + overdue))
+          this.endUnfinished(r, "system", "driver_silent", Math.min(this.now, Math.max(from, d ? d.lastSeen : -Infinity) + overdue));
       }
     }
+  }
+
+  /**
+   * 2.18 (RIDE-2, FR-395, V135, feature riderEnd): the rider ends a ride still in progress once it has
+   * run max(3 × estimate, 60 min) — the driver forgot Complete. Twin of siosia_rider_end (not_found →
+   * illegal_transition → too_early).
+   */
+  riderEnd(uid: string, rideId: string): RideView {
+    this.requireUser(uid);
+    this.sweep();
+    const r = this.db.rides[rideId];
+    if (!r || r.riderId !== uid) throw new ServerError("not_found");
+    if (r.status !== "in_progress") throw new ServerError("illegal_transition");
+    if (this.now < (r.startedAt ?? r.acceptedAt ?? r.requestedAt) + rideOverdueMs(r.estMin)) throw new ServerError("too_early");
+    this.endUnfinished(r, "rider", "rider_ended");
+    return this.rideView(r, uid);
+  }
+
+  /** A ride in progress marked done without the driver's Complete: no actual totals; both refetch; news told. */
+  private endUnfinished(r: RideRow, by: "rider" | "system", reason: string, endedAt = this.now): void {
+    const before = this.rideState(r);
+    r.status = "completed";
+    r.endedAt = endedAt;
+    r.cancelledBy = by;
+    r.cancelReason = reason;
+    r.actualKm = null;
+    r.actualMin = null;
+    this.notifyRide(r);
+    this.rideNews(before, r);
   }
 
   /**
@@ -2285,7 +2360,11 @@ export class Engine {
     r.status = "accepted";
     r.acceptedAt = this.now;
     r.dispatchStartedAt = this.now;
-    this.db.drivers[driverId] = { online: true, lastSeen: this.now, standbyUntil: this.standbyUntil() };
+    // 2.18 (RIDE-5, V137): this ride switched standby on — it ends with the ride if that is cancelled or taken away.
+    // Standby the driver's own going online started (still running, bound to no ride) stays theirs.
+    const prev = this.db.drivers[driverId];
+    const own = !!prev && prev.standbyUntil != null && prev.standbyUntil > this.now && !prev.standbyRide;
+    this.db.drivers[driverId] = { online: true, lastSeen: this.now, standbyUntil: this.standbyUntil(), standbyRide: own ? null : r.id };
     for (const o of Object.values(this.db.offers))
       if (o.driverId === driverId && (o.status === "offered" || o.status === "queued")) this.closeOffer(o, "withdrawn");
     this.notifyRide(r);
@@ -2296,6 +2375,7 @@ export class Engine {
   /** Unclaimed (or its driver still busy): the booking becomes a normal request. */
   private openBooking(r: RideRow): void {
     const had = r.driverId;
+    const before = this.rideState(r);
     r.status = "requested";
     r.driverId = null;
     r.dispatchStartedAt = this.now;
@@ -2305,6 +2385,7 @@ export class Engine {
     if (had) this.effects.notify.add(had);
     this.pushTo(r.riderId, "booking_open", r, {});
     this.pushStandby(r);
+    this.rideNews(before, r);
   }
 
   private standbyUntil(): number | null {
@@ -2802,7 +2883,7 @@ export class Engine {
   timeline(uid: string): HistoryItem[] {
     this.requireMember(uid);
     const appts: HistoryItem[] = Object.values(this.db.appointments ?? {})
-      .filter((a) => this.sees(uid, a) && ["done", "declined", "cancelled", "expired"].includes(a.status))
+      .filter((a) => this.sees(uid, a) && ["done", "not_held", "declined", "cancelled", "expired"].includes(a.status))
       .sort((x, y) => y.startsAt - x.startsAt)
       .slice(0, SERVER.historyLimit)
       .map((a) => ({ kind: "appointment", at: a.startsAt, appointment: this.apptView(a, uid) }));
@@ -2827,7 +2908,7 @@ export class Engine {
     type Key = { kind: "appointment" | "ride"; id: string; at: number };
     const keys: Key[] = [
       ...Object.values(this.db.appointments ?? {})
-        .filter((a) => this.sees(uid, a) && ["done", "declined", "cancelled", "expired"].includes(a.status))
+        .filter((a) => this.sees(uid, a) && ["done", "not_held", "declined", "cancelled", "expired"].includes(a.status))
         .map((a): Key => ({ kind: "appointment", id: a.id, at: a.startsAt })),
       ...Object.values(this.db.rides)
         .filter((r) => (r.riderId === uid || r.driverId === uid) && (r.status === "completed" || r.status === "cancelled" || r.status === "expired"))
@@ -2854,7 +2935,7 @@ export class Engine {
     const a = this.db.appointments?.[id];
     if (!a || (a.clientId !== uid && a.providerId !== uid)) throw new ServerError("not_found");
     if (a.status !== "done") throw new ServerError("illegal_transition");
-    if (this.now > (a.endedAt ?? this.endOf(a)) + SERVER.apptRatingWindowS * 1000) throw new ServerError("window_closed");
+    if (this.now > this.windowFrom(a) + SERVER.apptRatingWindowS * 1000) throw new ServerError("window_closed");
     const s = Math.round(stars);
     if (!Number.isFinite(stars) || s < 1 || s > 5) throw new ServerError("bad_input");
     if (this.db.ratings.some((x) => x.appointmentId === id && x.fromUser === uid)) throw new ServerError("already_rated");
@@ -2922,7 +3003,7 @@ export class Engine {
     if (a.clientId === uid) throw new ServerError("forbidden");
     if (!this.kidsIn(a.id).some((k) => k.id === kidId)) throw new ServerError("not_found");
     if (a.status !== "done") throw new ServerError("illegal_transition");
-    if (this.now > (a.endedAt ?? this.endOf(a)) + SERVER.apptRatingWindowS * 1000) throw new ServerError("window_closed");
+    if (this.now > this.windowFrom(a) + SERVER.apptRatingWindowS * 1000) throw new ServerError("window_closed");
     const s = Math.round(stars);
     if (!Number.isFinite(stars) || s < 1 || s > 5) throw new ServerError("bad_input");
     const all = (this.db.kidRatings ??= []);
@@ -3488,7 +3569,8 @@ export class Engine {
     if (s.appointmentId) {
       const a = this.db.appointments?.[s.appointmentId];
       if (!a) return null;
-      if (a.status === "cancelled" || a.status === "declined" || a.status === "expired") return "cancelled";
+      // 2.18 (FR-400): one that did not take place reads as called off
+      if (a.status === "cancelled" || a.status === "declined" || a.status === "expired" || a.status === "not_held") return "cancelled";
       if (a.status === "done" || this.now >= (a.endedAt ?? this.endOf(a))) return "done";
       return this.now >= a.startsAt ? "now" : "planned";
     }
@@ -3712,7 +3794,8 @@ export class Engine {
       // is set on accept and decline only; a withdrawn or expired request was never answered).
       const a = this.db.appointments?.[id];
       if (!a || !a.providerId || a.answeredAt === null || a.status === "declined" || a.status === "expired") return null;
-      return { parties: [a.clientId, a.providerId], open: this.stillOpen(a.endedAt), rideId: null, appointmentId: a.id, directId: null };
+      // 2.18 (FR-406, APT-9): one moved into the past keeps its chat 24 h from the move.
+      return { parties: [a.clientId, a.providerId], open: this.stillOpen(a.endedAt == null ? null : this.windowFrom(a)), rideId: null, appointmentId: a.id, directId: null };
     }
     return null;
   }
@@ -4000,9 +4083,16 @@ export class Engine {
           if (at < this.now + minLeadMin * 60_000 || at > this.now + maxDays * 86_400_000) continue;
           if (Object.values(this.db.rides).some((r) => r.appointmentId === a.id && r.riderId === user && r.leg === t.leg)) continue;
           try {
-            this.bookFor(user, { pickup: t.pickup, dropoff: t.dropoff, estKm: t.estKm, estMin: t.estMin, fareIsEstimate: t.fareIsEstimate, scheduledFor: at }, a.id, t.leg, true);
-          } catch {
-            /* no room (open bookings) or no longer allowed: the next run tries again */
+            this.bookFor(user, this.templateFor(t, s, a, at), a.id, t.leg, true);
+            if (a.ridesSkipped?.includes(t.leg)) a.ridesSkipped = a.ridesSkipped.filter((l) => l !== t.leg);
+          } catch (err) {
+            // 2.18 (FR-409, APT-12): no room — its passenger already has the most open bookings: they
+            // see it on that date and hear it once; the next run tries again. Anything else: skipped.
+            if (err instanceof ServerError && err.code === "too_many" && !a.ridesSkipped?.includes(t.leg)) {
+              a.ridesSkipped = [...(a.ridesSkipped ?? []), t.leg];
+              this.pushAppt(user, "appt_ride_skipped", a, { leg: t.leg, time: at, count: this.cfg.booking.maxOpen ?? 12 });
+              this.notifyAppt(a);
+            }
           }
         }
       } catch {
@@ -4012,14 +4102,35 @@ export class Engine {
     s.templatesAt = this.now;
   }
 
+  /**
+   * 2.18 (FR-408, APT-11): a template's booking for one date — at the date's own place when an accepted
+   * change moved it: the end at the series' place (within 150 m: a there ride's dropoff, a back ride's
+   * pickup) goes to the date's place, the distance scaled by the template's route ratio (an estimate).
+   */
+  private templateFor(t: StoredTemplate, s: SeriesRow, a: ApptRow, at: number): BookingInput {
+    const base: BookingInput = { pickup: t.pickup, dropoff: t.dropoff, estKm: t.estKm, estMin: t.estMin, fareIsEstimate: t.fareIsEstimate, scheduledFor: at };
+    if (!s.place || !a.place || samePlace(a.place, s.place)) return base;
+    const there = t.leg === "there";
+    const end = there ? t.dropoff : t.pickup;
+    if (haversineKm(end, s.place) > CHANGE_FOLLOW_KM) return base;
+    const pickup = there ? t.pickup : a.place;
+    const dropoff = there ? a.place : t.dropoff;
+    const ratio = Math.min(3, Math.max(1, t.estKm / Math.max(haversineKm(t.pickup, t.dropoff), 0.1)));
+    const km = haversineKm(pickup, dropoff) * ratio;
+    return { pickup: { ...pickup }, dropoff: { ...dropoff }, estKm: round3(km), estMin: Math.max(1, Math.round((t.estMin * km) / Math.max(t.estKm, 0.1))), fareIsEstimate: true, scheduledFor: at };
+  }
+
   /** Appointments of the sweep: expiry, done, reminders, template rides (V6, V7, V24, V26). */
   private sweepAppointments(): void {
     const all = this.db.appointments;
     if (!all) return;
-    // An unanswered series expires as a whole when its first occurrence starts (one notification).
+    // An unanswered series expires as a whole when its first occurrence starts (one notification) —
+    // 2.18 (FR-407, APT-10): the earliest date still requested (a withdrawn first date is no deadline).
     for (const s of Object.values(this.db.series ?? {})) {
-      if (s.status !== "requested" || s.firstStart > this.now) continue;
+      if (s.status !== "requested") continue;
       const occ = this.occurrences(s.id);
+      const asked = occ.filter((x) => x.status === "requested").map((x) => x.startsAt);
+      if ((asked.length ? Math.min(...asked) : s.firstStart) > this.now) continue;
       for (const a of occ)
         if (a.status === "requested") {
           a.status = "expired";
@@ -4070,7 +4181,8 @@ export class Engine {
         }
       }
     // 2.14 (FR-336): pending changes lapse unanswered (expired), or end with their appointment
-    // (withdrawn); nobody is told. One bad row never stops the sweep (V30).
+    // (withdrawn — its own news tells). 2.18 (FR-403, CH-12): a lapse is told to its proposer. One bad
+    // row never stops the sweep (V30).
     for (const c of Object.values(this.db.changes ?? {})) {
       if (c.status !== "proposed") continue;
       try {
@@ -4080,6 +4192,7 @@ export class Engine {
         if (!gone && this.now < c.expiresAt) continue;
         c.status = gone ? "withdrawn" : "expired";
         c.answeredAt = this.now;
+        if (a && !gone) this.pushAppt(c.proposedBy, "appt_change_lapsed", a, this.changeParams(a, c, c.proposedBy));
         if (a) this.notifyAppt(a);
       } catch {
         /* a malformed row: left for the next run */
@@ -4239,7 +4352,13 @@ export class Engine {
       tip: !candidate && a.tip != null ? { amount: a.tip, by: this.nick(a.tipBy ?? null), at: a.tipAt ?? a.endedAt ?? a.startsAt, mine: a.tipBy === viewer } : null,
       family: family ? { side: kinSide, member: this.nick(kinSide === "client" ? a.clientId : a.providerId) } : null,
       // 2.16 (FR-369): to pay / settled on — for the parties and their families, when there is one
-      ...(!candidate && a.status === "done" && this.payMark(a) ? { pay: this.payMark(a) } : {}),
+      ...(!candidate && (a.status === "done" || a.status === "not_held") && this.payMark(a) ? { pay: this.payMark(a) } : {}),
+      // 2.18 (FR-403, CH-12): the trace of a proposal that lapsed or was withdrawn (the two parties only)
+      ...(this.isParty(viewer, a) && this.changeTrace(a, viewer) ? { changeTrace: this.changeTrace(a, viewer) } : {}),
+      // 2.18 (FR-406, APT-9): when a move put it in the past
+      ...(!candidate && a.recordedAt != null ? { recordedAt: a.recordedAt } : {}),
+      // 2.18 (FR-409, APT-12): my series rides not booked for want of room
+      ...(this.ridesSkippedFor(a, viewer).length ? { ridesSkipped: this.ridesSkippedFor(a, viewer) } : {}),
       series: s
         ? {
             id: s.id,
@@ -4486,7 +4605,7 @@ export class Engine {
       out.push({ other, side: `f:${fid}`, theyOwe, rides, amount, at, item });
     };
     for (const a of Object.values(this.db.appointments ?? {}))
-      if (a.status === "done" && a.providerId && a.startsAt >= this.dueFrom() && this.apptDue(a) !== 0) add(a.clientId, a.providerId, a, false, this.apptDue(a), a.startsAt);
+      if ((a.status === "done" || a.status === "not_held") && a.providerId && a.startsAt >= this.dueFrom() && this.apptDue(a) !== 0) add(a.clientId, a.providerId, a, false, this.apptDue(a), a.startsAt);
     for (const r of Object.values(this.db.rides))
       if (r.status === "completed" && r.driverId && r.endedAt !== null && r.endedAt >= this.dueFrom() && !r.paid && !r.collected && this.rideDue(r) !== 0)
         add(r.riderId, r.driverId, r, true, this.rideDue(r), r.endedAt);
@@ -5021,7 +5140,7 @@ export class Engine {
     if (!a || !this.sees(uid, a)) throw new ServerError("not_found");
     if (a.providerId !== uid) throw new ServerError("forbidden");
     if (a.status !== "done") throw new ServerError("illegal_transition");
-    if (this.now > (a.endedAt ?? this.endOf(a)) + SERVER.apptRatingWindowS * 1000) throw new ServerError("window_closed");
+    if (this.now > this.windowFrom(a) + SERVER.apptRatingWindowS * 1000) throw new ServerError("window_closed");
     if (!Number.isInteger(minutes) || minutes < ACTUAL_MIN || minutes > ACTUAL_MAX || minutes % 15 !== 0) throw new ServerError("bad_input");
     a.actualMin = minutes === a.durationMin ? null : minutes;
     this.notifyAppt(a);
@@ -5073,15 +5192,21 @@ export class Engine {
     return this.apptView(a, uid);
   }
 
-  /** The other party accepts (everything checked again; the appointment, rides and price follow) or declines (FR-337). */
-  answerChange(uid: string, id: string, decision: "accept" | "decline"): AppointmentView {
+  /**
+   * The other party accepts (everything checked again; the appointment, rides and price follow) or declines (FR-337).
+   * 2.18 (FR-404, APT-6, feature changeId): `changeId` = the proposal on screen — another one pending is
+   * "changed" (the screen reloads), never accepted unseen; left out, the pending one (an app before 2.18).
+   */
+  answerChange(uid: string, id: string, decision: "accept" | "decline", changeId?: string | null): AppointmentView {
     this.requireUser(uid);
     if (decision !== "accept" && decision !== "decline") throw new ServerError("bad_input");
+    if (changeId != null && typeof changeId !== "string") throw new ServerError("bad_input");
     this.sweep();
     const a = this.db.appointments?.[id];
     if (!a || !this.isParty(uid, a)) throw new ServerError("not_found");
     const c = this.changeFor(a);
     if (c.proposedBy === uid) throw new ServerError("not_found");
+    if (changeId != null && c.id !== changeId) throw new ServerError("changed");
     if (decision === "decline") {
       c.status = "declined";
       c.answeredAt = this.now;
@@ -5091,6 +5216,12 @@ export class Engine {
     }
     // FR-337: the rules of FR-334/335 against now, the rides, then the provider's time (V5).
     this.checkChange(c.proposedBy, a, c, c.expiresAt);
+    if (c.kind === "not_held") {
+      // Only an app before 2.18 answers without the id, and it cannot show "it did not take place":
+      // never accepted unseen there (its Decline still works). Twin of siosia_answer_change.
+      if (changeId == null) throw new ServerError("changed");
+      return this.acceptNotHeld(uid, a, c);
+    }
     const effects = this.changeEffects(a, c, true);
     const t = this.changeTarget(a, c);
     const done = a.status === "done";
@@ -5104,6 +5235,11 @@ export class Engine {
       a.startsAt = t.start;
       a.durationMin = t.durationMin;
       a.place = t.place ? { ...t.place } : null;
+      // 2.18 (FR-408, APT-11): "heading home" was for the appointment as it was.
+      a.comingAt = null;
+      a.etaAt = null;
+      // 2.18 (FR-406, APT-9): moved into the past — its 24 h windows count from now.
+      if (t.end <= this.now) a.recordedAt = this.now;
       // V91: the slots already past for the new start count as sent (no burst); the rest go out anew.
       a.reminded = this.cfg.appointment.reminderMin.filter((s) => t.start - s * 60_000 <= this.now);
       // A done one: the new length is what counts (no correction), ended at the new end.
@@ -5130,7 +5266,25 @@ export class Engine {
     return this.apptView(a, uid);
   }
 
-  /** The proposer takes the pending change back (nobody is told). */
+  /**
+   * 2.18 (FR-400, PAY-6): accepting "it did not take place" — the appointment leaves cost, reports and
+   * To settle (status not_held); a dobry Pancio already on it leaves what it settled owed back (2.16:
+   * its amount is now 0). Its rides stay exactly as they are.
+   */
+  private acceptNotHeld(uid: string, a: ApptRow, c: ChangeRow): AppointmentView {
+    const params = this.changeParams(a, c, uid);
+    a.status = "not_held";
+    a.endedAt = a.endedAt ?? Math.min(this.now, this.endOf(a));
+    a.comingAt = null;
+    a.etaAt = null;
+    c.status = "accepted";
+    c.answeredAt = this.now;
+    this.pushAppt(c.proposedBy, "appt_change_accepted", a, params);
+    this.notifyAppt(a);
+    return this.apptView(a, uid);
+  }
+
+  /** The proposer takes the pending change back. 2.18 (FR-403, CH-12): the other party, who was asked, is told. */
   withdrawChange(uid: string, id: string): AppointmentView {
     this.requireUser(uid);
     this.sweep();
@@ -5140,6 +5294,7 @@ export class Engine {
     if (c.proposedBy !== uid) throw new ServerError("not_found");
     c.status = "withdrawn";
     c.answeredAt = this.now;
+    this.pushAppt(this.counterpart(a, uid), "appt_change_withdrawn", a, this.changeParams(a, c, uid));
     this.notifyAppt(a);
     return this.apptView(a, uid);
   }
@@ -5190,15 +5345,19 @@ export class Engine {
    * start, or the booking lead before the new one, whichever is first; a length 24 h after the (later) end.
    */
   private changeExpiresAt(a: ApptRow, c: ChangeDraft): number {
+    // 2.18 (FR-400): "did not take place" — 7 days, never past the 30 days after the end it may be agreed in.
+    if (c.kind === "not_held") return Math.min(this.now + CHANGE_PAST_LAPSE_MS, (a.endedAt ?? this.endOf(a)) + CHANGE_PAST_MS);
     if (c.kind === "move") {
       const lead = this.cfg.booking.minLeadMin * 60_000;
       const start = c.startsAt ?? a.startsAt;
       // 2.14.1 (FR-344): a move into the past (new start ≤ now + lead) lapses 7 days after proposing.
       if (start <= this.now + lead) return this.now + CHANGE_PAST_LAPSE_MS;
-      // Ahead: the booking lead before the new start, or the current start while it is still ahead.
-      return a.startsAt > this.now ? Math.min(a.startsAt, start - lead) : start - lead;
+      // Ahead: the booking lead before the new start, or the current start while it is still ahead —
+      // 2.18 (FR-401, APT-2): proposed while it runs, at the booked end at the latest (it is done then,
+      // and a done appointment moves only within the past).
+      return a.startsAt > this.now ? Math.min(a.startsAt, start - lead) : Math.min(this.endOf(a), start - lead);
     }
-    if (a.status === "done") return (a.endedAt ?? this.endOf(a)) + SERVER.apptRatingWindowS * 1000;
+    if (a.status === "done") return this.windowFrom(a) + SERVER.apptRatingWindowS * 1000;
     return Math.max(this.endOf(a), a.startsAt + (c.minutes ?? a.durationMin) * 60_000) + SERVER.apptRatingWindowS * 1000;
   }
 
@@ -5216,6 +5375,14 @@ export class Engine {
   /** The checks of FR-334 / FR-335 against now (at proposing and again at accepting); the change as stored. */
   private checkChange(uid: string, a: ApptRow, input: ChangeInput | ChangeDraft, expiresAt?: number): ChangeDraft {
     const note = trimWs(String(input.note ?? ""));
+    if (input.kind === "not_held") {
+      // 2.18 (FR-400, PAY-6): from its start (under way, or over and done) until 30 days after its end.
+      if (a.status === "done") {
+        if (this.now > (a.endedAt ?? this.endOf(a)) + CHANGE_PAST_MS) throw new ServerError("window_closed");
+      } else if (a.status !== "accepted" || this.now < a.startsAt) throw new ServerError("illegal_transition");
+      if (note.length > NOTE_MAX) throw new ServerError("bad_input");
+      return { kind: "not_held", startsAt: a.startsAt, durationMin: a.durationMin, place: a.place ? { ...a.place } : null, minutes: null, pickups: [], note };
+    }
     if (input.kind === "move") {
       // 2.14.1 (FR-342, V96): accepted at any time; done until 30 days after its end.
       if (a.status === "done") {
@@ -5225,14 +5392,21 @@ export class Engine {
       if (!e?.duration) throw new ServerError("bad_service");
       const { minLeadMin, maxDays } = this.cfg.booking;
       const start = input.startsAt ?? a.startsAt;
-      // Within [now − 30 d, now + maxDays]; a start still ahead keeps the booking lead.
+      // Within [now − 30 d, now + maxDays]; a start still ahead keeps the booking lead. 2.18 (FR-405,
+      // APT-7): a start left as it is skips the horizon (a place change of a series date 6 weeks out).
       if (
-        typeof start !== "number" || !Number.isFinite(start) || start < this.now - CHANGE_PAST_MS || start > this.now + maxDays * 86_400_000 ||
+        typeof start !== "number" || !Number.isFinite(start) || start < this.now - CHANGE_PAST_MS ||
+        (start !== a.startsAt && start > this.now + maxDays * 86_400_000) ||
         (start > this.now && start < this.now + minLeadMin * 60_000)
       )
         throw new ServerError("bad_time");
       const d = input.durationMin ?? a.durationMin;
-      if (typeof d !== "number" || !Number.isInteger(d) || d < e.duration.min || d > e.duration.max || (d - e.duration.min) % e.duration.step !== 0)
+      // 2.18 (FR-405, APT-8): the current length is always allowed (after a live +15 min change).
+      if (
+        typeof d !== "number" ||
+        !Number.isInteger(d) ||
+        (d !== a.durationMin && (d < e.duration.min || d > e.duration.max || (d - e.duration.min) % e.duration.step !== 0))
+      )
         throw new ServerError("bad_duration");
       // A done appointment stays in the past (its new end ≤ now).
       if (a.status === "done" && start + d * 60_000 > this.now) throw new ServerError("bad_time");
@@ -5270,7 +5444,7 @@ export class Engine {
     const live = a.status === "accepted" && a.startsAt <= this.now && this.now < this.endOf(a);
     if (a.status === "done") {
       // At accepting, the stored lapse moment bounds it (a length proposed live lapses 24 h after the later end).
-      if (this.now > (expiresAt ?? (a.endedAt ?? this.endOf(a)) + SERVER.apptRatingWindowS * 1000)) throw new ServerError("window_closed");
+      if (this.now > (expiresAt ?? this.windowFrom(a) + SERVER.apptRatingWindowS * 1000)) throw new ServerError("window_closed");
     } else if (!live) throw new ServerError("illegal_transition");
     const m = input.minutes;
     if (typeof m !== "number" || !Number.isInteger(m) || m < ACTUAL_MIN || m > ACTUAL_MAX || m % 15 !== 0) throw new ServerError("bad_duration");
@@ -5299,8 +5473,9 @@ export class Engine {
    * V97): a ride under way that the change would move or re-place is "underway" — never a refusal.
    */
   private changeEffects(a: ApptRow, c: ChangeDraft & { proposedBy: string }, strict: boolean): RideEffect[] {
-    // A change of a done appointment (a length, or a 2.14.1 move) moves nothing.
-    if (a.status === "done") return [];
+    // A change of a done appointment (a length, or a 2.14.1 move) moves nothing; 2.18 (FR-400): nor
+    // does "it did not take place" — its rides stay exactly as they are.
+    if (a.status === "done" || c.kind === "not_held") return [];
     const t = this.changeTarget(a, c);
     const dStart = t.start - a.startsAt;
     const dEnd = t.end - this.endOf(a);
@@ -5345,6 +5520,12 @@ export class Engine {
         }
         if (to < this.now + this.cfg.booking.minLeadMin * 60_000) {
           out.push({ ...keep, to, effect: "cancel" });
+          continue;
+        }
+        // 2.18 (FR-408, APT-11): the new place is where the ride starts (or ends) — a 0 km trip is no
+        // ride: cancelled with a notice, never kept as booked.
+        if (placed && round1(haversineKm(pickup, dropoff)) <= 0) {
+          out.push({ ...keep, to, effect: "cancel", zero: true });
           continue;
         }
         if (!placed) {
@@ -5401,6 +5582,16 @@ export class Engine {
       const r = x.r;
       if (x.effect === "cancel") {
         if (r.driverId) this.pushTo(r.driverId, "booking_cancelled", r, { pickup: r.pickup.label, reason: "appointment_changed" });
+        // 2.18 (FR-402, APT-3): its passenger is told too (a push and the bell) — too little time left,
+        // or (FR-408) no trip left at all.
+        this.pushTo(r.riderId, "ride_cancelled", r, {
+          pickup: r.pickup.label,
+          dropoff: r.dropoff.label,
+          rider: this.nick(r.riderId),
+          driver: this.nick(r.driverId),
+          by: "system",
+          reason: x.zero ? "same_place" : "appointment_changed"
+        });
         this.endRide(r, "cancelled", "system", "appointment_changed");
       } else if (x.effect === "move") {
         r.scheduledFor = x.to;
@@ -5438,6 +5629,40 @@ export class Engine {
     }
   }
 
+  /**
+   * 2.18 (FR-403, CH-12): the newest proposal of this appointment when it lapsed or its proposer took it
+   * back and nothing is pending (twin of siosia_change_trace_json) — the one line an old notification
+   * about it opens to. Never on a cancelled one (the cancel says it all).
+   */
+  private changeTrace(a: ApptRow, viewer: string): ChangeTrace | null {
+    if (!this.isParty(viewer, a) || this.pendingChange(a.id)) return null;
+    if (a.status !== "accepted" && a.status !== "done" && a.status !== "not_held") return null;
+    const last = Object.values(this.db.changes ?? {})
+      .filter((c) => c.appointmentId === a.id)
+      .sort((x, y) => (y.answeredAt ?? y.createdAt) - (x.answeredAt ?? x.createdAt) || y.createdAt - x.createdAt)[0];
+    if (!last || (last.status !== "expired" && last.status !== "withdrawn")) return null;
+    return {
+      id: last.id,
+      kind: last.kind,
+      status: last.status,
+      by: last.proposedBy === a.clientId ? "client" : "provider",
+      mine: last.proposedBy === viewer,
+      startsAt: last.startsAt ?? a.startsAt,
+      durationMin: last.durationMin ?? a.durationMin,
+      minutes: last.minutes ?? null,
+      at: last.answeredAt ?? last.createdAt
+    };
+  }
+
+  /** 2.18 (FR-409, APT-12): the legs of my series rides this appointment had no room for (the passenger only). */
+  private ridesSkippedFor(a: ApptRow, viewer: string): Leg[] {
+    const s = a.seriesId ? this.db.series?.[a.seriesId] : null;
+    if (!s || !a.ridesSkipped?.length || a.status !== "accepted") return [];
+    const role: PartyRole | null = a.clientId === viewer ? "client" : a.providerId === viewer ? "provider" : null;
+    if (!role) return [];
+    return a.ridesSkipped.filter((leg) => s.rideTemplates.some((t) => t.passenger === role && t.leg === leg));
+  }
+
   /** The pending change as one of the two parties sees it (V93); others see none. */
   private changeView(a: ApptRow, viewer: string): ChangeView | null {
     if (!this.isParty(viewer, a)) return null;
@@ -5461,7 +5686,8 @@ export class Engine {
       endsAt: t.end,
       place: t.place ? { ...t.place } : null,
       minutes: c.kind === "length" && a.status === "done" ? c.minutes : null,
-      price: a.rate != null ? priceFor(a.rate, t.length) : a.price,
+      // 2.18 (FR-400): "did not take place" costs nothing
+      price: c.kind === "not_held" ? 0 : a.rate != null ? priceFor(a.rate, t.length) : a.price,
       note: c.note,
       createdAt: c.createdAt,
       expiresAt: c.expiresAt,
@@ -5473,6 +5699,7 @@ export class Engine {
         from: x.from,
         to: x.effect === "cancel" ? null : x.to,
         effect: x.effect,
+        ...(x.zero ? { zero: true } : {}),
         // FR-114: the new places and fare to the passenger only.
         ...(x.r.riderId === viewer && x.placed ? { pickup: { ...x.pickup }, dropoff: { ...x.dropoff }, fare: x.fare } : {})
       }))
@@ -5633,9 +5860,18 @@ export class Engine {
     return live(a) && live(b) && this.sameRealm(a, b) && this.partyOf(a) !== this.partyOf(b);
   }
 
-  /** A done appointment's cost and tip. */
+  /** A done appointment's cost and tip; 2.18 (FR-400): one that did not take place, nothing. */
   private apptAmount(a: ApptRow): number {
+    if (a.status === "not_held") return 0;
     return round2((this.costOf(a)?.total ?? 0) + (a.tip ?? 0));
+  }
+
+  /**
+   * 2.18 (FR-406, APT-9): where an appointment's 24 h windows (rating, kid rating, length, chat) count
+   * from — its end, or the moment an accepted move put it in the past, whichever is later.
+   */
+  private windowFrom(a: ApptRow): number {
+    return Math.max(a.endedAt ?? this.endOf(a), a.recordedAt ?? -Infinity);
   }
 
   /** What of it is still to pay: all of it, or what changed since a dobry Pancio (a later tip, a
@@ -5652,9 +5888,12 @@ export class Engine {
     return round2(this.rideAmount(r) - (r.settledAmount ?? 0));
   }
 
-  /** A done appointment still to pay (V78): something left to pay, between two sides. */
+  /**
+   * A done appointment still to pay (V78): something left to pay, between two sides. 2.18 (FR-400): one
+   * that did not take place after a dobry Pancio settled it — what it settled is owed back.
+   */
   private apptOwing(a: ApptRow): boolean {
-    return a.status === "done" && a.startsAt >= this.dueFrom() && this.apptDue(a) !== 0 && this.apart(a.clientId, a.providerId);
+    return (a.status === "done" || a.status === "not_held") && a.startsAt >= this.dueFrom() && this.apptDue(a) !== 0 && this.apart(a.clientId, a.providerId);
   }
 
   /** A completed ride still to pay (V78): fare and tip, nobody marked it paid or collected, something left. */
@@ -5896,7 +6135,8 @@ export class Engine {
         at,
         serviceId: rides ? null : (item as ApptRow).serviceId,
         amount,
-        tip: item.tip ?? 0,
+        // 2.18 (FR-400): a tip on one that did not take place is not owed either
+        tip: !rides && (item as ApptRow).status === "not_held" ? 0 : (item.tip ?? 0),
         direction: theyOwe ? "in" : "out",
         week: weekOf(at, tz),
         changed: item.settlementId != null
@@ -6020,6 +6260,7 @@ export class Engine {
     if (d) {
       d.online = false;
       d.standbyUntil = null;
+      d.standbyRide = null;
     }
     for (const o of Object.values(this.db.offers))
       if (o.driverId === uid && (o.status === "offered" || o.status === "queued")) this.closeOffer(o, "withdrawn");
@@ -6128,17 +6369,74 @@ export class Engine {
   }
 
   private endRide(r: RideRow, status: "cancelled" | "expired", by: CancelledBy, reason: string | null): void {
+    const before = this.rideState(r);
     r.status = status;
     r.endedAt = this.now;
     r.cancelledBy = by;
     r.cancelReason = reason;
     this.withdrawRideOffers(r.id);
     this.notifyRide(r);
+    this.rideNews(before, r);
+  }
+
+  /** What rideNews compares: the ride before a change. */
+  private rideState(r: RideRow): RideBefore {
+    return { status: r.status, driverId: r.driverId, round: r.round };
+  }
+
+  /**
+   * 2.18 (FR-394, FR-395, RIDE-1, RIDE-2, V132): what happened to a ride, told to the people it affects
+   * (a push and a bell entry). Twin of siosia_ride_news — see there for the rules. Called after the change.
+   */
+  private rideNews(o: RideBefore, n: RideRow): void {
+    const live = o.status === "requested" || o.status === "accepted" || o.status === "arrived" || o.status === "in_progress";
+    const appt = !!n.appointmentId;
+    const p: PushParams = { pickup: n.pickup.label, dropoff: n.dropoff.label, rider: this.nick(n.riderId), driver: this.nick(o.driverId ?? n.driverId) };
+    const to = (uid: string | null, kind: PushKind, extra: PushParams) => {
+      if (uid) this.pushTo(uid, kind, n, { ...p, ...extra });
+    };
+    const reason = n.cancelReason ?? undefined;
+    // RIDE-5 (V137): standby this ride switched on ends when it ends unfinished or loses that driver.
+    if (o.driverId && (n.status === "cancelled" || n.status === "expired" || n.driverId !== o.driverId)) {
+      const d = this.db.drivers[o.driverId];
+      // The ride also put the driver online (the booking start): that ends too, or a heartbeat of an
+      // app still open would turn standby back on as the driver's own.
+      if (d && d.standbyRide === n.id) this.goOffline(o.driverId);
+    }
+    if (n.status === "cancelled" && o.status !== "cancelled" && live) {
+      if (n.cancelledBy === "rider") to(o.driverId, "ride_cancelled", { by: "rider", reason });
+      else if (n.cancelledBy === "driver") {
+        // an appointment's passenger hears appt_ride_failed instead (attachedChanged)
+        if (!appt) to(n.riderId, "ride_cancelled", { by: "driver", reason });
+      }
+      else if (!["appointment_cancelled", "appointment_changed", "user_gone"].includes(n.cancelReason ?? "")) {
+        if (!appt) to(n.riderId, "ride_cancelled", { by: "system", reason });
+        to(o.driverId, "ride_cancelled", { by: "system", reason });
+      }
+    } else if (n.status === "expired" && (o.status === "requested" || o.status === "scheduled")) {
+      if (!appt) to(n.riderId, "ride_expired", { by: "system", ...(o.status === "scheduled" ? { reason: "busy" } : {}) });
+      to(o.driverId, "ride_cancelled", { by: "system", reason: "expired" });
+    } else if (n.status === "requested" && (o.status === "accepted" || o.status === "arrived") && n.round > o.round) {
+      to(n.riderId, "ride_searching", { reason: n.cancelReason === "driver_lost" ? "driver_lost" : "driver" });
+      if (n.cancelReason === "driver_lost") to(o.driverId, "ride_taken_away", { reason: "driver_lost" });
+    } else if (n.status === "requested" && o.status === "scheduled" && o.driverId && !n.driverId) {
+      to(o.driverId, "ride_taken_away", { reason: "busy" });
+    } else if (
+      n.status === "completed" &&
+      o.status === "in_progress" &&
+      (n.cancelledBy === "rider" || n.cancelledBy === "system") &&
+      (n.endedAt ?? this.now) > this.now - 24 * 3600_000 // a backlog ended long ago: quietly
+    ) {
+      // the driver's words name their own phone (reason driver_silent); the rider's name the driver's
+      to(n.driverId, "ride_ended", { by: n.cancelledBy, ...(n.cancelledBy === "system" ? { reason: "driver_silent" } : {}) });
+      if (n.cancelledBy === "system") to(n.riderId, "ride_ended", { by: "system" });
+    }
   }
 
   /** accepted/arrived → requested without this driver; expiry restarts; fare unchanged (FR-051). */
   private redispatch(r: RideRow, reason: string): void {
     const driverId = r.driverId;
+    const before = this.rideState(r);
     this.effects.notify.add(r.riderId);
     if (driverId) {
       this.effects.notify.add(driverId);
@@ -6157,6 +6455,7 @@ export class Engine {
     this.effects.pingDrivers = true;
     this.pushStandby(r);
     this.attachedChanged(r);
+    this.rideNews(before, r);
   }
 
   private notifyRide(r: RideRow): void {

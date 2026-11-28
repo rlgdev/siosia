@@ -38,6 +38,8 @@ export function statusChip(a: AppointmentView, lang: string, t: T): { text: stri
  */
 export function changeChip(a: AppointmentView, t: T): { text: string; kind: ChipKind } | null {
   if (!a.change) return null;
+  // 2.18 (FR-400): "it did not take place" asks its own question
+  if (a.change.kind === "not_held") return a.change.mine ? { text: t("change.chipSent"), kind: "info" } : { text: t("notHeld.chip"), kind: "warn" };
   return a.change.mine ? { text: t("change.chipSent"), kind: "info" } : { text: t("change.chip"), kind: "warn" };
 }
 
@@ -105,14 +107,28 @@ export function kidsLine(a: AppointmentView, lang: string, t: T): string | null 
   return kids.length ? t("appt.withKids", { names: joinNames(kids.map((k) => k.name), lang) }) : null;
 }
 
-/** A room exists once the appointment was accepted (FR-220); it stays readable after the end. */
+/** A room exists once the appointment was accepted (FR-220); it stays readable after the end (2.18: also one that did not take place). */
 export const apptRoom = (a: AppointmentView): `appt:${string}` | null =>
-  a.role === "family" ? null : a.status === "accepted" || a.status === "done" || (a.status === "cancelled" && a.answeredAt !== null) ? `appt:${a.id}` : null;
+  a.role === "family"
+    ? null
+    : a.status === "accepted" || a.status === "done" || a.status === "not_held" || (a.status === "cancelled" && a.answeredAt !== null)
+      ? `appt:${a.id}`
+      : null;
 
-/** Accept the pending change; an overlap seen by the client (the provider's own clash) calls `theirs`. */
-export async function answerChangeOrBusy(api: { answerChange: (id: string, d: "accept" | "decline") => Promise<unknown> }, a: AppointmentView, theirs: () => void) {
+/**
+ * Accept the pending change; an overlap seen by the client (the provider's own clash) calls `theirs`.
+ * 2.18 (FR-404, APT-6): `withId` (feature changeId) names the proposal on screen — the server says
+ * "changed" when another one is pending now.
+ */
+export async function answerChangeOrBusy(
+  api: { answerChange: (id: string, d: "accept" | "decline", changeId?: string) => Promise<unknown> },
+  a: AppointmentView,
+  theirs: () => void,
+  withId = false
+) {
   try {
-    await api.answerChange(a.id, "accept");
+    if (withId && a.change) await api.answerChange(a.id, "accept", a.change.id);
+    else await api.answerChange(a.id, "accept");
   } catch (e) {
     if (e instanceof ServerError && e.code === "overlap" && a.role !== "provider") return theirs();
     throw e;

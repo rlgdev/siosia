@@ -130,7 +130,8 @@ const serviceName = (a: IcsAppointment, l: Lang) => a.service?.name[l] || a.serv
 const isOpen = (a: IcsAppointment) => !a.provider;
 const other = (a: IcsAppointment) => (a.role === "client" ? (a.provider?.nickname ?? "") : a.client.nickname);
 const link = (ctx: IcsContext) => (ctx.siteUrl ? `${bare(ctx.siteUrl).replace(/[?#].*$/, "")}?open=planned` : null);
-const gone = (status: string) => status === "cancelled" || status === "declined" || status === "expired";
+// 2.18 (FR-400): one that did not take place goes off the calendar like a cancelled one
+const gone = (status: string) => status === "cancelled" || status === "declined" || status === "expired" || status === "not_held";
 const icsStatus = (status: string) => (gone(status) ? "CANCELLED" : status === "requested" ? "TENTATIVE" : "CONFIRMED");
 
 /** A series as its one calendar event: the status is the series' own (every date gone → cancelled,

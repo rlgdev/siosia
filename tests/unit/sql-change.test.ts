@@ -225,7 +225,10 @@ describe("one pending change (FR-336, V90)", () => {
     await clearOutbox();
     const w = await withdraw("siosia", a.id);
     expect(w.change).toBeNull();
-    expect(await sent()).toEqual([]);
+    // 2.18 (FR-403, CH-12): the party who was asked hears it was withdrawn
+    expect(await sent()).toEqual(["appt_change_withdrawn>client"]);
+    expect((await outbox()).find((r) => r.kind === "appt_change_withdrawn")!.params).toMatchObject({ who: "Siosia", change: "move" });
+    await clearOutbox();
     expect(await code(withdraw("siosia", a.id))).toBe("illegal_transition");
     expect(await code(answerCh("client", a.id, "accept"))).toBe("illegal_transition");
     await propose("client", a.id, { kind: "move", startsAt: start + 60 * MIN });
@@ -235,14 +238,16 @@ describe("one pending change (FR-336, V90)", () => {
     expect(await sent()).toEqual(["appt_change_declined>client", "appt_change_proposed>siosia"]);
   });
 
-  it("lapses in the sweep, nobody told; cancelling the appointment or deleting a party's profile ends it", async () => {
+  it("lapses in the sweep, its proposer told (2.18, FR-403); cancelling the appointment or deleting a party's profile ends it", async () => {
     const a = await appt(2 * 24 * 60);
     await propose("client", a.id, { kind: "move", startsAt: Number(a.startsAt) + 60 * MIN });
     await h.admin("update public.appointment_changes set expires_at = now() - interval '1 second' where appointment_id = $1", [a.id]);
     await clearOutbox();
     await sweep();
     expect(await changes(a.id)).toEqual(["expired:client"]);
-    expect(await sent()).toEqual([]);
+    expect(await sent()).toEqual(["appt_change_lapsed>client"]);
+    expect((await outbox())[0].params).toMatchObject({ who: "Toria", change: "move" });
+    await clearOutbox();
     expect(await code(answerCh("siosia", a.id, "accept"))).toBe("illegal_transition");
     // an appointment no longer accepted or done (whatever ended it) takes its change along
     await propose("client", a.id, { kind: "move", startsAt: Number(a.startsAt) + 60 * MIN });
@@ -774,7 +779,9 @@ describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
     expect(row.summary_sent).toBe(true);
     expect(await ride(there.id)).toMatchObject({ status: "cancelled", cancelled_by: "system", cancel_reason: "appointment_changed" });
     expect(await sent()).toEqual([
-      "appt_change_accepted>client", "appt_summary>client", "appt_summary>fam", "appt_summary>siosia", "booking_cancelled>driver"
+      "appt_change_accepted>client", "appt_summary>client", "appt_summary>fam", "appt_summary>siosia", "booking_cancelled>driver",
+      // 2.18 (FR-402, APT-3): the passenger is told too
+      "ride_cancelled>client"
     ]);
     expect((await outbox()).find((r) => r.kind === "appt_summary")!.params).toMatchObject({ minutes: 120, total: 80, corrected: false });
     // the summary once: the sweep sends none again
@@ -839,12 +846,13 @@ describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
     await h.admin("update public.appointment_changes set expires_at = now() - interval '1 second' where appointment_id = $1", [b.id]);
     await sweep();
     expect(await changes(b.id)).toEqual(["expired:client"]);
-    // under way, moved ahead: the booking lead before the new start (never the start already past)
+    // under way, moved ahead: the booking lead before the new start (never the start already past) —
+    // 2.18 (FR-401, APT-2): at the booked end at the latest
     const c = await appt(3 * 24 * 60);
     await shift(c.id, -30);
     const next = Date.now() + 2 * DAY;
     const v = await propose("client", c.id, { kind: "move", startsAt: next });
-    expect(Math.abs(Number((v.change as Json).expiresAt) - (next - 30 * MIN))).toBeLessThan(1000);
+    expect(Math.abs(Number((v.change as Json).expiresAt) - Number(v.endsAt))).toBeLessThan(1000);
     await sweep();
     expect(await changes(c.id)).toEqual(["proposed:client"]);
   });

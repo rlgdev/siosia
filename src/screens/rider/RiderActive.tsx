@@ -7,11 +7,12 @@ import { DriverIcon } from "../../components/ProfileIcon";
 import { useEffect, useState } from "react";
 import { Confirm, Money, RatingBadge, Sheet, fmtMin } from "../../components/ui";
 import { haversineM } from "../../core/geo";
-import { riderCanCancel } from "../../core/lifecycle";
-import type { RideView } from "../../core/types";
+import { riderCanCancel, riderEndAt } from "../../core/lifecycle";
+import { hasFeature, type RideView } from "../../core/types";
 import { useI18n } from "../../i18n";
 import { navigationUrl } from "../../services/device";
 import type { LiveRoute, RiderRuntime } from "../../state/runtime";
+import { useApp, useStore } from "../../state/store";
 
 interface Props {
   ride: RideView;
@@ -20,11 +21,16 @@ interface Props {
   busy: boolean;
   error: string | null;
   onCancel: () => void;
+  /** 2.18 (FR-395, feature riderEnd): End ride — Complete was never pressed. */
+  onEnd?: () => void;
 }
 
-export function RiderActive({ ride, rt, route, busy, error, onCancel }: Props) {
+export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd }: Props) {
   const { t } = useI18n();
+  const app = useApp();
+  const store = useStore();
   const [confirm, setConfirm] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -40,6 +46,9 @@ export function RiderActive({ ride, rt, route, busy, error, onCancel }: Props) {
   const paused = rt.driverPresent === false;
   // §12: with sharing off the driver goes to the fixed pin, so tell a rider who walked away.
   const awayM = !rt.sharingOn && rt.fix && status !== "in_progress" ? Math.round(haversineM(rt.fix, ride.pickup)) : 0;
+  // 2.18 (FR-395, RIDE-2): in progress for max(3 × estimate, 60 min) — the rider may end it (server clock).
+  const endAt = riderEndAt(ride);
+  const canEnd = !!onEnd && endAt !== null && hasFeature(app.deployment, "riderEnd") && store.serverNow() >= endAt;
   return (
     <Sheet>
       <p className="status-line" role="status" aria-live="polite" data-testid="ride-status">
@@ -114,6 +123,24 @@ export function RiderActive({ ride, rt, route, busy, error, onCancel }: Props) {
           </button>
         )}
       </div>
+      {canEnd && (
+        <div className="stack" data-testid="rider-end">
+          <p className="hint">{t("active.endHint")}</p>
+          <button type="button" className="btn btn-secondary btn-block" disabled={busy} onClick={() => setConfirmEnd(true)} data-testid="rider-end-ride">
+            {t("active.endRide")}
+          </button>
+        </div>
+      )}
+      <Confirm
+        open={confirmEnd}
+        message={t("active.endConfirm")}
+        confirmLabel={t("active.endRide")}
+        onCancel={() => setConfirmEnd(false)}
+        onConfirm={() => {
+          setConfirmEnd(false);
+          onEnd?.();
+        }}
+      />
       <Confirm
         open={confirm}
         danger

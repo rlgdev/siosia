@@ -4,6 +4,7 @@
 import { AppHint, PushPrompt } from "../../components/AppInstall";
 import { InfoTip } from "../../components/InfoTip";
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { MapView, type MapMarker } from "../../components/MapView";
 import { Money, Notice, Sheet, TopBar, useBusy } from "../../components/ui";
 import type { DriverCancelReason, Earnings, LatLng, RideView } from "../../core/types";
@@ -27,6 +28,13 @@ export function driverEndedNotice(t: Translate, r: RideView): string | null {
   // Cancelling an appointment also ends its rides, even one already under way to the pickup.
   if (r.cancelReason === "appointment_cancelled") return t("trip.appointmentCancelled");
   if (r.cancelReason === "appointment_changed") return t("trip.appointmentChanged"); // 2.14
+  return null;
+}
+
+/** 2.18 (FR-394): what the driver is told when a ride left them without a cancel (null: nothing to say). */
+export function driverLostNotice(t: Translate, r: RideView): string | null {
+  if (r.status === "completed" && r.cancelReason === "rider_ended") return t("trip.riderEnded");
+  if (r.status === "completed" && r.cancelReason === "driver_silent") return t("trip.autoEnded");
   return null;
 }
 
@@ -61,8 +69,8 @@ function DriverMain() {
       setWatched(rideId);
       setEnded(null);
       setNotice(null);
-    }
-  }, [rideId]);
+    } else setError(null); // a trip's error (a step the ride's end overtook) is not D1's
+  }, [rideId, setError]);
   useEffect(() => {
     if (rideId || !watched) return;
     const id = watched;
@@ -70,8 +78,11 @@ function DriverMain() {
     api
       .getRide(id)
       .then((r) => {
-        if (r.status === "completed" && r.role === "driver") setEnded(r);
-        else {
+        if (r.status === "completed" && r.role === "driver") {
+          setEnded(r);
+          const n = driverLostNotice(t, r);
+          if (n) setNotice(n);
+        } else {
           const n = driverEndedNotice(t, r);
           if (n) setNotice(n);
         }
@@ -86,12 +97,9 @@ function DriverMain() {
   }, [ride, ended, pending]);
   const summary = !ride && ended?.status === "completed" ? ended : null;
 
-  // A new offer must be visible: close every open panel, those under the top one too (review of 2.17:
-  // History → a ride → its chat left History over the card and its countdown).
-  const offerKey = offer?.id ?? null;
-  useEffect(() => {
-    if (offerKey && store.get().panel) store.closeAllPanels();
-  }, [offerKey, store]);
+  // 2.18 (RIDE-4, FR-398): a new offer no longer closes the open panels — the card is on the page
+  // itself, over every panel (below), so a draft or a half-filled sheet under it is kept. Accepting it
+  // closes them (decide): the trip it starts is the screen under them.
 
   // Today's earnings on D1 (FR-027), refreshed after each trip.
   useEffect(() => {
@@ -137,25 +145,44 @@ function DriverMain() {
     (decision: "accept" | "decline" | "timeout") =>
       run(async () => {
         if (!offer) return;
+        let accepted = false;
         try {
           await api.decideOffer(offer.id, decision);
+          accepted = decision === "accept";
         } catch (e) {
           if (e instanceof ServerError && (e.code === "taken" || e.code === "offer_expired")) setToast(t(e.code === "taken" ? "offer.taken" : "offer.expired"));
           else throw e;
         } finally {
           await store.refresh();
         }
+        // The trip is on Drive itself: a panel left open (History, a chat) would cover it.
+        if (accepted && store.get().panel) store.closeAllPanels();
       }),
     [offer, api, store, run, t]
   );
   const onTimeout = useCallback(() => void decide("timeout"), [decide]);
 
+  // 2.18: a Complete that lands after the rider's End ride or the system's end (illegal_transition)
+  // is no error — the ride is over either way; the refresh shows its summary and the notice. Nor is a
+  // step whose ride the refresh shows gone (the rider cancelled meanwhile): D1 shows that ride's notice,
+  // never the trip's error (it is decided here, after the refresh, so nothing sets it again later).
   const advance = (to: "arrived" | "in_progress" | "completed") =>
     run(async () => {
       if (!ride) return;
-      await api.advance(ride.id, to, to === "completed" ? rt.tripKm : undefined);
-      if (to === "completed") clearTripKm(ride.id);
+      const id = ride.id;
+      let failed: unknown = null;
+      try {
+        await api.advance(id, to, to === "completed" ? rt.tripKm : undefined);
+        if (to === "completed") clearTripKm(id);
+      } catch (e) {
+        if (to === "completed" && e instanceof ServerError && e.code === "illegal_transition") clearTripKm(id);
+        else failed = e;
+      }
       await store.refresh();
+      if (failed) {
+        if (failed instanceof ServerError && store.get().my?.ride?.id !== id) return;
+        throw failed;
+      }
     });
 
   const cancel = (reason: DriverCancelReason) =>
@@ -240,6 +267,22 @@ function DriverMain() {
           </button>
         </div>
         {rt.autoOffline && !rt.online && <Notice kind="warn">{t("driver.autoOffline")}</Notice>}
+        {/* 2.18 (RIDE-5, FR-397): standby still on while offline (a booked ride switched it on, or the
+            app went quiet) — its notifications can be stopped without going online first. */}
+        {!rt.online && !!my?.standby && !rt.resuming && (
+          <div className="pending-row" data-testid="standby-row">
+            <span className="muted small">{t("driver.standbyOn", { h: dep.standbyHours })}</span>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => void run(async () => rt.goOffline())}
+              data-testid="stop-standby"
+            >
+              {t("driver.stopStandby")}
+            </button>
+          </div>
+        )}
         {(rt.geoStatus === "denied" || (error && !rt.online && error === t("err.not_online"))) && <Notice kind="warn">{t("geo.driverNeeds")}</Notice>}
         {error && error !== t("err.not_online") && <p className="form-error" role="alert">{error}</p>}
         {rt.online && !rt.fix && <p className="hint">{t("geo.waiting")}</p>}
@@ -316,18 +359,22 @@ function DriverMain() {
         label={t("home.drive")}
       />
       {sheet}
-      {offer && (
-        <OfferCard
-          offer={offer}
-          queued={my?.queuedOffers ?? 0}
-          offerS={dep.timers.offerS}
-          from={me}
-          busy={busy}
-          onAccept={() => void decide("accept")}
-          onDecline={() => void decide("decline")}
-          onTimeout={onTimeout}
-        />
-      )}
+      {/* 2.18 (RIDE-4, FR-398): the card lives over everything on screen — a panel opened while it is up
+          (the bell, a chat) never covers it (the screen is its own layer, under every panel). */}
+      {offer &&
+        createPortal(
+          <OfferCard
+            offer={offer}
+            queued={my?.queuedOffers ?? 0}
+            offerS={dep.timers.offerS}
+            from={me}
+            busy={busy}
+            onAccept={() => void decide("accept")}
+            onDecline={() => void decide("decline")}
+            onTimeout={onTimeout}
+          />,
+          document.body
+        )}
       {toast && (
         <div className="toast" role="status" data-testid="toast">
           {toast}

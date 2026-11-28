@@ -55,8 +55,15 @@ export function OfferCard({ offer, queued, offerS, from, busy, onAccept, onDecli
   const min = toPickup?.min ?? (offer.driverDistanceKm / 30) * 60;
   const pct = Math.max(0, Math.min(100, (left / offerS) * 100));
 
+  // 2.18 (RIDE-4): the card sits outside any open panel (role=dialog, aria-modal): focus moves to it
+  // with each new offer, so VoiceOver reaches Accept / Decline before the countdown ends.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.focus({ preventScroll: true });
+  }, [offer.id]);
+
   return (
-    <div className="offer" role="alertdialog" aria-label={t("offer.title")} data-testid="offer-card">
+    <div ref={box} tabIndex={-1} className="offer" role="alertdialog" aria-modal="true" aria-label={t("offer.title")} data-testid="offer-card">
       <div className="offer-head">
         <h2>{t("offer.title")}</h2>
         <span className="countdown" aria-label={`${left} s`} style={{ ["--pct" as string]: `${pct}%` }}>

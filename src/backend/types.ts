@@ -174,6 +174,12 @@ export interface Backend {
    * is told once ("{driver} set off"). Idempotent; a no-op outside status accepted.
    */
   depart(rideId: string): Promise<RideView>;
+  /**
+   * 2.18 (FR-395, RIDE-2, feature riderEnd): the rider ends a ride still in progress once it has run
+   * max(3 × the estimate, 60 min) (riderEndAt) — the driver forgot Complete. Errors: not_found,
+   * illegal_transition (not in progress), too_early.
+   */
+  riderEnd(rideId: string): Promise<RideView>;
 
   markPaid(rideId: string): Promise<void>;
   /** 2.16 (FR-372, feature paidUndo): the rider takes "Mark as paid" back within 24 h. */
@@ -296,8 +302,13 @@ export interface Backend {
    * answers; a counter-proposal replaces the pending one.
    */
   proposeChange(appointmentId: string, input: ChangeInput): Promise<AppointmentView>;
-  /** 2.14: the other party accepts (the appointment, its rides and its price follow) or declines. */
-  answerChange(appointmentId: string, decision: "accept" | "decline"): Promise<AppointmentView>;
+  /**
+   * 2.14: the other party accepts (the appointment, its rides and its price follow) or declines.
+   * 2.18 (FR-404, APT-6, feature changeId): `changeId` = the proposal on screen; another one pending →
+   * "changed" (reload and look again). Left out: the pending one, whichever (a database before 2.18).
+   * 2.18 (FR-400, feature notHeld): accepting kind "not_held" makes the appointment not_held.
+   */
+  answerChange(appointmentId: string, decision: "accept" | "decline", changeId?: string): Promise<AppointmentView>;
   /** 2.14: the proposer takes the pending change back. */
   withdrawChange(appointmentId: string): Promise<AppointmentView>;
   /** One week's spent and earned (`week` = any day "YYYY-MM-DD", null = this week). */
