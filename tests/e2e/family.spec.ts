@@ -275,12 +275,21 @@ test("2.16: two weeks unpaid → settle the first → the second stays due on bo
     await expect(roman.getByTestId("planned-appointment").getByTestId("appt-chip")).toHaveText("Confirmed", { timeout: 10_000 });
     await roman.getByTestId("page-back").click();
   };
-  const first = Math.ceil((Date.now() + 31 * 60_000) / 900_000) * 900_000;
+  // (2.19: away from a week's end whatever day the run is — the next Tuesday noon, local; on a Saturday
+  // the second date landed on a Sunday evening and "this week" was already the next one)
+  const tuesday = (await roman.evaluate(() => {
+    const d = new Date(Date.now() + 24 * 3600_000);
+    while (d.getDay() !== 2) d.setDate(d.getDate() + 1);
+    d.setHours(12, 0, 0, 0);
+    return d.getTime();
+  })) as number;
+  await roman.clock.fastForward(tuesday - 2 * 3600_000 - (await roman.evaluate(() => Date.now())));
+  const first = tuesday;
   await book(first);
-  await roman.clock.fastForward(first + 4 * 3600_000 - Date.now());
+  await roman.clock.fastForward(first + 4 * 3600_000 - (await roman.evaluate(() => Date.now())));
   const second = first + 8 * 24 * 3600_000;
   await book(second);
-  await roman.clock.fastForward(second + 4 * 3600_000 - Date.now());
+  await roman.clock.fastForward(second + 4 * 3600_000 - (await roman.evaluate(() => Date.now())));
 
   // The report of this week: 240 to settle, 120 of it this week.
   await roman.getByTestId("start-history").click();
