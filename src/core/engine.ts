@@ -18,6 +18,7 @@ import { haversineKm, isValidLatLng } from "./geo";
 import { isActive } from "./lifecycle";
 import { summarizeRatings } from "./rating";
 import { addDays, addWeeksWallClock, localDate, localMidnight, weekOf } from "./time";
+import { cents, priceFor, round2 } from "./money";
 import {
   ServerError,
   type AppointmentStatus,
@@ -33,8 +34,11 @@ import {
   type ChangePickup,
   type ChangeView,
   type ChatMessage,
+  type ContractApplied,
   type ContractInput,
+  type ContractPreview,
   type ContractRate,
+  type FamilyPreview,
   type ContractStatus,
   type ContractView,
   type CostSummary,
@@ -44,6 +48,10 @@ import {
   type ReportLine,
   type ReportSide,
   type DueLine,
+  type DueItem,
+  type ItemPay,
+  type SettledItem,
+  type SettleResult,
   type SettlementView,
   type WeeklyReport,
   type ChatRoom,
@@ -214,6 +222,10 @@ export interface RideRow {
   settledAt?: number | null;
   settlementId?: string | null;
   settledAmount?: number | null;
+  /** 2.16 (FR-372): when the rider marked it paid (they may take it back for 24 h). */
+  paidAt?: number | null;
+  /** Review of 2.16 (FR-372): when the rider took "paid" back — once per ride. */
+  unpaidAt?: number | null;
 }
 
 /** 2.0: an appointment (one occurrence of a series, or a single one). */
@@ -454,6 +466,8 @@ export interface ContractRow {
   answeredAt: number | null;
   endedAt: number | null;
   endedBy: string | null;
+  /** 2.16 (FR-377): the last "Apply to past appointments" that changed something (Supabase: applied_*). */
+  applied?: { at: number; from: string; by: string; items: { id: string; before: number; after: number }[] } | null;
 }
 
 export interface DbState {
@@ -505,6 +519,8 @@ export interface DbState {
   notifications?: NotificationRow[];
   /** 2.11 (FR-322–324): reminders to pay and dobry Pancios (Supabase: settlements). */
   settlements?: SettlementRow[];
+  /** 2.16 (FR-366): what each dobry Pancio settled, item by item (Supabase: settlement_items). */
+  settlementItems?: SettlementItemRow[];
   /** 2.14 (FR-334–337): change proposals (Supabase: appointment_changes). */
   changes?: Record<string, ChangeRow>;
 }
@@ -528,6 +544,20 @@ export interface SettlementRow {
   comment: string | null;
   commentBy: string | null;
   commentAt: number | null;
+  /** 2.16 (FR-366): a dobry Pancio's period — the oldest item covered and the chosen day (null =
+   *  everything; a reminder: the day it named) — and the two ways before netting. */
+  periodFrom?: string | null;
+  periodTo?: string | null;
+  amountIn?: number | null;
+  amountOut?: number | null;
+}
+
+/** 2.16 (FR-366): one item a dobry Pancio settled and the amount settled then, signed as the settlement's (Supabase: settlement_items). */
+export interface SettlementItemRow {
+  settlementId: string;
+  appointmentId: string | null;
+  rideId: string | null;
+  amount: number;
 }
 
 /** 2.11: one unpaid appointment or ride, seen from my side (V78). */
@@ -706,18 +736,10 @@ const SETTLE_LIST_MS = 90 * 86_400_000;
 const SETTLE_LIST = 10;
 const COMMENT_MAX = 280;
 const COMMENT_MS = 30 * 86_400_000;
-/** Money to the cent (twin of round(x::numeric, 2)). */
-const round2 = (x: number) => Math.round(x * 100) / 100;
-/**
- * 2.15 (V104): whole cents as Postgres' numeric round(x, 2) gives them — on the number's decimal
- * digits (119.995 → 12000, not the binary 119.99499… → 11999), half away from zero (−0.005 → −1).
- */
-export const cents = (x: number): number => {
-  const a = Math.abs(x);
-  const s = String(a);
-  const c = s.includes("e") ? Math.round(a * 100) : Math.round(Number(`${s}e2`));
-  return x < 0 ? -c : c;
-};
+/** 2.16 (FR-372): the rider's "Mark as paid" may be taken back this long after pressing it. */
+const PAID_UNDO_MS = 24 * 3600_000;
+/** 2.16 (PAY-13, V112): money to the cent and prices per hour exactly as round(x::numeric, 2) (money.ts). */
+export { cents };
 /** 2.9 (V74): a tip is 1–1000 after an appointment (within 7 days of its end), 1–500 after a ride. */
 const TIP_APPT_MAX = 1000;
 const TIP_RIDE_MAX = 500;
@@ -960,8 +982,10 @@ export class Engine {
       if (c.providerId === old) c.providerId = uid;
       if (c.proposedBy === old) c.proposedBy = uid;
       if (c.endedBy === old) c.endedBy = uid;
+      if (c.applied?.by === old) c.applied.by = uid; // 2.16
     }
     // 2.11: the settlements follow the account (a person's side is keyed by the user without a master)
+    // (2.16: settlementItems name appointments and rides, never a person — nothing to move)
     for (const s of this.db.settlements ?? []) {
       if (s.byUser === old) s.byUser = uid;
       if (s.withUser === old) s.withUser = uid;
@@ -1038,6 +1062,8 @@ export class Engine {
       anonymous: false,
       signInRequired: false,
       mergedInto: into,
+      // 2.16 (FR-380, FAM-3): whose account this sign-in now leads to
+      mergedName: into && u?.mergedInto ? this.db.users[u.mergedInto]?.nickname || null : null,
       publicId: u && !u.deleted ? this.publicIdOf(uid) : null,
       sandbox: this.sandboxOf(uid)
     };
@@ -1217,6 +1243,7 @@ export class Engine {
       if (c.providerId === from) c.providerId = into;
       if (c.proposedBy === from) c.proposedBy = into;
       if (c.endedBy === from) c.endedBy = into;
+      if (c.applied?.by === from) c.applied.by = into; // 2.16
     }
     for (const i of Object.values(this.db.memberInvites ?? {})) {
       if (i.fromUser === from) i.fromUser = into;
@@ -1263,6 +1290,8 @@ export class Engine {
       if (old.has(s.fromParty)) s.fromParty = key;
       if (old.has(s.toParty)) s.toParty = key;
     }
+    // 2.16 (FR-374, PAY-8): `into` took `from`'s family seat — the person's history goes with the side
+    this.followSide(key, into);
     if (this.db.vehicles[from]) {
       if (!this.db.vehicles[into]) this.db.vehicles[into] = this.db.vehicles[from];
       delete this.db.vehicles[from];
@@ -1479,6 +1508,7 @@ export class Engine {
       .filter((a) => (a.clientId === uid || a.providerId === uid) && (a.status === "requested" || a.status === "accepted"))
       .sort((x, y) => x.startsAt - y.startsAt);
     for (const a of upcoming) {
+      if (a.status === "requested") this.detachKids(a); // 2.16 (SEC-4)
       a.status = "cancelled";
       a.endedAt = this.now;
       a.cancelledBy = "system";
@@ -2043,10 +2073,37 @@ export class Engine {
 
   // ---------- after the ride ----------
 
+  /** The rider marks the fare paid (§5); 2.16 (FR-372, PAY-5): the driver is told, once. */
   markPaid(uid: string, rideId: string): void {
     const r = this.afterRide(uid, rideId);
     if (r.riderId !== uid) throw new ServerError("forbidden");
-    r.paid = true;
+    if (!r.paid) {
+      r.paid = true;
+      r.paidAt = this.now;
+      if (r.driverId) this.pushTo(r.driverId, "ride_paid", r, { sender: this.nick(uid), total: this.rideAmount(r), currency: r.currency, pickup: r.pickup.label });
+    }
+    this.notifyRide(r);
+  }
+
+  /**
+   * 2.16 (FR-372, PAY-5, feature paidUndo): the rider takes "Mark as paid" back within 24 h of
+   * pressing it — the fare is due again and the driver is told. Review of 2.16: only while it can be
+   * marked paid again (the after-ride window, 24 h from the end), and once per ride (no toggling
+   * that pushes to the driver each time).
+   */
+  unmarkPaid(uid: string, rideId: string): void {
+    this.requireUser(uid);
+    const r = this.db.rides[rideId];
+    if (!r || (r.riderId !== uid && r.driverId !== uid)) throw new ServerError("not_found");
+    if (r.riderId !== uid) throw new ServerError("forbidden");
+    if (r.status !== "completed" || !r.paid) throw new ServerError("illegal_transition");
+    if (r.paidAt == null || this.now >= r.paidAt + PAID_UNDO_MS) throw new ServerError("window_closed");
+    if (r.endedAt !== null && this.now > r.endedAt + SERVER.afterRideWindowS * 1000) throw new ServerError("window_closed");
+    if (r.unpaidAt != null) throw new ServerError("illegal_transition");
+    r.paid = false;
+    r.paidAt = null;
+    r.unpaidAt = this.now;
+    if (r.driverId) this.pushTo(r.driverId, "ride_unpaid", r, { sender: this.nick(uid), total: this.rideAmount(r), currency: r.currency, pickup: r.pickup.label });
     this.notifyRide(r);
   }
 
@@ -2496,7 +2553,7 @@ export class Engine {
     const p = e && !a.customPrice ? this.priceFor(e, a.clientId, uid, a.durationMin) : null;
     if (p?.contractId) {
       for (const o of a.seriesId ? this.occurrences(a.seriesId) : [a])
-        if (o.providerId === uid && o.status === "accepted") Object.assign(o, { rate: p.rate, contractId: p.contractId, price: round2((p.rate! * o.durationMin) / 60) });
+        if (o.providerId === uid && o.status === "accepted") Object.assign(o, { rate: p.rate, contractId: p.contractId, price: priceFor(p.rate!, o.durationMin) });
       if (a.seriesId) this.db.series![a.seriesId].price = p.price;
     }
     this.notifyMembers();
@@ -2515,6 +2572,7 @@ export class Engine {
         a.status = "declined";
         a.answeredAt = this.now;
         a.endedAt = this.now;
+        this.detachKids(a);
         this.pushAppt(a.clientId, "appt_declined", a, {});
       }
     } else {
@@ -2529,6 +2587,7 @@ export class Engine {
         } else {
           o.status = "declined";
           o.endedAt = this.now;
+          this.detachKids(o);
           if (decision === "accept") declined.push(o.startsAt);
         }
       }
@@ -2557,6 +2616,8 @@ export class Engine {
     }
     const why = String(reason ?? "").trim().slice(0, 60) || null;
     for (const x of targets) {
+      // 2.16 (FR-379, SEC-4): a request withdrawn before anyone accepted it lets go of its kids
+      if (x.status === "requested") this.detachKids(x);
       x.status = "cancelled";
       x.endedAt = this.now;
       x.cancelledBy = who;
@@ -2820,6 +2881,15 @@ export class Engine {
   }
 
   /** The kids attached to an appointment (a removed kid is gone from it). */
+  /**
+   * 2.16 (FR-379, SEC-4): a request declined, withdrawn (cancelled before anyone accepted it) or
+   * expired lets go of its kids — its provider (or a candidate) loses sight of them at once (twin of
+   * the trigger siosia_appt_kids_detach).
+   */
+  private detachKids(a: ApptRow): void {
+    if (this.db.appointmentKids?.[a.id]) delete this.db.appointmentKids[a.id];
+  }
+
   private kidsIn(appointmentId: string): KidRow[] {
     return (this.db.appointmentKids?.[appointmentId] ?? []).map((id) => this.db.kids?.[id]).filter((k): k is KidRow => !!k);
   }
@@ -3490,6 +3560,7 @@ export class Engine {
         if (a.status === "requested") {
           a.status = "expired";
           a.endedAt = this.now;
+          this.detachKids(a);
           this.notifyAppt(a);
         }
       s.status = "expired";
@@ -3501,6 +3572,7 @@ export class Engine {
       if (a.status === "requested" && !a.seriesId && a.startsAt <= this.now) {
         a.status = "expired";
         a.endedAt = this.now;
+        this.detachKids(a);
         this.notifyAppt(a);
         this.pushAppt(a.clientId, "appt_expired", a, a.providerId === null ? { open: true } : {});
         if (a.providerId === null) this.notifyMembers();
@@ -3702,6 +3774,8 @@ export class Engine {
       // 2.9 (FR-314): the tip — the parties and their families see it.
       tip: !candidate && a.tip != null ? { amount: a.tip, by: this.nick(a.tipBy ?? null), at: a.tipAt ?? a.endedAt ?? a.startsAt, mine: a.tipBy === viewer } : null,
       family: family ? { side: kinSide, member: this.nick(kinSide === "client" ? a.clientId : a.providerId) } : null,
+      // 2.16 (FR-369): to pay / settled on — for the parties and their families, when there is one
+      ...(!candidate && a.status === "done" && this.payMark(a) ? { pay: this.payMark(a) } : {}),
       series: s
         ? {
             id: s.id,
@@ -3816,39 +3890,160 @@ export class Engine {
       this.effects.notify.add(uid);
       return this.family(uid);
     }
-    const mine = this.familyOf(uid);
-    if (mine === inv.familyId) throw new ServerError("in_family");
-    if (mine && this.familyPeople(mine).length > 1) throw new ServerError("in_family");
+    const mine = this.joinable(uid, inv.familyId);
     const people = this.familyPeople(inv.familyId);
-    if (people.length >= FAMILY_MAX) throw new ServerError("family_full");
+    const before = this.partyOf(uid);
+    // My family of one merges in (FR-251): its contracts come along unless the new family already has
+    // one with that provider; a contract with someone of the new family ends (no contract within a
+    // family); a contract the new family has with me as its provider ends. 2.16 (FR-375, PAY-7,
+    // FAM-2): the other side of each is told (contract_closed).
+    const names = people.map((m) => this.nick(m)).filter(Boolean).join(", ");
+    for (const { c, to, reason } of this.joinEnds(uid, inv.familyId)) {
+      const was = c.status;
+      this.closeContract(c, was === "active" ? "ended" : "withdrawn", null);
+      for (const m of to) this.pushPlain(m, "contract_closed", { sender: this.nick(uid), reason, family: names, ...(was === "proposed" ? { proposal: true } : {}) });
+      this.notifyContract(c);
+    }
     if (mine) {
-      // My family of one merges in (FR-251): its contracts come along unless the new family already
-      // has one with that provider; a contract with someone of the new family ends (no contract within a family).
-      for (const c of Object.values(this.db.contracts ?? {})) {
-        if (c.familyId !== mine) continue;
-        const clash =
-          people.some((p) => this.samePerson(p, c.providerId)) ||
-          Object.values(this.db.contracts ?? {}).some(
-            (x) => x.familyId === inv.familyId && this.samePerson(x.providerId, c.providerId) && (x.status === "active" || x.status === "proposed")
-          );
-        if (clash && (c.status === "active" || c.status === "proposed")) this.closeContract(c, c.status === "active" ? "ended" : "withdrawn", null);
-        c.familyId = inv.familyId;
-      }
+      for (const c of Object.values(this.db.contracts ?? {})) if (c.familyId === mine) c.familyId = inv.familyId;
       for (const i of this.db.familyInvites ?? []) if (i.familyId === mine && i.status === "pending") i.status = "withdrawn";
       delete this.db.families![mine];
     }
-    // I join: a contract the new family has with me as its provider ends.
-    for (const c of Object.values(this.db.contracts ?? {}))
-      if (c.familyId === inv.familyId && this.samePerson(c.providerId, uid) && (c.status === "active" || c.status === "proposed"))
-        this.closeContract(c, c.status === "active" ? "ended" : "withdrawn", null);
     (this.db.familyMembers ??= {})[uid] = { familyId: inv.familyId, joinedAt: this.now };
     inv.status = "joined";
     inv.answeredAt = this.now;
     // Other invitations to me lapse: I am in a family now.
     for (const i of this.db.familyInvites ?? []) if (this.samePerson(i.toUser, uid) && i.status === "pending") i.status = "declined";
     for (const m of people) this.pushPlain(m, "family_joined", { sender: this.nick(uid) });
+    this.followSide(before, uid);
     this.notifyHousehold(uid);
     return this.family(uid);
+  }
+
+  /** Whether I may join that family (in_family / family_full); my own family (of one), if any. */
+  private joinable(uid: string, familyId: string): string | null {
+    const mine = this.familyOf(uid);
+    if (mine === familyId) throw new ServerError("in_family");
+    if (mine && this.familyPeople(mine).length > 1) throw new ServerError("in_family");
+    if (this.familyPeople(familyId).length >= FAMILY_MAX) throw new ServerError("family_full");
+    return mine;
+  }
+
+  /**
+   * 2.16 (FR-375): the contracts my joining that family ends or withdraws, and whom each is told —
+   * my family of one's contract with someone in that family or with a provider that family already
+   * has a contract with (reason "joined": the provider is told), and that family's contract with me
+   * as its provider ("joined_you": the family is told). Twin of siosia_join_ends.
+   */
+  private joinEnds(uid: string, familyId: string): { c: ContractRow; to: string[]; reason: "joined" | "joined_you" }[] {
+    const mine = this.familyOf(uid);
+    const people = this.familyPeople(familyId);
+    const live = (c: ContractRow) => c.status === "active" || c.status === "proposed";
+    const all = Object.values(this.db.contracts ?? {}).sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1));
+    const out: { c: ContractRow; to: string[]; reason: "joined" | "joined_you" }[] = [];
+    if (mine && mine !== familyId)
+      for (const c of all)
+        if (
+          c.familyId === mine &&
+          live(c) &&
+          (people.some((p) => this.samePerson(p, c.providerId)) || all.some((x) => x.familyId === familyId && this.samePerson(x.providerId, c.providerId) && live(x)))
+        )
+          out.push({ c, to: this.personAccounts(c.providerId), reason: "joined" });
+    for (const c of all) if (c.familyId === familyId && this.samePerson(c.providerId, uid) && live(c)) out.push({ c, to: people, reason: "joined_you" });
+    return out;
+  }
+
+  /**
+   * 2.16 (FR-375, PAY-7, FAM-2, feature familyPreview): what joining that family (an invitation to
+   * me) or, with null, leaving mine means, before it is done — the family, what is still to settle
+   * between my side and it (it becomes work inside the family), and the contracts that end. The same
+   * errors as the action. Twin of siosia_family_preview.
+   */
+  familyPreview(uid: string, inviteId: string | null): FamilyPreview {
+    this.requireUser(uid);
+    this.sweep();
+    const currency = this.cfg.tariff.currency;
+    const live = (c: ContractRow) => c.status === "active" || c.status === "proposed";
+    const order = (x: ContractRow, y: ContractRow) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1);
+    if (inviteId === null) {
+      const fid = this.familyOf(uid);
+      if (!fid) throw new ServerError("not_found");
+      const people = this.familyPeople(fid);
+      const ends =
+        people.length > 1
+          ? []
+          : Object.values(this.db.contracts ?? {})
+              .filter((c) => c.familyId === fid && live(c))
+              .sort(order)
+              .map((c) => ({ id: c.id, with: this.nick(c.providerId) || "Deleted user", status: c.status as "active" | "proposed" }));
+      // Review of 2.16: what leaving turns into money — the work between me and those who stay
+      // (inside the family until now) is owed between two sides once I am out (my view).
+      const left = this.leaveOwing(uid, fid);
+      return { action: "leave", family: people.map((m) => this.nick(m)), due: left.length ? { net: this.shownNet(left), count: left.length } : null, ends, currency };
+    }
+    const inv = (this.db.familyInvites ?? []).find((i) => i.id === inviteId && this.samePerson(i.toUser, uid));
+    if (!inv) throw new ServerError("not_found");
+    if (inv.status !== "pending" || !this.db.families?.[inv.familyId]) throw new ServerError("illegal_transition");
+    this.joinable(uid, inv.familyId);
+    const people = this.familyPeople(inv.familyId);
+    const names = people.map((m) => this.nick(m)).filter(Boolean).join(", ") || "Deleted user";
+    const items = this.owingWith(uid, `f:${inv.familyId}`);
+    return {
+      action: "join",
+      family: people.map((m) => this.nick(m)),
+      due: items.length ? { net: this.shownNet(items), count: items.length } : null,
+      ends: this.joinEnds(uid, inv.familyId).map(({ c, reason }) => ({
+        id: c.id,
+        with: reason === "joined" ? this.nick(c.providerId) || "Deleted user" : names,
+        status: c.status as "active" | "proposed"
+      })),
+      currency
+    };
+  }
+
+  /**
+   * Review of 2.16 (FR-375, PAY-7): what would be owed between me and my family once I leave it — the
+   * done appointments and completed rides between my phones and those of the members who stay, with
+   * what of each is left to pay (as owingWith has it once we are two sides; above 0 in `amount`,
+   * theyOwe: they would owe me). Empty when nobody stays. Twin of the leave branch of
+   * siosia_family_preview.
+   */
+  private leaveOwing(uid: string, fid: string): Owing[] {
+    const mine = new Set(this.personAccounts(uid));
+    const stay = new Set(this.familyPeople(fid).flatMap((m) => this.personAccounts(m)).filter((m) => !mine.has(m)));
+    const live = (u: string | null): u is string => !!u && !!this.db.users[u] && !this.db.users[u].deleted && this.sameRealm(uid, u);
+    const out: Owing[] = [];
+    const add = (debtor: string, creditor: string, item: Owing["item"], rides: boolean, amount: number, at: number) => {
+      if (!live(debtor) || !live(creditor)) return;
+      const iOwe = mine.has(debtor) && stay.has(creditor);
+      const theyOwe = stay.has(debtor) && mine.has(creditor);
+      if (!iOwe && !theyOwe) return;
+      const other = theyOwe ? debtor : creditor;
+      out.push({ other, side: `f:${fid}`, theyOwe, rides, amount, at, item });
+    };
+    for (const a of Object.values(this.db.appointments ?? {}))
+      if (a.status === "done" && a.providerId && a.startsAt >= this.dueFrom() && this.apptDue(a) !== 0) add(a.clientId, a.providerId, a, false, this.apptDue(a), a.startsAt);
+    for (const r of Object.values(this.db.rides))
+      if (r.status === "completed" && r.driverId && r.endedAt !== null && r.endedAt >= this.dueFrom() && !r.paid && !r.collected && this.rideDue(r) !== 0)
+        add(r.riderId, r.driverId, r, true, this.rideDue(r), r.endedAt);
+    return out;
+  }
+
+  /**
+   * 2.16 (FR-374, PAY-8): a side's key changed — a person got a family, joined another, or the family
+   * of one they left is gone (p:<person> ↔ f:<family>). The settlements filed under the old key
+   * (dobry Pancios, reminders — and so the right to comment) move to the new one, so they stay with
+   * the people they were between. Only when nobody stands for the old key any more: a family others
+   * are still in keeps its own history. Twin of siosia_follow_side.
+   */
+  private followSide(before: string, uid: string): void {
+    const after = this.partyOf(uid);
+    if (before === after) return;
+    if (Object.values(this.db.users).some((u) => !u.deleted && this.partyOf(u.id) === before)) return;
+    for (const s of this.db.settlements ?? []) {
+      if (s.fromParty === before) s.fromParty = after;
+      if (s.toParty === before) s.toParty = after;
+    }
   }
 
   /** The family takes back an invitation that still waits. */
@@ -3937,9 +4132,11 @@ export class Engine {
   }
 
   private newFamily(uid: string): string {
+    const before = this.partyOf(uid);
     const id = this.nextId("f");
     (this.db.families ??= {})[id] = { id, createdAt: this.now };
     (this.db.familyMembers ??= {})[uid] = { familyId: id, joinedAt: this.now };
+    this.followSide(before, uid); // 2.16 (FR-374, PAY-8)
     return id;
   }
 
@@ -3947,6 +4144,7 @@ export class Engine {
   private leave(uid: string): void {
     const fid = this.familyOf(uid);
     if (!fid) return;
+    const side = this.partyOf(uid);
     const before = this.familyPeople(fid);
     delete this.db.familyMembers![uid];
     for (const m of before) this.effects.notify.add(m);
@@ -3956,13 +4154,16 @@ export class Engine {
         i.status = "withdrawn";
         this.effects.notify.add(i.toUser);
       }
-    for (const c of Object.values(this.db.contracts ?? {}))
+    // 2.16 (FR-375, FAM-2): the provider of each contract that ends (a proposal withdrawn) hears why.
+    for (const c of Object.values(this.db.contracts ?? {}).sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1)))
       if (c.familyId === fid && (c.status === "active" || c.status === "proposed")) {
         const was = c.status;
         this.closeContract(c, was === "active" ? "ended" : "withdrawn", uid);
-        if (was === "active") for (const p of this.personAccounts(c.providerId)) this.pushPlain(p, "contract_ended", { sender: this.nick(uid) });
+        for (const p of this.personAccounts(c.providerId))
+          this.pushPlain(p, "contract_closed", { sender: this.nick(uid), reason: "left", ...(was === "proposed" ? { proposal: true } : {}) });
       }
     delete this.db.families?.[fid];
+    this.followSide(side, uid); // 2.16 (FR-374, PAY-8): the family's history becomes the person's
   }
 
   /** A deleted (or replaced) profile: out of its family, its contracts as a provider end, its invitations go. */
@@ -4078,7 +4279,7 @@ export class Engine {
       if (!line) continue;
       a.rate = line.perHour;
       a.contractId = c.id;
-      a.price = round2((line.perHour * a.durationMin) / 60);
+      a.price = priceFor(line.perHour, a.durationMin);
       if (a.seriesId && this.db.series?.[a.seriesId]?.price === null) this.db.series[a.seriesId].price = a.price;
       this.notifyAppt(a);
     }
@@ -4115,30 +4316,72 @@ export class Engine {
     this.sweep();
     const c = this.contractFor(uid, id);
     if (c.status !== "active") throw new ServerError("illegal_transition");
+    const list = this.pastPricing(c, from);
+    const changed = list.filter((x) => x.changed);
+    for (const { a, perHour } of list) {
+      a.rate = perHour;
+      a.contractId = c.id;
+      a.price = priceFor(perHour, a.durationMin);
+      this.notifyAppt(a);
+    }
+    const count = changed.length;
+    if (count > 0) {
+      // 2.16 (FR-377, CH-15): what changed is kept on the contract (its card lists it; the notification opens it)
+      c.applied = { at: this.now, from, by: uid, items: changed.map(({ a, before, after }) => ({ id: a.id, before, after })) };
+      for (const m of this.samePerson(c.providerId, uid) ? this.familyPeople(c.familyId) : this.personAccounts(c.providerId))
+        this.pushPlain(m, "contract_applied", { sender: this.nick(uid), count, since: from, contract: c.id });
+    }
+    this.notifyContract(c);
+    return { count };
+  }
+
+  /**
+   * 2.16 (FR-376, PAY-9, feature contractPreview): what "Apply to past appointments" from that day
+   * would change, before it is done — how many appointments, their total cost after minus before,
+   * and how many a dobry Pancio already settled (their difference becomes due). Twin of
+   * siosia_contract_preview.
+   */
+  contractPreview(uid: string, id: string, from: string): ContractPreview {
+    this.requireUser(uid);
+    this.sweep();
+    const c = this.contractFor(uid, id);
+    if (c.status !== "active") throw new ServerError("illegal_transition");
+    const changed = this.pastPricing(c, from).filter((x) => x.changed);
+    return {
+      count: changed.length,
+      diff: round2(changed.reduce((s, x) => s + x.after - x.before, 0)),
+      settled: changed.filter((x) => x.a.settledAt != null).length,
+      currency: c.currency
+    };
+  }
+
+  /**
+   * The done appointments since `from` (today or up to a year back, local) between the contract's
+   * family and its provider that it prices — a custom payment stays as the client set it (2.12.2) —
+   * with the rate, whether the rate or contract changes, and the cost before and after (bad_input).
+   */
+  private pastPricing(c: ContractRow, from: string): { a: ApptRow; perHour: number; changed: boolean; before: number; after: number }[] {
     const tz = this.cfg.timezone;
     const today = localDate(this.now, tz);
     if (typeof from !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(from) || localDate(localMidnight(from, tz) + 12 * 3600_000, tz) !== from) throw new ServerError("bad_input");
     if (from > today || from < addDays(today, -365)) throw new ServerError("bad_input");
     const start = localMidnight(from, tz);
-    let count = 0;
+    const out: { a: ApptRow; perHour: number; changed: boolean; before: number; after: number }[] = [];
     for (const a of Object.values(this.db.appointments ?? {})) {
-      // 2.12.2: a custom payment stays as the client set it.
       if (a.status !== "done" || a.startsAt < start || a.startsAt >= this.now || a.customPrice) continue;
       if (this.familyOf(a.clientId) !== c.familyId || !this.samePerson(a.providerId, c.providerId)) continue;
       const base = this.service(a.serviceId)?.base ?? null;
       const line = c.rates.find((r) => r.serviceId === a.serviceId) ?? (base ? c.rates.find((r) => r.serviceId === base) : undefined);
       if (!line) continue;
-      if (a.rate !== line.perHour || a.contractId !== c.id) count++;
-      a.rate = line.perHour;
-      a.contractId = c.id;
-      a.price = round2((line.perHour * a.durationMin) / 60);
-      this.notifyAppt(a);
+      out.push({
+        a,
+        perHour: line.perHour,
+        changed: a.rate !== line.perHour || a.contractId !== c.id,
+        before: this.costOf(a)?.total ?? 0,
+        after: priceFor(line.perHour, a.actualMin ?? a.durationMin)
+      });
     }
-    if (count > 0)
-      for (const m of this.samePerson(c.providerId, uid) ? this.familyPeople(c.familyId) : this.personAccounts(c.providerId))
-        this.pushPlain(m, "contract_applied", { sender: this.nick(uid), count, since: from });
-    this.notifyContract(c);
-    return { count };
+    return out.sort((x, y) => x.a.startsAt - y.a.startsAt || (x.a.id < y.a.id ? -1 : 1));
   }
 
   /** A contract one of whose sides I am on (not_found otherwise). */
@@ -4206,7 +4449,22 @@ export class Engine {
       canAnswer: c.status === "proposed" && this.answers(viewer, c),
       createdAt: c.createdAt,
       answeredAt: c.answeredAt,
-      endedAt: c.endedAt
+      endedAt: c.endedAt,
+      applied: this.appliedView(c)
+    };
+  }
+
+  /** 2.16 (FR-377): the last application to the past that changed something, each appointment as it is now. */
+  private appliedView(c: ContractRow): ContractApplied | null {
+    if (!c.applied) return null;
+    return {
+      at: c.applied.at,
+      from: c.applied.from,
+      by: this.nick(c.applied.by) || "Deleted user",
+      items: c.applied.items.map((i) => {
+        const a = this.db.appointments?.[i.id];
+        return { id: i.id, startsAt: a?.startsAt ?? null, serviceId: a?.serviceId ?? null, before: i.before, after: i.after };
+      })
     };
   }
 
@@ -4236,10 +4494,10 @@ export class Engine {
    */
   private priceFor(e: CatalogEntry, client: string, provider: string | null, minutes: number): { rate: number | null; price: number | null; contractId: string | null } {
     const c = this.contractRate(client, provider, e.id);
-    if (c) return { rate: c.perHour, price: round2((c.perHour * minutes) / 60), contractId: c.contractId };
+    if (c) return { rate: c.perHour, price: priceFor(c.perHour, minutes), contractId: c.contractId };
     const base = e.base ? this.service(e.base) : null;
     const list = e.price ?? (base?.enabled ? (base.price ?? null) : null);
-    if (list && "perHour" in list) return { rate: list.perHour, price: round2((list.perHour * minutes) / 60), contractId: null };
+    if (list && "perHour" in list) return { rate: list.perHour, price: priceFor(list.perHour, minutes), contractId: null };
     return { rate: null, price: list && "fixed" in list ? list.fixed : null, contractId: null };
   }
 
@@ -4250,7 +4508,7 @@ export class Engine {
     if (a.status !== "done") return null;
     const minutes = a.actualMin ?? a.durationMin;
     const rate = a.rate ?? null;
-    const total = rate !== null ? round2((rate * minutes) / 60) : a.price;
+    const total = rate !== null ? priceFor(rate, minutes) : a.price;
     return {
       minutes,
       rate,
@@ -4390,7 +4648,7 @@ export class Engine {
     else a.actualMin = c.minutes === a.durationMin ? null : c.minutes;
     // V62: the stored rate, never the contract again; a fixed price stays (a done one's length change:
     // the cost follows actual_min instead).
-    if ((!done || c.kind === "move") && a.rate != null) a.price = round2((a.rate * a.durationMin) / 60);
+    if ((!done || c.kind === "move") && a.rate != null) a.price = priceFor(a.rate, a.durationMin);
     this.applyRideEffects(effects);
     if (finished) {
       a.status = "done";
@@ -4736,7 +4994,7 @@ export class Engine {
       endsAt: t.end,
       place: t.place ? { ...t.place } : null,
       minutes: c.kind === "length" && a.status === "done" ? c.minutes : null,
-      price: a.rate != null ? round2((a.rate * t.length) / 60) : a.price,
+      price: a.rate != null ? priceFor(a.rate, t.length) : a.price,
       note: c.note,
       createdAt: c.createdAt,
       expiresAt: c.expiresAt,
@@ -4796,18 +5054,24 @@ export class Engine {
         return { nickname: this.nick(m), spent: one.spent.total, earned: one.earned.total };
       }) : null,
       due: this.dueLines(uid),
-      settlements: this.settlementViews(uid)
+      // 2.16 (FR-365, PAY-3): what of this week is still to pay, one line per other side
+      weekDue: this.dueLines(uid, localMidnight(monday, tz), localMidnight(addDays(monday, 7), tz)),
+      settlements: this.settlementViews(uid),
+      // 2.16 (FR-378, PAY-10): the Family scope's work inside the family, apart
+      inside: scope === "family" && hasFamily ? this.insideWeek(people, monday) : null
     };
   }
 
-  private weekReport(people: string[], monday: string): Omit<WeeklyReport, "scope" | "hasFamily" | "members" | "due" | "settlements"> {
+  private weekReport(people: string[], monday: string): Omit<WeeklyReport, "scope" | "hasFamily" | "members" | "due" | "weekDue" | "settlements" | "inside"> {
     const tz = this.cfg.timezone;
     const start = localMidnight(monday, tz);
     const end = localMidnight(addDays(monday, 7), tz);
     const inWeek = (t: number | null) => t !== null && t >= start && t < end;
     const who = new Set(people);
-    const appts = Object.values(this.db.appointments ?? {}).filter((a) => a.status === "done" && inWeek(a.startsAt));
-    const rides = Object.values(this.db.rides).filter((r) => r.status === "completed" && inWeek(r.endedAt));
+    // 2.16 (FR-378, PAY-10): work between two of these people (the Family scope) is neither spent
+    // nor earned — it is shown apart (insideWeek)
+    const appts = Object.values(this.db.appointments ?? {}).filter((a) => a.status === "done" && inWeek(a.startsAt) && !(who.has(a.clientId) && !!a.providerId && who.has(a.providerId)));
+    const rides = Object.values(this.db.rides).filter((r) => r.status === "completed" && inWeek(r.endedAt) && !(who.has(r.riderId) && !!r.driverId && who.has(r.driverId)));
     const side = (mine: (a: ApptRow) => boolean, other: (a: ApptRow) => string | null, rideMine: (r: RideRow) => boolean): ReportSide => {
       const lines = new Map<string, ReportLine>();
       for (const a of appts.filter(mine)) {
@@ -4819,7 +5083,9 @@ export class Engine {
         l.minutes += cost.minutes;
         l.total = round2(l.total + (cost.total ?? 0));
         // 2.11 (FR-321): what of it is still to pay
-        if (this.apptOwing(a)) l.due = round2(l.due + Math.max(0, Math.min(this.apptDue(a), cost.total ?? 0)));
+        // 2.16 (PAY-3): tips included, so the marks add up to what is due — review of 2.16: signed, a
+        // correction owed back (below 0) counts against the line as it does in the week's line
+        if (this.apptOwing(a)) l.due = round2(l.due + Math.min(this.apptDue(a), this.apptAmount(a)));
         lines.set(key, l);
       }
       const services = [...lines.values()].sort((x, y) => y.total - x.total || x.who.localeCompare(y.who) || (x.serviceId < y.serviceId ? -1 : 1));
@@ -4828,12 +5094,27 @@ export class Engine {
       const ridesTotal = round2(rs.reduce((s, r) => s + r.fare, 0));
       // 2.9 (FR-316): tips count in the week of their appointment or ride.
       const tips = round2(appts.filter(mine).reduce((s, a) => s + (a.tip ?? 0), 0) + rs.reduce((s, r) => s + (r.tip ?? 0), 0));
-      const ridesDue = round2(rs.filter((r) => this.rideOwing(r)).reduce((s, r) => s + Math.max(0, Math.min(this.rideDue(r), r.fare)), 0));
+      const ridesDue = round2(rs.filter((r) => this.rideOwing(r)).reduce((s, r) => s + Math.min(this.rideDue(r), this.rideAmount(r)), 0));
       return { total: round2(servicesTotal + ridesTotal + tips), services, servicesTotal, rides: { count: rs.length, total: ridesTotal, due: ridesDue }, tips };
     };
     const spent = side((a) => who.has(a.clientId), (a) => a.providerId, (r) => who.has(r.riderId));
     const earned = side((a) => !!a.providerId && who.has(a.providerId), (a) => a.clientId, (r) => !!r.driverId && who.has(r.driverId));
     return { week: monday, weekStart: start, weekEnd: end, currency: this.cfg.tariff.currency, spent, earned, net: round2(earned.total - spent.total) };
+  }
+
+  /** 2.16 (FR-378, PAY-10): the week's work between two of these people — how many items and their cost, fares and tips. */
+  private insideWeek(people: string[], monday: string): { count: number; total: number } {
+    const tz = this.cfg.timezone;
+    const start = localMidnight(monday, tz);
+    const end = localMidnight(addDays(monday, 7), tz);
+    const who = new Set(people);
+    const both = (a: string | null, b: string | null) => !!a && !!b && who.has(a) && who.has(b);
+    const appts = Object.values(this.db.appointments ?? {}).filter((a) => a.status === "done" && a.startsAt >= start && a.startsAt < end && both(a.clientId, a.providerId));
+    const rides = Object.values(this.db.rides).filter((r) => r.status === "completed" && r.endedAt !== null && r.endedAt >= start && r.endedAt < end && both(r.riderId, r.driverId));
+    const services = round2(appts.reduce((s, a) => s + (this.costOf(a)?.total ?? 0), 0));
+    const fares = round2(rides.reduce((s, r) => s + r.fare, 0));
+    const tips = round2(appts.reduce((s, a) => s + (a.tip ?? 0), 0) + rides.reduce((s, r) => s + (r.tip ?? 0), 0));
+    return { count: appts.length + rides.length, total: round2(services + fares + tips) };
   }
 
   // ---------- 2.11: settling up (FR-321–325, V78–V80) ----------
@@ -4871,10 +5152,12 @@ export class Engine {
     return [...new Set(names)].join(", ") || "Deleted user";
   }
 
-  /** What may still be due starts with the oldest week a report shows (V78). */
+  /**
+   * 2.16 (PAY-11, FR-370): what may still be due has no start — every unpaid item still stored (the
+   * retention keeps the unpaid ones). Before 2.16: the oldest week a report shows.
+   */
   private dueFrom(): number {
-    const tz = this.cfg.timezone;
-    return localMidnight(addDays(weekOf(this.now, tz), -7 * REPORT_WEEKS), tz);
+    return -Infinity;
   }
 
   /** Both people still here, in one realm (V66), on different sides. */
@@ -4915,11 +5198,27 @@ export class Engine {
     );
   }
 
-  /** Everything still to pay between my side and another (`them`, a side key; null: every other side). */
-  private owingWith(uid: string, them: string | null): Owing[] {
+  /**
+   * 2.16 (FR-369, V111): an item's mark for the appointment's Payment card and the ride's receipt —
+   * still to pay, or the day a dobry Pancio settled it; none otherwise (one side, nothing settled).
+   */
+  private payMark(item: ApptRow | RideRow): ItemPay | null {
+    const owing = "riderId" in item ? this.rideOwing(item) : this.apptOwing(item);
+    if (owing) return { due: true, settledAt: item.settledAt ?? null };
+    return item.settledAt != null ? { due: false, settledAt: item.settledAt } : null;
+  }
+
+  /**
+   * Everything still to pay between my side and another (`them`, a side key; null: every other side).
+   * 2.16 (FR-366): `until` ("YYYY-MM-DD"): only what is dated up to the end of that day (local) —
+   * appointments by their start, rides by their end, the weekly report's own rule.
+   */
+  private owingWith(uid: string, them: string | null, until: string | null = null): Owing[] {
     const me = this.partyOf(uid);
+    const cut = until === null ? Infinity : localMidnight(addDays(until, 1), this.cfg.timezone);
     const out: Owing[] = [];
     const add = (debtor: string, creditor: string, item: Owing["item"], rides: boolean, amount: number, at: number) => {
+      if (at >= cut) return;
       const d = this.partyOf(debtor);
       const c = this.partyOf(creditor);
       if (d !== me && c !== me) return;
@@ -4933,19 +5232,24 @@ export class Engine {
     return out;
   }
 
-  /** 2.11 (FR-321): one line per other side — who, both ways, the net, since when, my last reminder. */
-  private dueLines(uid: string): DueLine[] {
+  /** The net as the To settle line sums it: per way and kind, each to the cent (V104). */
+  private shownNet(items: Owing[]): number {
+    const sum = (they: boolean, rides: boolean) => round2(items.filter((i) => i.theyOwe === they && i.rides === rides).reduce((s, i) => s + i.amount, 0));
+    return round2(sum(true, false) + sum(true, true) - sum(false, false) - sum(false, true));
+  }
+
+  /**
+   * 2.11 (FR-321): one line per other side — who, both ways, the net, since when, my last reminder.
+   * 2.16 (FR-365): with `from`/`to` (ms) only the items dated in between (a week's lines).
+   */
+  private dueLines(uid: string, from = -Infinity, to = Infinity): DueLine[] {
     const me = this.partyOf(uid);
     const groups = new Map<string, Owing[]>();
-    for (const it of this.owingWith(uid, null)) groups.set(it.side, [...(groups.get(it.side) ?? []), it]);
+    for (const it of this.owingWith(uid, null)) if (it.at >= from && it.at < to) groups.set(it.side, [...(groups.get(it.side) ?? []), it]);
     const lines: DueLine[] = [];
+    const reach = (u: string) => this.isMember(u) && this.sameRealm(uid, u) && !this.db.users[u]?.deleted;
     for (const [side, items] of groups) {
-      // The newest one's other person stands for that side — someone a reminder and dobry Pancio
-      // reach (a member in my realm): else another of that side; none, no line.
-      const newest = items.reduce((x, y) => (y.at > x.at ? y : x));
-      const reach = (u: string) => this.isMember(u) && this.sameRealm(uid, u) && !this.db.users[u]?.deleted;
-      const byAge = [...items].sort((x, y) => y.at - x.at);
-      const rep = byAge.find((i) => reach(i.other))?.other ?? this.partyPeople(newest.other).filter(reach).sort()[0];
+      const rep = this.sideRep(uid, items);
       if (!rep) continue;
       const sum = (they: boolean, rides: boolean) => round2(items.filter((i) => i.theyOwe === they && i.rides === rides).reduce((s, i) => s + i.amount, 0));
       const theyOwe = { services: sum(true, false), rides: sum(true, true) };
@@ -4959,10 +5263,23 @@ export class Engine {
         net: round2(theyOwe.services + theyOwe.rides - weOwe.services - weOwe.rides),
         count: items.length,
         since: Math.min(...items.map((i) => i.at)),
-        remindedAt: reminded.length ? Math.max(...reminded) : null
+        remindedAt: reminded.length ? Math.max(...reminded) : null,
+        // review of 2.16 (FR-371): every public id of that side a reminder reaches
+        members: [...new Set(this.partyPeople(rep).filter(reach).map((u) => this.publicIdOf(u)).filter((p): p is string => !!p))].sort()
       });
     }
     return lines.sort((x, y) => x.since - y.since || (x.party < y.party ? -1 : 1));
+  }
+
+  /**
+   * The newest one's other person stands for that side — someone a reminder and dobry Pancio reach
+   * (a member in my realm): else another of that side; none, no line.
+   */
+  private sideRep(uid: string, items: Owing[]): string | undefined {
+    const newest = items.reduce((x, y) => (y.at > x.at ? y : x));
+    const reach = (u: string) => this.isMember(u) && this.sameRealm(uid, u) && !this.db.users[u]?.deleted;
+    const byAge = [...items].sort((x, y) => y.at - x.at);
+    return byAge.find((i) => reach(i.other))?.other ?? this.partyPeople(newest.other).filter(reach).sort()[0];
   }
 
   /** The other side, from a public id there: a member of my realm on another side (not_found / forbidden). */
@@ -4971,6 +5288,14 @@ export class Engine {
     if (!other || !this.sameRealm(uid, other)) throw new ServerError("not_found");
     if (this.partyOf(other) === this.partyOf(uid)) throw new ServerError("forbidden");
     return other;
+  }
+
+  /** 2.16 (FR-366): a cut-off day — absent / null = everything; else a real "YYYY-MM-DD" (bad_input). */
+  private untilOf(until: string | null | undefined): string | null {
+    if (until === undefined || until === null) return null;
+    if (typeof until !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(until) || Number.isNaN(Date.parse(until)) || new Date(`${until}T00:00:00Z`).toISOString().slice(0, 10) !== until)
+      throw new ServerError("bad_input");
+    return until;
   }
 
   private newSettlement(kind: SettlementRow["kind"], uid: string, other: string, amount: number, itemCount: number): SettlementRow {
@@ -4992,51 +5317,68 @@ export class Engine {
     return s;
   }
 
-  /** 2.11 (FR-322, V79): ask the other side to pay what they owe us, net — once per 12 hours. */
-  remindPayment(uid: string, party: string): { net: number } {
+  /**
+   * 2.11 (FR-322, V79): ask the other side to pay what they owe us, net — once per 12 hours.
+   * 2.16 (FR-368): with `until` only the period up to that day, which the reminder names.
+   */
+  remindPayment(uid: string, party: string, until?: string | null): { net: number } {
     this.requireUser(uid);
+    const cut = this.untilOf(until);
     this.sweep();
     const other = this.otherParty(uid, party);
     const me = this.partyOf(uid);
     const them = this.partyOf(other);
-    const items = this.owingWith(uid, them);
+    const items = this.owingWith(uid, them, cut);
     const net = round2(items.reduce((s, i) => s + (i.theyOwe ? i.amount : -i.amount), 0));
     if (net <= 0) throw new ServerError("illegal_transition");
     if ((this.db.settlements ?? []).some((s) => s.kind === "remind" && s.fromParty === me && s.toParty === them && this.now < s.createdAt + REMIND_MS))
       throw new ServerError("rate_limited");
-    this.newSettlement("remind", uid, other, net, items.length);
+    const s = this.newSettlement("remind", uid, other, net, items.length);
     const since = localDate(Math.min(...items.map((i) => i.at)), this.cfg.timezone);
-    for (const m of this.partyPeople(other)) this.pushPlain(m, "pay_remind", { sender: this.nick(uid), total: net, currency: this.cfg.tariff.currency, since });
+    if (cut !== null) Object.assign(s, { periodFrom: since, periodTo: cut });
+    const params: PushParams = { sender: this.nick(uid), total: net, currency: this.cfg.tariff.currency, since, party: this.publicIdOf(uid) ?? "" };
+    if (cut !== null) Object.assign(params, { periodFrom: since, periodTo: cut });
+    for (const m of this.partyPeople(other)) this.pushPlain(m, "pay_remind", params);
     for (const m of this.partyPeople(uid)) this.effects.notify.add(m);
     return { net };
   }
 
   /**
    * 2.11 (FR-323, V79): dobry Pancio — everything still to pay between my side and theirs, both ways,
-   * is paid now, so the balance is zero. Either side may press it; the other side hears it.
+   * is paid now. Either side may press it; the other side hears it.
+   * 2.16 (FR-366, V107–V109): `until` ("YYYY-MM-DD", feature settlePeriod) settles only what is dated
+   * up to the end of that day; the balance after is the total minus that period's net, and "received /
+   * paid / even" is the period's. The settlement records its period, both ways and one row per item.
    */
-  settleUp(uid: string, party: string, expect?: { net: number; count: number } | null): { count: number; net: number } {
+  settleUp(uid: string, party: string, expect?: { net: number; count: number } | null, until?: string | null): SettleResult {
     this.requireUser(uid);
     // 2.15 (FR-361, V104, PAY-2): no expect (undefined or null) is the one-argument siosia_settle_up —
     // everything is settled unchecked. An expect with a missing, non-finite net or a non-integer count
     // is bad_input, checked first, before anything else (as the three-argument SQL function does).
     if (expect != null && (typeof expect.net !== "number" || !Number.isFinite(expect.net) || typeof expect.count !== "number" || !Number.isInteger(expect.count)))
       throw new ServerError("bad_input");
+    const cut = this.untilOf(until);
     this.sweep();
     const other = this.otherParty(uid, party);
-    const items = this.owingWith(uid, this.partyOf(other));
+    const them = this.partyOf(other);
+    const items = this.owingWith(uid, them, cut);
     if (!items.length) throw new ServerError("illegal_transition");
     // What the dialog showed — the net (summed as the To settle line sums it) and the count — or
     // nothing is settled: "changed", the client reloads and asks again. Cents are compared as SQL's
     // round(x, 2) compares them: half a cent rounds away from zero, on the number's decimal digits.
-    if (expect != null) {
-      const sum = (they: boolean, rides: boolean) => round2(items.filter((i) => i.theyOwe === they && i.rides === rides).reduce((s, i) => s + i.amount, 0));
-      const shown = round2(sum(true, false) + sum(true, true) - sum(false, false) - sum(false, true));
-      if (cents(shown) !== cents(expect.net) || items.length !== expect.count) throw new ServerError("changed");
-    }
+    if (expect != null && (cents(this.shownNet(items)) !== cents(expect.net) || items.length !== expect.count)) throw new ServerError("changed");
+    const tz = this.cfg.timezone;
     const net = round2(items.reduce((s, i) => s + (i.theyOwe ? i.amount : -i.amount), 0));
     const s = this.newSettlement("settle", uid, other, net, items.length);
-    for (const { item } of items) {
+    s.periodFrom = localDate(Math.min(...items.map((i) => i.at)), tz);
+    s.periodTo = cut;
+    s.amountIn = round2(items.filter((i) => i.theyOwe).reduce((x, i) => x + i.amount, 0));
+    s.amountOut = round2(items.filter((i) => !i.theyOwe).reduce((x, i) => x + i.amount, 0));
+    const rows = (this.db.settlementItems ??= []);
+    for (const { item, amount, theyOwe } of items) {
+      // The amount settled now, signed as the settlement's (above 0: the other side owed the presser's)
+      const ride = "riderId" in item;
+      rows.push({ settlementId: s.id, appointmentId: ride ? null : item.id, rideId: ride ? item.id : null, amount: theyOwe ? amount : -amount });
       item.settledAt = this.now;
       item.settlementId = s.id;
       if ("riderId" in item) {
@@ -5047,18 +5389,59 @@ export class Engine {
         this.notifyAppt(item);
       }
     }
+    // What stays open between the two sides after this period (above 0: they still owe us)
+    const left = this.owingWith(uid, them);
+    const rest = round2(left.reduce((x, i) => x + (i.theyOwe ? i.amount : -i.amount), 0));
     const status = net > 0 ? "received" : net < 0 ? "paid" : "even";
-    for (const m of this.partyPeople(other))
-      this.pushPlain(m, "pay_settled", { sender: this.nick(uid), total: Math.abs(net), currency: this.cfg.tariff.currency, count: items.length, status });
+    const monday = localMidnight(weekOf(this.now, tz), tz);
+    const params: PushParams = {
+      sender: this.nick(uid),
+      total: Math.abs(net),
+      currency: this.cfg.tariff.currency,
+      count: items.length,
+      status,
+      party: this.publicIdOf(uid) ?? "",
+      periodFrom: s.periodFrom,
+      periodTo: cut ?? localDate(this.now, tz)
+    };
+    if (left.length) Object.assign(params, { rest: Math.abs(rest), restCount: left.length, restWeek: left.every((i) => i.at >= monday) });
+    for (const m of this.partyPeople(other)) this.pushPlain(m, "pay_settled", params);
     for (const m of this.partyPeople(uid)) this.effects.notify.add(m);
-    return { count: items.length, net };
+    // The one- and three-argument calls (no `until` at all) answer as before 2.16: the count and the net.
+    if (until === undefined) return { count: items.length, net };
+    return { count: items.length, net, from: s.periodFrom, to: cut, rest, restCount: left.length };
+  }
+
+  /**
+   * 2.16 (FR-367): the ledger with one other side (a public id there) — every item still to pay,
+   * oldest first: its date, kind, service, amount due, tip, which way, its week (Monday, local) and
+   * whether it is what changed after an earlier dobry Pancio.
+   */
+  dueItems(uid: string, party: string): DueItem[] {
+    this.requireUser(uid);
+    this.sweep();
+    const other = this.otherParty(uid, party);
+    const tz = this.cfg.timezone;
+    return this.owingWith(uid, this.partyOf(other))
+      .map(({ item, amount, theyOwe, at, rides }): DueItem => ({
+        kind: rides ? "ride" : "appointment",
+        id: item.id,
+        at,
+        serviceId: rides ? null : (item as ApptRow).serviceId,
+        amount,
+        tip: item.tip ?? 0,
+        direction: theyOwe ? "in" : "out",
+        week: weekOf(at, tz),
+        changed: item.settlementId != null
+      }))
+      .sort((x, y) => x.at - y.at || (x.id < y.id ? -1 : 1));
   }
 
   /** 2.11 (FR-324, V80): the side that got a dobry Pancio answers it — once, 1–280 characters, 30 days. */
   commentSettlement(uid: string, id: string, text: string): SettlementView {
     this.requireUser(uid);
     this.sweep();
-    const s = (this.db.settlements ?? []).find((x) => x.id === id && x.kind === "settle" && x.toParty === this.partyOf(uid));
+    const s = (this.db.settlements ?? []).find((x) => x.id === id && x.kind === "settle" && x.toParty === this.partyOf(uid) && x.fromParty !== x.toParty);
     if (!s) throw new ServerError("not_found");
     if (s.comment !== null) throw new ServerError("illegal_transition");
     if (this.now >= s.createdAt + COMMENT_MS) throw new ServerError("window_closed");
@@ -5077,6 +5460,23 @@ export class Engine {
   private settlementView(s: SettlementRow, uid: string): SettlementView {
     const mine = s.fromParty === this.partyOf(uid);
     const signed = mine ? s.amount : -s.amount;
+    // 2.16 (FR-371): what it covered — each item as the viewer's side sees it, oldest first
+    const items = (this.db.settlementItems ?? [])
+      .filter((x) => x.settlementId === s.id)
+      .map((x): SettledItem => {
+        const a = x.appointmentId ? this.db.appointments?.[x.appointmentId] : undefined;
+        const r = x.rideId ? this.db.rides[x.rideId] : undefined;
+        const v = mine ? x.amount : -x.amount;
+        return {
+          kind: x.rideId ? "ride" : "appointment",
+          id: (x.rideId ?? x.appointmentId)!,
+          at: a ? a.startsAt : (r?.endedAt ?? null),
+          serviceId: a ? a.serviceId : null,
+          amount: Math.abs(v),
+          direction: v >= 0 ? "in" : "out"
+        };
+      })
+      .sort((x, y) => (x.at ?? 0) - (y.at ?? 0) || (x.id < y.id ? -1 : 1));
     return {
       id: s.id,
       at: s.createdAt,
@@ -5087,15 +5487,22 @@ export class Engine {
       amount: Math.abs(s.amount),
       count: s.itemCount,
       comment: s.comment !== null ? { text: s.comment, by: this.nick(s.commentBy) || "Deleted user", at: s.commentAt ?? s.createdAt } : null,
-      canComment: !mine && s.comment === null && this.now < s.createdAt + COMMENT_MS
+      canComment: !mine && s.comment === null && this.now < s.createdAt + COMMENT_MS,
+      periodFrom: s.periodFrom ?? null,
+      periodTo: s.periodTo ?? null,
+      items
     };
   }
 
-  /** My side's dobry Pancios of the last 90 days, newest first. */
+  /**
+   * My side's dobry Pancios of the last 90 days, newest first. Review of 2.16 (PAY-8): not one
+   * between two sides that are one side now (someone joined the family they settled with, an account
+   * merge) — a settlement of the family with itself is history nobody is shown or answers.
+   */
   private settlementViews(uid: string): SettlementView[] {
     const me = this.partyOf(uid);
     return (this.db.settlements ?? [])
-      .filter((s) => s.kind === "settle" && (s.fromParty === me || s.toParty === me) && s.createdAt >= this.now - SETTLE_LIST_MS)
+      .filter((s) => s.kind === "settle" && s.fromParty !== s.toParty && (s.fromParty === me || s.toParty === me) && s.createdAt >= this.now - SETTLE_LIST_MS)
       .sort((x, y) => y.createdAt - x.createdAt || (x.id < y.id ? 1 : -1))
       .slice(0, SETTLE_LIST)
       .map((s) => this.settlementView(s, uid));
@@ -5372,6 +5779,11 @@ export class Engine {
       myRating: mine ? mine.stars : null,
       // 2.9 (FR-315): the tip, for the two parties.
       tip: isParty ? r.tip ?? null : null,
+      // 2.16 (FR-369, FR-372): when it was marked paid (the rider's undo) and its mark — the two parties
+      ...(isParty && r.paid && r.paidAt != null ? { paidAt: r.paidAt } : {}),
+      // Review of 2.16 (FR-372): "paid" was taken back once already — no second undo
+      ...(isParty && r.unpaidAt != null ? { paidUndone: true } : {}),
+      ...(isParty && r.status === "completed" && this.payMark(r) ? { pay: this.payMark(r) } : {}),
       // The appointment and leg are the rider's business only (FR-114).
       appointmentId: role === "rider" ? r.appointmentId ?? null : null,
       leg: role === "rider" ? r.leg ?? null : null,

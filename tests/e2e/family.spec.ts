@@ -4,6 +4,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 // notice), proposes a contract to the robot Siosia (she accepts), asks for childcare at the
 // contract rate; Anna sees his appointment as family; once it is over the summary shows what it
 // cost and the weekly report sums it — for Roman, and for the family on Anna's side.
+// 2.16: dobry Pancio settles up to a chosen day in the Settle up panel.
 
 async function isolate(context: BrowserContext) {
   await context.route(/router\.project-osrm\.org|nominatim\.openstreetmap\.org|tile\.openstreetmap\.org/, (r) => r.abort());
@@ -168,7 +169,13 @@ test("2.10: an active contract applied to a past appointment from a chosen day (
   const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   await active.getByTestId("contract-past-from").fill(day);
   await active.getByTestId("contract-past-apply").click();
+  // 2.16 (FR-376, PAY-9): first what it changes, then it asks
+  const ask = roman.getByRole("alertdialog");
+  await expect(ask).toContainText("1 past appointment(s) take this contract's rates — +PLN 120.00 in total. The other side is told.");
+  await ask.getByRole("button", { name: "Apply" }).click();
   await expect(active.getByTestId("contract-past-result")).toHaveText("Applied to 1 past appointment(s).");
+  // 2.16 (FR-377): the card lists what changed
+  await expect(active.getByTestId("contract-applied-toggle")).toContainText("1 changed");
   await active.getByTestId("contract-past-apply").click();
   await expect(active.getByTestId("contract-past-result")).toHaveText("Nothing to change since then.");
   await back(roman);
@@ -215,20 +222,103 @@ test("2.11: what is due on the weekly report; dobry Pancio after a confirmation 
   await expect(due.getByTestId("due-remind")).toHaveCount(0); // we owe: nothing to ask for
   await expect(roman.getByTestId("report-due").first()).toContainText("120.00");
 
-  // dobry Pancio asks first; "No" changes nothing.
+  // 2.16 (FR-366): dobry Pancio opens Settle up; its sheet asks up to when — "Not now" changes nothing.
   await due.getByTestId("due-settle").click();
-  const ask = roman.getByRole("alertdialog");
-  await expect(ask).toContainText("Mark PLN 120.00");
-  await expect(ask).toContainText("as paid");
-  await ask.getByRole("button", { name: "No" }).click();
-  await expect(due.getByTestId("due-line")).toHaveCount(1);
-  await due.getByTestId("due-settle").click();
-  await roman.getByRole("alertdialog").getByRole("button", { name: "dobry Pancio" }).click();
-  await expect(due.getByTestId("due-note")).toHaveText("Settled PLN 120.00 · 1 marked paid. Siosia got a notification."); // 2.15: the server's amount
-  await expect(due.getByTestId("due-none")).toBeVisible();
-  await expect(roman.getByTestId("report-due")).toHaveCount(0);
-  const done = due.getByTestId("settlement");
+  const panel = roman.getByTestId("settle");
+  await expect(panel.getByTestId("settle-side")).toHaveCount(1, { timeout: 10_000 });
+  await panel.getByTestId("due-settle").click();
+  const sheet = roman.getByTestId("settle-sheet");
+  await expect(sheet.getByTestId("settle-option-all")).toBeChecked(); // from this week's report: today — everything
+  await expect(sheet.getByTestId("settle-cover")).toContainText("You pay them PLN 120.00");
+  await sheet.getByRole("button", { name: "Not now" }).click();
+  await expect(panel.getByTestId("settle-side")).toHaveCount(1);
+  await panel.getByTestId("due-settle").click();
+  await sheet.getByTestId("settle-confirm").click();
+  await expect(panel.getByTestId("settle-note")).toContainText("Settled PLN 120.00 for"); // the server's amount
+  await expect(panel.getByTestId("settle-note")).toContainText("1 item. Siosia got a notification.");
+  await expect(panel.getByTestId("due-none")).toBeVisible();
+  const done = roman.getByTestId("settle-history").getByTestId("settlement");
   await expect(done).toContainText("To Siosia: PLN 120.00");
-  await expect(done).toContainText("dobry Pancio from Roman");
+  await expect(done.getByTestId("settlement-period")).toContainText("1 item · PLN 120.00 · dobry Pancio from Roman");
   await expect(done.getByTestId("settlement-comment-input")).toHaveCount(0); // the side that pressed it does not comment
+  await back(roman);
+  await expect(roman.getByTestId("due").getByTestId("due-none")).toBeVisible({ timeout: 10_000 });
+  await expect(roman.getByTestId("report-due")).toHaveCount(0);
+});
+
+test("2.16: two weeks unpaid → settle the first → the second stays due on both pages (FR-365–377)", async ({ context }) => {
+  await isolate(context);
+  const roman = await context.newPage();
+  await roman.clock.install({ time: Date.now() });
+  await onboard(roman, "Roman", "?robots=0"); // the robot Siosia runs in Roman's tab
+
+  // A contract with Siosia (childcare at 40 an hour).
+  await roman.getByTestId("home-profile").click();
+  await roman.getByTestId("profile-family").click();
+  await roman.getByTestId("contract-new").click();
+  await roman.getByTestId("contract-to").selectOption({ label: "Siosia" });
+  await roman.getByTestId("contract-pick-childcare").check();
+  await roman.getByTestId("contract-rate-childcare").fill("40");
+  await roman.getByTestId("contract-send").click();
+  await expect(roman.getByTestId("contract-active")).toBeVisible({ timeout: 10_000 });
+  await back(roman);
+  await back(roman);
+
+  // 3 h of childcare (120) this week, then again 8 days later — in another week.
+  const book = async (start: number) => {
+    await roman.getByTestId("start-siosia").click();
+    await roman.getByTestId("catalog-childcare").click();
+    await roman.getByTestId("request-start").fill(localInput(start));
+    await roman.getByTestId("request-place-here").click();
+    await expect(roman.getByTestId("request-place-value")).not.toHaveText("—");
+    await roman.getByTestId("request-send").click();
+    await expect(roman.getByTestId("planned-appointment").getByTestId("appt-chip")).toHaveText("Confirmed", { timeout: 10_000 });
+    await roman.getByTestId("page-back").click();
+  };
+  const first = Math.ceil((Date.now() + 31 * 60_000) / 900_000) * 900_000;
+  await book(first);
+  await roman.clock.fastForward(first + 4 * 3600_000 - Date.now());
+  const second = first + 8 * 24 * 3600_000;
+  await book(second);
+  await roman.clock.fastForward(second + 4 * 3600_000 - Date.now());
+
+  // The report of this week: 240 to settle, 120 of it this week.
+  await roman.getByTestId("start-history").click();
+  await roman.getByTestId("history-report").click();
+  const due = roman.getByTestId("due");
+  await expect(due.getByTestId("due-net")).toHaveText("You owe PLN 240.00", { timeout: 10_000 });
+  await expect(roman.getByTestId("week-due-line")).toContainText("Siosia · this week: PLN 120.00 to pay");
+
+  // Settle up: two weeks in the ledger; settle up to the first one's Sunday.
+  await roman.getByTestId("week-due-line").click();
+  const panel = roman.getByTestId("settle");
+  await expect(panel.getByTestId("ledger-week")).toHaveCount(2, { timeout: 10_000 });
+  await expect(panel.getByTestId("ledger-week").nth(1)).toContainText("this week so far · 1 item · −PLN 120.00");
+  await panel.getByTestId("due-settle").click();
+  const sheet = roman.getByTestId("settle-sheet");
+  await expect(sheet.getByRole("radio")).toHaveCount(2); // that Sunday, today — everything
+  await sheet.getByRole("radio").first().check();
+  await expect(sheet.getByTestId("settle-cover")).toContainText("You pay them PLN 120.00 for");
+  await expect(sheet.getByTestId("settle-cover")).toContainText("(1 item)");
+  await expect(sheet.getByTestId("settle-confirm")).toHaveText("dobry Pancio · PLN 120.00");
+  await sheet.getByTestId("settle-confirm").click();
+  await expect(panel.getByTestId("settle-note")).toContainText("Still open: PLN 120.00.");
+
+  // The second week stays due — in Settle up …
+  await expect(panel.getByTestId("ledger-week")).toHaveCount(1);
+  await expect(panel.getByTestId("ledger-week")).toContainText("this week so far · 1 item · −PLN 120.00");
+  await expect(panel.getByTestId("due-net")).toHaveText("You owe PLN 120.00");
+  await expect(roman.getByTestId("settle-history").getByTestId("settlement-period")).toContainText("1 item · PLN 120.00 · dobry Pancio from Roman");
+
+  // … and on the weekly report: still 120 this week, nothing left on the first week.
+  await back(roman);
+  await roman.getByTestId("report-prev").click();
+  await roman.getByTestId("report-next").click();
+  await expect(roman.getByTestId("due").getByTestId("due-net")).toHaveText("You owe PLN 120.00", { timeout: 10_000 });
+  await expect(roman.getByTestId("week-due-line")).toContainText("this week: PLN 120.00 to pay");
+  await expect(roman.getByTestId("report-due").first()).toContainText("120.00");
+  await roman.getByTestId("report-prev").click();
+  await expect(roman.getByTestId("report-spent")).toContainText("120.00", { timeout: 10_000 });
+  await expect(roman.getByTestId("report-due")).toHaveCount(0);
+  await expect(roman.getByTestId("week-due-line")).toHaveCount(0);
 });

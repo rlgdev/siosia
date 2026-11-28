@@ -4,8 +4,11 @@
 // (the sums of all its members, one line each). Opened from H1 and from ./?open=report&week=.
 // 2.11 (FR-321–325): what is still to pay between my side and the others, a reminder to pay and
 // dobry Pancio (SettleUp), and each week's lines say how much of them is still to pay.
+// 2.16 (FR-365): per other side what of the week shown is still to pay, leading to Settle up.
+// 2.16 (FR-378, PAY-10): the Family scope shows work inside the family apart ("Inside the family").
+// 2.16 (FR-381, APP-2): the latest answer wins — a slower answer for another week or scope is dropped.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { InfoTip } from "../components/InfoTip";
 import { Icon } from "../components/Icon";
 import { Money, Panel } from "../components/ui";
@@ -14,7 +17,7 @@ import type { ReportSide, WeeklyReport } from "../core/types";
 import { useI18n } from "../i18n";
 import { useApp, useListsKey, useStore } from "../state/store";
 import { durationText, EntryIcon, localText } from "./Catalog";
-import { DueSection } from "./SettleUp";
+import { DueSection, WeekDueLines } from "./SettleUp";
 
 const WEEKS_BACK = 52;
 
@@ -24,25 +27,44 @@ export function ReportPanel() {
   const store = useStore();
   const tz = app.deployment?.timezone ?? "Europe/Warsaw";
   const current = weekOf(store.serverNow(), tz);
-  const [week, setWeek] = useState<string>(() => (app.panelArg ? weekOf(Date.parse(`${app.panelArg}T12:00:00Z`), tz) : current));
-  const [scope, setScope] = useState<"me" | "family">("me");
-  const [report, setReport] = useState<WeeklyReport | null>(null);
+  // Review of 2.16 (FR-381): back from Settle up (or any panel over the report) lands on the week and
+  // scope the user had stepped to — kept in the report's own history entry
+  const kept = store.panelView();
+  const [week, setWeek] = useState<string>(() =>
+    kept?.week && /^\d{4}-\d{2}-\d{2}$/.test(kept.week) && kept.week <= current && kept.week >= addDays(current, -7 * WEEKS_BACK)
+      ? weekOf(Date.parse(`${kept.week}T12:00:00Z`), tz)
+      : app.panelArg
+        ? weekOf(Date.parse(`${app.panelArg}T12:00:00Z`), tz)
+        : current
+  );
+  const [scope, setScope] = useState<"me" | "family">(() => (kept?.scope === "family" ? "family" : "me"));
+  useEffect(() => {
+    store.keepPanelView({ week, scope });
+  }, [store, week, scope]);
+  // The report with what it was asked for ("week|scope"), so one never shows under another's toggle
+  const [got, setGot] = useState<{ key: string; report: WeeklyReport } | null>(null);
   const [failed, setFailed] = useState(false);
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const n = ++asked.current;
+    const key = `${week}|${scope}`;
     try {
-      setReport(await store.api.report(week, scope));
+      const r = await store.api.report(week, scope);
+      if (n !== asked.current) return; // a newer question is out: its answer wins
+      setGot({ key, report: r });
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (n === asked.current) setFailed(true);
     }
   }, [store, week, scope]);
+  const report = got?.report ?? null;
   const listsKey = useListsKey();
   useEffect(() => {
     void load();
   }, [load, listsKey]);
 
   const day = (ms: number) => new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: tz }).format(ms);
-  const shown = report && report.week === week ? report : null;
+  const shown = got && got.key === `${week}|${scope}` && got.report.week === week ? got.report : null;
   const oldest = addDays(current, -7 * WEEKS_BACK);
 
   return (
@@ -58,7 +80,7 @@ export function ReportPanel() {
           </button>
         </div>
         <div className="row spread">
-          {shown?.hasFamily ? (
+          {(shown ?? report)?.hasFamily ? (
             <div className="segmented" role="group">
               {(["me", "family"] as const).map((s) => (
                 <button key={s} type="button" className={scope === s ? "btn btn-primary btn-small" : "btn btn-secondary btn-small"} aria-pressed={scope === s} onClick={() => setScope(s)} data-testid={`report-${s}`}>
@@ -103,6 +125,19 @@ export function ReportPanel() {
               </strong>
             </div>
           </div>
+          {shown.inside && shown.inside.count > 0 && (
+            <div className="row spread card report-inside" data-testid="report-inside">
+              <span>
+                {t("report.inside")}
+                <br />
+                <small className="muted">{t("report.insideHint", { n: shown.inside.count })}</small>
+              </span>
+              <strong>
+                <Money amount={shown.inside.total} currency={shown.currency} />
+              </strong>
+            </div>
+          )}
+          <WeekDueLines report={shown} />
           <DueSection report={shown} onChanged={load} />
           {!hasAny(shown.spent) && !hasAny(shown.earned) ? (
             <p className="muted" data-testid="report-empty">

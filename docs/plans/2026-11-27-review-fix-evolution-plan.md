@@ -312,6 +312,7 @@ Engine and SQL twins: grouping by person, a person with two accounts, a re-dispa
 ### 5.1 What the user sees
 
 - **Settle up** becomes its own panel, opened from the report, from Home and from every `pay_*` notification. The weekly report keeps a line per other side for *that* week ("this week: 240 to pay") with a link to it.
+  - *As built in 2.16 (decision recorded at the release review, 2026-11-28):* no entry from Home — the panel opens from the report's To settle and week lines, `./?open=settle` and the `pay_*` notifications (FR-371, V113). Home has no money line today; a Home entry shown only while something is due is left for a later release, the owner's call.
 - For each other side, a **ledger by week**: "3–9 Nov · 3 items · 240", "10–16 Nov · 2 items · 160", "this week so far · 1 item · 80". A week opens to its items: date, service or ride, amount, tip, and "changed after settling" where that applies.
 - **dobry Pancio** opens a sheet: "Settle with Roman, Anna up to: ◉ Sun 16 Nov ○ Sun 9 Nov ○ today — everything". It shows what that covers: "They pay you 400 for 3–16 Nov (5 items)". The button reads "dobry Pancio · 400".
 - Default date: the end of the week the user came from; from the panel itself, the end of the last full week if anything there is unpaid, else today.

@@ -85,19 +85,20 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
 
     const toria = await due("nanny");
     expect(toria).toEqual([
-      { party: expect.any(String), who: "Roman, Anna", theyOwe: { services: 250, rides: 0 }, weOwe: { services: 0, rides: 18 }, net: 232, count: 3, since, remindedAt: null }
+      { party: expect.any(String), who: "Roman, Anna", theyOwe: { services: 250, rides: 0 }, weOwe: { services: 0, rides: 18 }, net: 232, count: 3, since, remindedAt: null, members: [pub.dad, pub.mum].sort() }
     ]);
     expect([pub.dad, pub.mum]).toContain(toria[0].party);
     const family = await due("dad");
     expect(family).toEqual([
-      { party: pub.nanny, who: "Toria", theyOwe: { services: 0, rides: 18 }, weOwe: { services: 250, rides: 0 }, net: -232, count: 3, since, remindedAt: null }
+      { party: pub.nanny, who: "Toria", theyOwe: { services: 0, rides: 18 }, weOwe: { services: 250, rides: 0 }, net: -232, count: 3, since, remindedAt: null, members: [pub.nanny] }
     ]);
     expect(await due("mum")).toEqual(family);
     expect(await due("other")).toEqual([]);
     // The week's lines say how much of them is still to pay (both appointments in a1's week here or not).
     const week = await report("dad", await localDay(a1.id));
     const line = ((week.spent as Json).services as Json[]).find((l) => l.who === "Toria")!;
-    expect(line.due).toBe(line.total);
+    // 2.16 (PAY-3): the mark includes the tip, when a2 (tipped 10) is in that week too
+    expect([line.total, Number(line.total) + 10]).toContain(line.due);
     expect(((week.earned as Json).rides as Json).due).toBeLessThanOrEqual(18);
 
     // A reminder: only to a side that owes us; once per 12 hours; both of the family hear it.
@@ -122,7 +123,8 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     expect(await sent()).toEqual(["pay_settled>nanny"]);
     const settled = (await outbox())[0].params;
     expect(settled).toMatchObject({ sender: "Anna", total: 232, count: 3, status: "paid" });
-    expect(pushText("pay_settled", settled as never, "en", "Europe/Warsaw").body).toBe("232.00 PLN to you is marked paid — you’re square. Tap to add a comment.");
+    // 2.16 (FR-371): the period is named (the one-argument call: the oldest item up to today)
+    expect(pushText("pay_settled", settled as never, "en", "Europe/Warsaw").body).toMatch(/^Anna marked .+ as paid: 232\.00 PLN \(3 items\)\. Tap to add a comment\.$/);
     expect(await due("nanny")).toEqual([]);
     expect(await due("dad")).toEqual([]);
     const after = await report("dad", await localDay(a1.id));
@@ -136,7 +138,8 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     // Both sides see it; the side that got it may comment, once.
     const theirs = await settlements("nanny");
     expect(theirs).toEqual([
-      { id: expect.any(String), at: expect.any(Number), by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: 232, count: 3, comment: null, canComment: true }
+      { id: expect.any(String), at: expect.any(Number), by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: 232, count: 3, comment: null, canComment: true,
+        periodFrom: expect.any(String), periodTo: null, items: expect.arrayContaining([expect.objectContaining({ kind: "ride", amount: 18, direction: "out" })]) }
     ]);
     expect(await settlements("dad")).toEqual([expect.objectContaining({ by: "Anna", mine: true, who: "Toria", direction: "out", amount: 232, canComment: false })]);
     const id = theirs[0].id;
@@ -161,8 +164,8 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     await clearOutbox();
     expect(await call("nanny", "siosia_settle_up", [pub.dad])).toEqual({ count: 1, net: 120 });
     expect(await sent()).toEqual(["pay_settled>dad", "pay_settled>mum"]);
-    expect(pushText("pay_settled", (await outbox())[0].params as never, "pl", "Europe/Warsaw").body).toBe(
-      "Twoja wpłata 120,00 PLN odnotowana — jesteście kwita. Stuknij, aby dodać komentarz."
+    expect(pushText("pay_settled", (await outbox())[0].params as never, "pl", "Europe/Warsaw").body).toMatch(
+      /^Toria oznacza .+ jako otrzymane: 120,00 PLN \(1 pozycja\)\. Stuknij, aby dodać komentarz\.$/
     );
     const later = (await settlements("dad"))[0];
     expect(later).toMatchObject({ by: "Toria", mine: false, direction: "out", amount: 120, canComment: true });
@@ -186,6 +189,9 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     // A shorter time afterwards: the nanny owes the difference back.
     await call("nanny", "siosia_set_actual", [a1.id, 120]);
     expect(await due("dad")).toEqual([expect.objectContaining({ party: pub.nanny, weOwe: { services: -40, rides: 0 }, net: 40 })]);
+    // review of 2.16 (PAY-3): the mark is signed, as the week's line — the 40 owed back counts against it
+    const back = await report("dad", await localDay(a1.id));
+    expect(((back.spent as Json).services as Json[]).find((l) => l.who === "Toria")!.due).toBe(-40);
     await clearOutbox();
     expect(await call("nanny", "siosia_settle_up", [pub.dad])).toEqual({ count: 1, net: -40 });
     expect((await outbox())[0].params).toMatchObject({ total: 40, status: "paid" });

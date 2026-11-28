@@ -20,6 +20,7 @@ import { ProfilePanel } from "./screens/Profile";
 import { FamilyPanel } from "./screens/Family";
 import { ReportPanel } from "./screens/Report";
 import { MessagesPanel } from "./screens/Messages";
+import { SettlePanel } from "./screens/SettleUp";
 import { RidePanel } from "./screens/RidePanel";
 import { RiderApp } from "./screens/rider/RiderApp";
 import { Confirm } from "./components/ui";
@@ -209,11 +210,12 @@ function Screens() {
       {app.phase === "ready" && app.panel === "bookings" && <DriverBookingsPanel />}
       {app.phase === "ready" && app.panel === "request" && <RequestPanel />}
       {app.phase === "ready" && app.panel === "chat" && <ChatPanel />}
-      {app.phase === "ready" && app.panel === "family" && <FamilyPanel />}
+      {app.phase === "ready" && app.panel === "family" && <FamilyPanel key={app.panelArg ?? ""} />}
       {app.phase === "ready" && app.panel === "yolo" && <YoloPanel />}
       {app.phase === "ready" && app.panel === "report" && <ReportPanel key={app.panelArg ?? "now"} />}
       {app.phase === "ready" && app.panel === "messages" && <MessagesPanel />}
       {app.phase === "ready" && app.panel === "ride" && <RidePanel key={app.panelArg ?? ""} />}
+      {app.phase === "ready" && app.panel === "settle" && <SettlePanel key={app.panelArg ?? "all"} />}
     </>
   );
 }

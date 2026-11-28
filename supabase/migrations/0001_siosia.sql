@@ -729,6 +729,38 @@ create table if not exists public.settlements (
 );
 create index if not exists settlements_from_idx on public.settlements (from_party, created_at desc);
 create index if not exists settlements_to_idx on public.settlements (to_party, created_at desc);
+-- 2.16 (FR-366, V107, PAY-1): a dobry Pancio's period — the chosen day (null = everything), the oldest
+-- item covered — and the two ways before netting (as the presser's side saw them); a reminder's period.
+alter table public.settlements add column if not exists period_to date;
+alter table public.settlements add column if not exists period_from date;
+alter table public.settlements add column if not exists amount_in numeric(10, 2);
+alter table public.settlements add column if not exists amount_out numeric(10, 2);
+-- … and what it settled, item by item: the amount settled then, signed as the settlement's amount
+-- (above 0: the other side owed the presser's). A remainder settled later is a row of its own, so
+-- an item's history stays (its settlement_id column only names the last one). No foreign key to the
+-- items: the retention may remove an old appointment or ride, its settled rows stay.
+create table if not exists public.settlement_items (
+  id             bigserial primary key,
+  settlement_id  uuid not null references public.settlements (id) on delete cascade,
+  appointment_id uuid,
+  ride_id        uuid,
+  amount         numeric(10, 2) not null,
+  constraint settlement_items_one_item check ((appointment_id is null) <> (ride_id is null))
+);
+create index if not exists settlement_items_settlement_idx on public.settlement_items (settlement_id);
+create index if not exists settlement_items_appt_idx on public.settlement_items (appointment_id) where appointment_id is not null;
+create index if not exists settlement_items_ride_idx on public.settlement_items (ride_id) where ride_id is not null;
+-- 2.16 (FR-372, PAY-5): when the rider marked a ride paid — they may take it back for 24 h.
+alter table public.rides add column if not exists paid_at timestamptz;
+-- Review of 2.16 (FR-372): when the rider took "paid" back — once per ride.
+alter table public.rides add column if not exists unpaid_at timestamptz;
+-- 2.16 (FR-377, CH-15): the last "Apply to past appointments" that changed something — when, from
+-- which day, by whom, and each appointment's cost before and after ([{id, before, after}]); its card
+-- lists them and the contract_applied notification opens it.
+alter table public.contracts add column if not exists applied_at timestamptz;
+alter table public.contracts add column if not exists applied_from date;
+alter table public.contracts add column if not exists applied_by uuid;
+alter table public.contracts add column if not exists applied_items jsonb;
 
 -- 2.14 (FR-334–336, V90): a proposed change of an appointment — a move (start, length, place, the
 -- proposer's new pickups [{leg, pickup, estKm, estMin, fareIsEstimate}]) or a new length (minutes)
@@ -798,6 +830,7 @@ alter table public.contracts enable row level security;
 alter table public.member_invites enable row level security;
 alter table public.notifications enable row level security;
 alter table public.settlements enable row level security;
+alter table public.settlement_items enable row level security; -- 2.16
 alter table public.appointment_changes enable row level security;
 
 -- Explicit grants, so the script also works on projects created with "automatically expose new
@@ -811,7 +844,8 @@ revoke all on public.app_config, public.app_secrets, public.profiles, public.veh
               public.kids, public.appointment_kids, public.kid_ratings, public.messages, public.chat_presence,
               public.appointment_updates, public.reactions,
               public.families, public.family_members, public.family_invites, public.contracts,
-              public.member_invites, public.notifications, public.settlements, public.appointment_changes
+              public.member_invites, public.notifications, public.settlements, public.settlement_items,
+              public.appointment_changes
   from anon, authenticated;
 -- The sender (Edge Function, service role) reads the queue and the subscriptions.
 do $$
@@ -1390,6 +1424,31 @@ begin
     'rides', v_rides);
 end $$;
 
+-- 2.16 (FR-369, V111): an item's payment mark — {"pay": {due, settledAt}} while it is still to pay
+-- (settledAt: an earlier dobry Pancio, a remainder is due) or once a dobry Pancio settled it; {} when
+-- neither (one side, nothing settled). plpgsql: the owing rules are defined further down this file.
+create or replace function public.siosia_pay_json(p_owing boolean, p_settled timestamptz)
+returns jsonb language plpgsql immutable as $$
+begin
+  if p_owing then return jsonb_build_object('pay', jsonb_build_object('due', true, 'settledAt', siosia_ms(p_settled))); end if;
+  if p_settled is not null then return jsonb_build_object('pay', jsonb_build_object('due', false, 'settledAt', siosia_ms(p_settled))); end if;
+  return '{}'::jsonb;
+end $$;
+
+create or replace function public.siosia_appt_pay(a public.appointments)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if a.status <> 'done' then return '{}'::jsonb; end if;
+  return siosia_pay_json(siosia_appt_owing(a), a.settled_at);
+end $$;
+
+create or replace function public.siosia_ride_pay(r public.rides)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if r.status <> 'completed' then return '{}'::jsonb; end if;
+  return siosia_pay_json(siosia_ride_owing(r), r.settled_at);
+end $$;
+
 create or replace function public.siosia_appointment_json(a public.appointments, p_viewer uuid)
 returns jsonb language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
@@ -1444,6 +1503,8 @@ returns jsonb language sql stable security definer set search_path = public as $
                                      where p.user_id = case when siosia_same_family(p_viewer, a.client_id) then a.client_id else a.provider_id end), '')) end,
     -- 2.14 (FR-339, V93): the pending change proposal — the two parties only.
     'change', case when v.party then siosia_change_json(a, p_viewer) end)
+    -- 2.16 (FR-369): to pay / settled on — the parties and their families
+    || case when v.sees then siosia_appt_pay(a) else '{}'::jsonb end
   from (select r.role, r.role in ('client', 'provider') as party, r.role <> 'candidate' as sees
           from (select case when a.client_id = p_viewer then 'client' when a.provider_id = p_viewer then 'provider'
                             when siosia_sees(p_viewer, a) then 'family' else 'candidate' end as role) r) v;
@@ -1532,6 +1593,11 @@ returns jsonb language sql stable security definer set search_path = public as $
                                    'ics', case when r.scheduled_for is not null then siosia_ics_link('r', r.id, p_viewer) end),
     -- 2.3 (FR-221): unread messages in this ride's room (there is one once a driver is assigned).
     'unread', case when v.party and r.driver_id is not null then siosia_unread('ride:' || r.id::text, p_viewer) else 0 end)
+    -- 2.16 (FR-369, FR-372): when it was marked paid (the rider's undo) and its mark — the two parties
+    || case when v.party and r.paid and r.paid_at is not null then jsonb_build_object('paidAt', siosia_ms(r.paid_at)) else '{}'::jsonb end
+    -- Review of 2.16 (FR-372): "paid" was taken back once already — no second undo
+    || case when v.party and r.unpaid_at is not null then jsonb_build_object('paidUndone', true) else '{}'::jsonb end
+    || case when v.party then siosia_ride_pay(r) else '{}'::jsonb end
   from (select coalesce(p_viewer = r.rider_id or p_viewer = r.driver_id, false) as party) v;
 $$;
 
@@ -2208,7 +2274,8 @@ returns jsonb language sql stable security definer set search_path = public as $
     'googleSignIn', google_sign_in,
     'membershipMode', membership_mode,
     -- What this database can do beyond 2.12.1: the app turns those parts on only then (V89).
-    'features', jsonb_build_array('customPrice', 'reactions', 'changes', 'pastMoves', 'chats', 'settleCheck'))
+    'features', jsonb_build_array('customPrice', 'reactions', 'changes', 'pastMoves', 'chats', 'settleCheck', 'settlePeriod', 'paidUndo',
+                                'familyPreview', 'contractPreview'))
   from app_config where id = 1;
 $$;
 
@@ -2492,12 +2559,14 @@ begin
   update contracts set provider_id = v_uid where provider_id = v_old;
   update contracts set proposed_by = v_uid where proposed_by = v_old;
   update contracts set ended_by = v_uid where ended_by = v_old;
+  update contracts set applied_by = v_uid where applied_by = v_old; -- 2.16
   update appointment_changes set proposed_by = v_uid where proposed_by = v_old; -- 2.14
   update member_invites set from_user = v_uid where from_user = v_old; -- 2.8: links made and used follow the account
   update member_invites set used_by = v_uid where used_by = v_old;
   delete from notifications where user_id = v_uid; -- 2.9: the bell follows the account
   update notifications set user_id = v_uid where user_id = v_old;
   -- 2.11: the settlements follow the account (a person's side is keyed by the user without a master)
+  -- (2.16: settlement_items name appointments and rides, never a person — nothing to move)
   update settlements set by_user = v_uid where by_user = v_old;
   update settlements set with_user = v_uid where with_user = v_old;
   update settlements set comment_by = v_uid where comment_by = v_old;
@@ -3229,7 +3298,38 @@ begin
   if r.rider_id <> auth.uid() then return siosia_err('forbidden'); end if;
   if r.status <> 'completed' then return siosia_err('illegal_transition'); end if;
   if now() > r.ended_at + interval '24 hours' then return siosia_err('window_closed'); end if;
-  update rides set paid = true where id = p_ride;
+  -- 2.16 (FR-372, PAY-5): when, and the driver is told — once
+  if not r.paid then
+    update rides set paid = true, paid_at = now() where id = p_ride returning * into r;
+    if r.driver_id is not null then
+      perform siosia_push(r.driver_id, 'ride_paid', r.id, jsonb_build_object(
+        'sender', siosia_nick(r.rider_id), 'total', siosia_ride_amount(r), 'currency', r.currency, 'pickup', r.pickup_label));
+    end if;
+  end if;
+  return siosia_ok('true'::jsonb);
+end $$;
+
+-- 2.16 (FR-372, PAY-5, feature paidUndo): the rider takes "Mark as paid" back within 24 h of pressing
+-- it — the fare is due again and the driver is told. Review of 2.16: only while it can be marked paid
+-- again (24 h from the ride's end, as siosia_mark_paid), and once per ride (unpaid_at: no toggling
+-- that pushes to the driver each time). Twin of Engine.unmarkPaid.
+create or replace function public.siosia_unmark_paid(p_ride uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); r rides;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  select * into r from rides where id = p_ride and (rider_id = v_uid or driver_id = v_uid) for update;
+  if r.id is null then return siosia_err('not_found'); end if;
+  if r.rider_id <> v_uid then return siosia_err('forbidden'); end if;
+  if r.status <> 'completed' or not r.paid then return siosia_err('illegal_transition'); end if;
+  if r.paid_at is null or now() >= r.paid_at + interval '24 hours' then return siosia_err('window_closed'); end if;
+  if now() > r.ended_at + interval '24 hours' then return siosia_err('window_closed'); end if;
+  if r.unpaid_at is not null then return siosia_err('illegal_transition'); end if;
+  update rides set paid = false, paid_at = null, unpaid_at = now() where id = r.id returning * into r;
+  if r.driver_id is not null then
+    perform siosia_push(r.driver_id, 'ride_unpaid', r.id, jsonb_build_object(
+      'sender', siosia_nick(r.rider_id), 'total', siosia_ride_amount(r), 'currency', r.currency, 'pickup', r.pickup_label));
+  end if;
   return siosia_ok('true'::jsonb);
 end $$;
 
@@ -3737,6 +3837,28 @@ end $$;
 drop trigger if exists siosia_appointments_notify on public.appointments;
 create trigger siosia_appointments_notify after insert or update on public.appointments
   for each row execute function public.siosia_appointments_trigger();
+
+-- 2.16 (FR-379, SEC-4): a request declined, withdrawn (cancelled before anyone accepted it) or
+-- expired lets go of its kids — its provider (or a candidate) loses sight of them at once, whichever
+-- path changed it. Twin of Engine.detachKids.
+create or replace function public.siosia_appt_kids_detach()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  delete from appointment_kids where appointment_id = new.id;
+  return null;
+end $$;
+
+drop trigger if exists siosia_appointments_kids on public.appointments;
+create trigger siosia_appointments_kids after update of status on public.appointments
+  for each row when (new.status is distinct from old.status
+                     and (new.status in ('declined', 'expired') or (new.status = 'cancelled' and old.status = 'requested')))
+  execute function public.siosia_appt_kids_detach();
+
+-- … and what was left attached before 2.16 (once; nothing to do on a later run): a declined or
+-- expired request, and one cancelled without ever being accepted.
+delete from public.appointment_kids ak using public.appointments a
+ where a.id = ak.appointment_id
+   and (a.status in ('declined', 'expired') or (a.status = 'cancelled' and a.answered_at is null));
 
 -- ---------------------------------------------------------------------------------------------
 -- Siosia 2.0: client API — catalog, requests, answers, cancellations, rides, schedule, history
@@ -4389,14 +4511,18 @@ create or replace function public.siosia_retention()
 returns void language plpgsql security definer set search_path = public as $$
 declare r record;
 begin
-  delete from rides where coalesce(ended_at, requested_at) < now() - interval '12 months';
+  -- 2.16 (PAY-11, FR-370, V110): an appointment or a ride still to pay between two sides stays until
+  -- it is settled (the next run after that takes it); its settled rows in settlement_items stay.
+  delete from rides x where coalesce(x.ended_at, x.requested_at) < now() - interval '12 months' and not siosia_ride_owing(x);
   -- 2.5 (FR-235): the photo objects of the updates that go with these appointments.
   for r in select u.photo_path as p from appointment_updates u join appointments a on a.id = u.appointment_id
             where u.photo_path is not null
-              and coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) < now() - interval '12 months' loop
+              and coalesce(a.ended_at, a.starts_at + make_interval(mins => a.duration_min)) < now() - interval '12 months'
+              and not siosia_appt_owing(a) loop
     perform siosia_drop_photo_object(r.p);
   end loop;
-  delete from appointments where coalesce(ended_at, starts_at + make_interval(mins => duration_min)) < now() - interval '12 months';
+  delete from appointments x where coalesce(x.ended_at, x.starts_at + make_interval(mins => x.duration_min)) < now() - interval '12 months'
+     and not siosia_appt_owing(x);
   delete from appointment_series s where s.until < now() - interval '12 months'
      and not exists (select 1 from appointments a where a.series_id = s.id);
   delete from invite_failures where at < now() - interval '1 day';
@@ -5195,7 +5321,16 @@ returns jsonb language sql stable security definer set search_path = public as $
     'rates', k.rates, 'note', k.note, 'currency', k.currency,
     'proposedByMe', k.proposed_side = v.side,
     'canAnswer', k.status = 'proposed' and siosia_contract_answers(p_viewer, k),
-    'createdAt', siosia_ms(k.created_at), 'answeredAt', siosia_ms(k.answered_at), 'endedAt', siosia_ms(k.ended_at))
+    'createdAt', siosia_ms(k.created_at), 'answeredAt', siosia_ms(k.answered_at), 'endedAt', siosia_ms(k.ended_at),
+    -- 2.16 (FR-377, CH-15): the last application to the past that changed something, each
+    -- appointment as it is now (one the retention removed: no date)
+    'applied', case when k.applied_at is not null then jsonb_build_object(
+      'at', siosia_ms(k.applied_at), 'from', to_char(k.applied_from, 'YYYY-MM-DD'),
+      'by', coalesce(nullif(siosia_nick(k.applied_by), ''), 'Deleted user'),
+      'items', coalesce((select jsonb_agg(jsonb_build_object('id', i ->> 'id', 'startsAt', siosia_ms(a.starts_at), 'serviceId', a.service_id,
+                                                             'before', (i ->> 'before')::numeric, 'after', (i ->> 'after')::numeric) order by o)
+                           from jsonb_array_elements(coalesce(k.applied_items, '[]'::jsonb)) with ordinality as x(i, o)
+                           left join appointments a on a.id::text = i ->> 'id'), '[]'::jsonb)) end)
   from (select case when siosia_same_person(k.provider_id, p_viewer) then 'provider' else 'family' end as side) v;
 $$;
 
@@ -5213,21 +5348,25 @@ end $$;
 -- A family made with its first member.
 create or replace function public.siosia_new_family(p_user uuid)
 returns uuid language plpgsql security definer set search_path = public as $$
-declare v_id uuid;
+declare v_id uuid; v_before text := siosia_side(p_user);
 begin
   insert into families default values returning id into v_id;
   insert into family_members (user_id, family_id) values (p_user, v_id);
+  perform siosia_follow_side(v_before, p_user); -- 2.16 (FR-374, PAY-8)
   return v_id;
 end $$;
 
 -- Takes p_user out of their family (FR-252); a family nobody is left in goes, its waiting invitations
 -- are withdrawn and its contracts end (the provider of an active one is told).
+-- 2.16 (FR-375, FAM-2): the provider of each contract that ends (a proposal withdrawn) hears why
+-- (contract_closed, reason "left"); (FR-374, PAY-8) the family's history becomes the person's.
 create or replace function public.siosia_leave_family(p_user uuid)
 returns void language plpgsql security definer set search_path = public as $$
-declare v_fid uuid := siosia_family_of(p_user); v_before uuid[]; m uuid; k contracts;
+declare v_fid uuid := siosia_family_of(p_user); v_before uuid[]; m uuid; k contracts; v_side text;
 begin
   if v_fid is null then return; end if;
   perform pg_advisory_xact_lock(hashtextextended(v_fid::text, 7));
+  v_side := siosia_side(p_user);
   v_before := siosia_household(p_user);
   delete from family_members where user_id = p_user;
   foreach m in array v_before loop perform siosia_notify(m); end loop;
@@ -5235,16 +5374,16 @@ begin
   for m in update family_invites set status = 'withdrawn' where family_id = v_fid and status = 'pending' returning to_user loop
     perform siosia_notify(m);
   end loop;
-  for k in select * from contracts where family_id = v_fid and status in ('active', 'proposed') loop
+  for k in select * from contracts where family_id = v_fid and status in ('active', 'proposed') order by created_at, id loop
     update contracts set status = case when k.status = 'active' then 'ended' else 'withdrawn' end, ended_at = now(), ended_by = p_user
      where id = k.id;
-    if k.status = 'active' then
-      foreach m in array siosia_person_accounts(k.provider_id) loop
-        perform siosia_push(m, 'contract_ended', null, jsonb_build_object('sender', siosia_nick(p_user)));
-      end loop;
-    end if;
+    foreach m in array siosia_person_accounts(k.provider_id) loop
+      perform siosia_push(m, 'contract_closed', null, jsonb_build_object('sender', siosia_nick(p_user), 'reason', 'left')
+                          || case when k.status = 'proposed' then jsonb_build_object('proposal', true) else '{}'::jsonb end);
+    end loop;
   end loop;
   delete from families where id = v_fid;
+  perform siosia_follow_side(v_side, p_user);
 end $$;
 
 -- A deleted (or replaced) profile: its invitations go, its contracts as a provider end (the families
@@ -5406,6 +5545,7 @@ end $$;
 create or replace function public.siosia_family_answer(p_id uuid, p_decision text)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); i family_invites; v_mine uuid; m uuid;
+  v_side text; v_names text; e record; k contracts;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   if p_decision is null or p_decision not in ('join', 'decline') then return siosia_err('bad_input'); end if;
@@ -5421,31 +5561,153 @@ begin
     return siosia_ok(siosia_family_json(v_uid));
   end if;
   v_mine := siosia_family_of(v_uid);
-  if v_mine = i.family_id or (v_mine is not null and (select count(*) from family_members where family_id = v_mine) > 1) then
-    return siosia_err('in_family');
-  end if;
-  if (select count(*) from family_members where family_id = i.family_id) >= 6 then return siosia_err('family_full'); end if;
+  v_err := siosia_joinable(v_uid, i.family_id);
+  if v_err is not null then return siosia_err(v_err); end if;
+  v_side := siosia_side(v_uid);
+  v_names := siosia_family_names(i.family_id);
+  -- 2.16 (FR-375, PAY-7, FAM-2): the contracts my joining ends, each other side told why
+  for e in select * from siosia_join_ends(v_uid, i.family_id) loop
+    update contracts set status = case when e.status = 'active' then 'ended' else 'withdrawn' end, ended_at = now(), ended_by = null
+     where id = e.id returning * into k;
+    foreach m in array e.recipients loop
+      perform siosia_push(m, 'contract_closed', null,
+        jsonb_build_object('sender', siosia_nick(v_uid), 'reason', e.reason, 'family', v_names)
+        || case when e.status = 'proposed' then jsonb_build_object('proposal', true) else '{}'::jsonb end);
+    end loop;
+    perform siosia_notify_contract(k);
+  end loop;
   if v_mine is not null then
-    update contracts k set status = case when k.status = 'active' then 'ended' else 'withdrawn' end, ended_at = now(), ended_by = null
-     where k.family_id = v_mine and k.status in ('active', 'proposed')
-       and (exists (select 1 from family_members fm where fm.family_id = i.family_id and siosia_same_person(fm.user_id, k.provider_id))
-            or exists (select 1 from contracts x where x.family_id = i.family_id and siosia_same_person(x.provider_id, k.provider_id)
-                        and x.status in ('active', 'proposed')));
     update contracts set family_id = i.family_id where family_id = v_mine;
     update family_invites set status = 'withdrawn' where family_id = v_mine and status = 'pending';
     delete from family_members where user_id = v_uid;
     delete from families where id = v_mine;
   end if;
-  update contracts set status = case when status = 'active' then 'ended' else 'withdrawn' end, ended_at = now(), ended_by = null
-   where family_id = i.family_id and siosia_same_person(provider_id, v_uid) and status in ('active', 'proposed');
   for m in select user_id from family_members where family_id = i.family_id loop
     perform siosia_push(m, 'family_joined', null, jsonb_build_object('sender', siosia_nick(v_uid)));
   end loop;
   insert into family_members (user_id, family_id) values (v_uid, i.family_id);
   update family_invites set status = 'joined', answered_at = now() where id = i.id;
   update family_invites set status = 'declined' where siosia_same_person(to_user, v_uid) and status = 'pending';
+  perform siosia_follow_side(v_side, v_uid); -- 2.16 (FR-374, PAY-8)
   perform siosia_notify_household(v_uid);
   return siosia_ok(siosia_family_json(v_uid));
+end $$;
+
+-- Whether p_user may join that family: an error code (in_family while in a family with someone else
+-- or in that one; family_full at 6) or null.
+create or replace function public.siosia_joinable(p_user uuid, p_family uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select case
+    when siosia_family_of(p_user) = p_family
+         or (siosia_family_of(p_user) is not null and (select count(*) from family_members where family_id = siosia_family_of(p_user)) > 1)
+      then 'in_family'
+    when (select count(*) from family_members where family_id = p_family) >= 6 then 'family_full'
+  end;
+$$;
+
+-- A family's members' names, first joined first ("Roman, Anna"; nobody: 'Deleted user').
+create or replace function public.siosia_family_names(p_family uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select coalesce(nullif(string_agg(nullif(siosia_nick(m.user_id), ''), ', ' order by m.joined_at, m.user_id), ''), 'Deleted user')
+    from family_members m where m.family_id = p_family;
+$$;
+
+-- 2.16 (FR-375): the contracts p_user's joining p_family ends or withdraws, and whom each is told —
+-- p_user's family of one's contract with someone in p_family or with a provider p_family already
+-- has a live contract with (reason 'joined': the provider's phones), and p_family's contract with
+-- p_user as its provider ('joined_you': p_family's members). Oldest first. Twin of Engine.joinEnds.
+create or replace function public.siosia_join_ends(p_user uuid, p_family uuid)
+returns table (id uuid, status text, reason text, recipients uuid[], with_name text, created_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select q.* from (
+    select k.id, k.status, 'joined'::text as reason, siosia_person_accounts(k.provider_id) as recipients,
+           coalesce(nullif(siosia_nick(k.provider_id), ''), 'Deleted user') as with_name, k.created_at
+      from contracts k
+     where siosia_family_of(p_user) is not null and siosia_family_of(p_user) <> p_family
+       and k.family_id = siosia_family_of(p_user) and k.status in ('active', 'proposed')
+       and (exists (select 1 from family_members fm where fm.family_id = p_family and siosia_same_person(fm.user_id, k.provider_id))
+            or exists (select 1 from contracts x where x.family_id = p_family and siosia_same_person(x.provider_id, k.provider_id)
+                        and x.status in ('active', 'proposed')))
+    union all
+    select k.id, k.status, 'joined_you'::text,
+           coalesce((select array_agg(m.user_id order by m.joined_at, m.user_id) from family_members m where m.family_id = p_family), '{}'),
+           siosia_family_names(p_family), k.created_at
+      from contracts k
+     where k.family_id = p_family and siosia_same_person(k.provider_id, p_user) and k.status in ('active', 'proposed')) q
+  order by q.reason, q.created_at, q.id;
+$$;
+
+-- 2.16 (FR-375, PAY-7, FAM-2, feature familyPreview): what joining that family (an invitation to me,
+-- p_invite) or, with null, leaving mine means, before it is done — the family, what is still to
+-- settle between my side and it (net as the To settle line sums it, my view), and the contracts that
+-- end. The same errors as the action. Twin of Engine.familyPreview.
+create or replace function public.siosia_family_preview(p_invite uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); i family_invites; v_fid uuid; v_cur text;
+  v_n int; v_net numeric;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  select currency into v_cur from app_config where id = 1;
+  if p_invite is null then
+    v_fid := siosia_family_of(v_uid);
+    if v_fid is null then return siosia_err('not_found'); end if;
+    -- Review of 2.16 (PAY-7): what leaving turns into money — the work between my phones and those of
+    -- the members who stay (inside the family until now) is owed between two sides once I am out.
+    with mine as (select unnest(siosia_person_accounts(v_uid)) as u),
+    stay as (select distinct x as u from family_members m cross join lateral unnest(siosia_person_accounts(m.user_id)) x
+              where m.family_id = v_fid and x not in (select u from mine)),
+    live as (select p.user_id as u from profiles p where not p.deleted and siosia_same_realm(v_uid, p.user_id)),
+    items as (
+      select a.provider_id in (select u from mine) as they_owe, false as rides, siosia_appt_due(a) as amount
+        from appointments a
+       where a.status = 'done' and a.provider_id is not null and a.starts_at >= siosia_due_from() and siosia_appt_due(a) <> 0
+         and ((a.client_id in (select u from mine) and a.provider_id in (select u from stay))
+              or (a.client_id in (select u from stay) and a.provider_id in (select u from mine)))
+         and a.client_id in (select u from live) and a.provider_id in (select u from live)
+      union all
+      select r.driver_id in (select u from mine), true, siosia_ride_due(r)
+        from rides r
+       where r.status = 'completed' and r.driver_id is not null and r.ended_at is not null and r.ended_at >= siosia_due_from()
+         and not r.paid and not r.collected and siosia_ride_due(r) <> 0
+         and ((r.rider_id in (select u from mine) and r.driver_id in (select u from stay))
+              or (r.rider_id in (select u from stay) and r.driver_id in (select u from mine)))
+         and r.rider_id in (select u from live) and r.driver_id in (select u from live))
+    select count(*)::int,
+           round(round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
+                 + round(coalesce(sum(o.amount) filter (where o.they_owe and o.rides), 0), 2)
+                 - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2)
+                 - round(coalesce(sum(o.amount) filter (where not o.they_owe and o.rides), 0), 2), 2)
+      into v_n, v_net from items o;
+    return siosia_ok(jsonb_build_object(
+      'action', 'leave',
+      'family', coalesce((select jsonb_agg(siosia_nick(m.user_id) order by m.joined_at, m.user_id) from family_members m where m.family_id = v_fid), '[]'::jsonb),
+      'due', case when v_n > 0 then jsonb_build_object('net', v_net, 'count', v_n) end,
+      'ends', case when (select count(*) from family_members where family_id = v_fid) > 1 then '[]'::jsonb else coalesce((
+                select jsonb_agg(jsonb_build_object('id', k.id, 'with', coalesce(nullif(siosia_nick(k.provider_id), ''), 'Deleted user'), 'status', k.status)
+                                 order by k.created_at, k.id)
+                  from contracts k where k.family_id = v_fid and k.status in ('active', 'proposed')), '[]'::jsonb) end,
+      'currency', v_cur));
+  end if;
+  select * into i from family_invites where id = p_invite and siosia_same_person(to_user, v_uid);
+  if i.id is null then return siosia_err('not_found'); end if;
+  if i.status <> 'pending' or not exists (select 1 from families where id = i.family_id) then return siosia_err('illegal_transition'); end if;
+  v_err := siosia_joinable(v_uid, i.family_id);
+  if v_err is not null then return siosia_err(v_err); end if;
+  select count(*)::int,
+         round(round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
+               + round(coalesce(sum(o.amount) filter (where o.they_owe and o.rides), 0), 2)
+               - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2)
+               - round(coalesce(sum(o.amount) filter (where not o.they_owe and o.rides), 0), 2), 2)
+    into v_n, v_net
+    from siosia_owing(v_uid, 'f:' || i.family_id::text) o;
+  return siosia_ok(jsonb_build_object(
+    'action', 'join',
+    'family', coalesce((select jsonb_agg(siosia_nick(m.user_id) order by m.joined_at, m.user_id) from family_members m where m.family_id = i.family_id), '[]'::jsonb),
+    'due', case when v_n > 0 then jsonb_build_object('net', v_net, 'count', v_n) end,
+    'ends', coalesce((select jsonb_agg(jsonb_build_object('id', e.id, 'with', e.with_name, 'status', e.status) order by e.reason, e.created_at, e.id)
+                        from siosia_join_ends(v_uid, i.family_id) e), '[]'::jsonb),
+    'currency', v_cur));
 end $$;
 
 -- The family takes back an invitation that still waits.
@@ -5639,53 +5901,108 @@ begin
   return siosia_ok('true'::jsonb);
 end $$;
 
+-- 2.16 (FR-376): a day to apply a contract from — "YYYY-MM-DD", today or up to a year back in the
+-- deployment's time zone — as the start of that day; null when it is not one.
+create or replace function public.siosia_past_start(p_from text)
+returns timestamptz language plpgsql stable security definer set search_path = public as $$
+declare c app_config; v_from date; v_today date;
+begin
+  select * into c from app_config where id = 1;
+  if p_from is null or p_from !~ '^\d{4}-\d{2}-\d{2}$' then return null; end if;
+  begin
+    v_from := p_from::date;
+  exception when others then
+    return null;
+  end;
+  if to_char(v_from, 'YYYY-MM-DD') <> p_from then return null; end if;
+  v_today := (now() at time zone c.timezone)::date;
+  if v_from > v_today or v_from < v_today - 365 then return null; end if;
+  return v_from::timestamp at time zone c.timezone;
+end $$;
+
+-- 2.16 (FR-376): the done appointments since p_start between the contract's family and its provider
+-- that it prices — a custom payment stays as the client set it (2.12.2) — with the rate (the
+-- service's line, else its base's), whether the rate or the contract changes, the cost before and
+-- after, whether a dobry Pancio settled it. Oldest first. Twin of Engine.pastPricing.
+create or replace function public.siosia_contract_pricing(k public.contracts, p_start timestamptz)
+returns table (appt_id uuid, per_hour numeric, changed boolean, cost_before numeric, cost_after numeric, settled boolean, starts_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select a.id, r.per_hour, (a.rate is distinct from r.per_hour or a.contract_id is distinct from k.id),
+         coalesce((siosia_cost_json(a) ->> 'total')::numeric, 0),
+         round(r.per_hour * coalesce(a.actual_min, a.duration_min) / 60.0, 2),
+         a.settled_at is not null, a.starts_at
+    from appointments a
+    cross join lateral (select (x ->> 'perHour')::numeric as per_hour from jsonb_array_elements(k.rates) x
+                         where x ->> 'serviceId' = a.service_id or x ->> 'serviceId' = siosia_service(a.service_id) ->> 'base'
+                         order by (x ->> 'serviceId' = a.service_id) desc limit 1) r
+   where a.status = 'done' and a.starts_at >= p_start and a.starts_at < now() and not a.price_custom
+     and siosia_family_of(a.client_id) = k.family_id and siosia_same_person(a.provider_id, k.provider_id)
+   order by a.starts_at, a.id;
+$$;
+
 -- 2.10 (FR-319, V76): an active contract also prices the done appointments since p_from (today or
 -- up to a year back, deployment time zone) between its family and its provider, for the services it
 -- has a rate for (or their base). Either side may; the other side hears how many changed.
+-- 2.16 (FR-377, CH-15): what changed is kept on the contract (applied_*: its card lists it) and the
+-- notification names the contract (it opens that card).
 create or replace function public.siosia_contract_apply_past(p_id uuid, p_from text)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); k contracts; c app_config;
-  v_from date; v_today date; v_start timestamptz; v_count int := 0; a appointments; v_rate numeric; m uuid;
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); k contracts;
+  v_start timestamptz; v_count int := 0; v_items jsonb; q record; m uuid;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
   select * into k from contracts where id = p_id and (siosia_same_person(provider_id, v_uid) or family_id = siosia_family_of(v_uid)) for update;
   if k.id is null then return siosia_err('not_found'); end if;
   if k.status <> 'active' then return siosia_err('illegal_transition'); end if;
-  select * into c from app_config where id = 1;
-  if p_from is null or p_from !~ '^\d{4}-\d{2}-\d{2}$' then return siosia_err('bad_input'); end if;
-  begin
-    v_from := p_from::date;
-  exception when others then
-    return siosia_err('bad_input');
-  end;
-  if to_char(v_from, 'YYYY-MM-DD') <> p_from then return siosia_err('bad_input'); end if;
-  v_today := (now() at time zone c.timezone)::date;
-  if v_from > v_today or v_from < v_today - 365 then return siosia_err('bad_input'); end if;
-  v_start := v_from::timestamp at time zone c.timezone;
-  for a in select * from appointments x
-            where x.status = 'done' and x.starts_at >= v_start and x.starts_at < now() and not x.price_custom
-              and siosia_family_of(x.client_id) = k.family_id and siosia_same_person(x.provider_id, k.provider_id)
-            for update loop
-    select (r ->> 'perHour')::numeric into v_rate from jsonb_array_elements(k.rates) r
-     where r ->> 'serviceId' = a.service_id or r ->> 'serviceId' = siosia_service(a.service_id) ->> 'base'
-     order by (r ->> 'serviceId' = a.service_id) desc limit 1;
-    continue when v_rate is null;
-    if a.rate is distinct from v_rate or a.contract_id is distinct from k.id then v_count := v_count + 1; end if;
-    update appointments set rate = v_rate, contract_id = k.id, price = round(v_rate * duration_min / 60.0, 2) where id = a.id;
-    perform siosia_notify_household(a.client_id);
-    perform siosia_notify_household(a.provider_id);
+  v_start := siosia_past_start(p_from);
+  if v_start is null then return siosia_err('bad_input'); end if;
+  perform 1 from appointments x where x.id in (select q0.appt_id from siosia_contract_pricing(k, v_start) q0) order by x.id for update;
+  select count(*) filter (where q1.changed)::int,
+         coalesce(jsonb_agg(jsonb_build_object('id', q1.appt_id, 'before', q1.cost_before, 'after', q1.cost_after)
+                            order by q1.starts_at, q1.appt_id) filter (where q1.changed), '[]'::jsonb)
+    into v_count, v_items
+    from siosia_contract_pricing(k, v_start) q1;
+  for q in select * from siosia_contract_pricing(k, v_start) loop
+    update appointments set rate = q.per_hour, contract_id = k.id, price = round(q.per_hour * duration_min / 60.0, 2) where id = q.appt_id;
+    perform siosia_notify_household(a.client_id) from appointments a where a.id = q.appt_id;
+    perform siosia_notify_household(a.provider_id) from appointments a where a.id = q.appt_id;
   end loop;
   if v_count > 0 then
+    update contracts set applied_at = now(), applied_from = p_from::date, applied_by = v_uid, applied_items = v_items
+     where id = k.id returning * into k;
     for m in select x from unnest(case when siosia_same_person(k.provider_id, v_uid)
                                        then (select array_agg(user_id) from family_members where family_id = k.family_id)
                                        else siosia_person_accounts(k.provider_id) end) x loop
       perform siosia_push(m, 'contract_applied', null,
-        jsonb_build_object('sender', siosia_nick(v_uid), 'count', v_count, 'since', p_from));
+        jsonb_build_object('sender', siosia_nick(v_uid), 'count', v_count, 'since', p_from, 'contract', k.id));
     end loop;
   end if;
   perform siosia_notify_contract(k);
   return siosia_ok(jsonb_build_object('count', v_count));
+end $$;
+
+-- 2.16 (FR-376, PAY-9, feature contractPreview): what "Apply to past appointments" from p_from would
+-- change, before it is done — how many appointments, their total cost after minus before, and how
+-- many a dobry Pancio already settled (their difference becomes due). The same errors as the action.
+-- Twin of Engine.contractPreview.
+create or replace function public.siosia_contract_preview(p_id uuid, p_from text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); k contracts; v_start timestamptz;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  select * into k from contracts where id = p_id and (siosia_same_person(provider_id, v_uid) or family_id = siosia_family_of(v_uid));
+  if k.id is null then return siosia_err('not_found'); end if;
+  if k.status <> 'active' then return siosia_err('illegal_transition'); end if;
+  v_start := siosia_past_start(p_from);
+  if v_start is null then return siosia_err('bad_input'); end if;
+  return siosia_ok((select jsonb_build_object(
+      'count', count(*) filter (where q.changed),
+      'diff', round(coalesce(sum(q.cost_after - q.cost_before) filter (where q.changed), 0), 2),
+      'settled', count(*) filter (where q.changed and q.settled),
+      'currency', k.currency)
+    from siosia_contract_pricing(k, v_start) q));
 end $$;
 
 -- The summary notification (FR-271, FR-272): with a total, once when done — to the client, their
@@ -5777,6 +6094,44 @@ returns uuid[] language sql stable security definer set search_path = public as 
     from (select siosia_side_family(p_user) as f) v;
 $$;
 
+-- 2.16 (FR-374, PAY-8): a side's key changed — p_user got a family, joined another, or the family of
+-- one they left is gone ("p:<person>" ↔ "f:<family>"). The settlements filed under the old key (dobry
+-- Pancios, reminders — and so the right to comment on one) move to p_user's side now, so they stay
+-- with the people they were between. Only when nobody stands for the old key any more: a family
+-- others are still in keeps its own history. Called where a key changes (siosia_new_family,
+-- siosia_family_answer, siosia_leave_family, siosia_merge_accounts). Twin of Engine.followSide.
+-- A row between the person and the side they now belong to becomes from_party = to_party: kept as
+-- history, never listed or answered (siosia_settlements_json, siosia_comment_settlement).
+create or replace function public.siosia_follow_side(p_before text, p_user uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_after text := siosia_side(p_user);
+begin
+  if p_before is null or p_before = v_after then return; end if;
+  if p_before like 'f:%' then
+    if exists (select 1 from family_members where family_id::text = substr(p_before, 3)) then return; end if;
+  elsif exists (select 1 from profiles p where not p.deleted and coalesce(p.master_id, p.user_id::text) = substr(p_before, 3)
+                   and siosia_side_family(p.user_id) is null) then
+    return;
+  end if;
+  update settlements set from_party = case when from_party = p_before then v_after else from_party end,
+                         to_party = case when to_party = p_before then v_after else to_party end
+   where from_party = p_before or to_party = p_before;
+end $$;
+
+-- … and, once, what was filed before 2.16 under the person's key of someone who has a family now
+-- (nothing to do on a later run: no settlement keeps such a key). A family of one left before 2.16
+-- is gone with its id — its settlements cannot be told apart and stay as they are.
+do $$
+declare p record;
+begin
+  for p in select x.user_id, 'p:' || coalesce(x.master_id, x.user_id::text) as k from profiles x
+            where not x.deleted and siosia_side_family(x.user_id) is not null
+              and exists (select 1 from settlements s where s.from_party = 'p:' || coalesce(x.master_id, x.user_id::text)
+                                                       or s.to_party = 'p:' || coalesce(x.master_id, x.user_id::text)) loop
+    perform siosia_follow_side(p.k, p.user_id);
+  end loop;
+end $$;
+
 create or replace function public.siosia_side_name(p_user uuid)
 returns text language sql stable security definer set search_path = public as $$
   with v as (select siosia_side_family(p_user) as f),
@@ -5795,11 +6150,11 @@ returns boolean language sql stable security definer set search_path = public as
                   and siosia_member_ok(p_user) and siosia_same_realm(p_viewer, p_user), false);
 $$;
 
--- What may still be due starts with the oldest week a report shows (52 weeks before this one).
+-- What may still be due has no start (2.16, PAY-11, FR-370): every unpaid item still stored — the
+-- retention keeps the unpaid ones. Before 2.16: the oldest week a report shows (52 weeks back).
 create or replace function public.siosia_due_from()
 returns timestamptz language sql stable security definer set search_path = public as $$
-  select (date_trunc('week', now() at time zone c.timezone)::date - 7 * 52)::timestamp at time zone c.timezone
-    from app_config c where c.id = 1;
+  select '-infinity'::timestamptz;
 $$;
 
 -- Both people still here, in one realm (V66), on different sides.
@@ -5850,7 +6205,9 @@ $$;
 
 -- Everything still to pay between p_user's side and another (p_them, a side key; null: every other
 -- side): the person on the other side, their side, which way, services or rides, how much, when.
-create or replace function public.siosia_owing(p_user uuid, p_them text)
+-- 2.16 (FR-366): p_until — only what is dated up to the end of that day in the deployment's timezone
+-- (appointments by start, rides by end — the weekly report's own rule); null = everything.
+create or replace function public.siosia_owing(p_user uuid, p_them text, p_until date)
 returns table (other uuid, side text, they_owe boolean, rides boolean, amount numeric, at timestamptz, appt_id uuid, ride_id uuid)
 language sql stable security definer set search_path = public as $$
   with me as (select siosia_side(p_user) as p),
@@ -5867,15 +6224,24 @@ language sql stable security definer set search_path = public as $$
          x.cp = me.p, x.rides, x.amount, x.at, x.appt_id, x.ride_id
     from x, me
    where (x.dp = me.p or x.cp = me.p)
-     and (p_them is null or (case when x.dp = me.p then x.cp else x.dp end) = p_them);
+     and (p_them is null or (case when x.dp = me.p then x.cp else x.dp end) = p_them)
+     and (p_until is null or x.at < (p_until + 1)::timestamp at time zone (select c.timezone from app_config c where c.id = 1));
+$$;
+
+create or replace function public.siosia_owing(p_user uuid, p_them text)
+returns table (other uuid, side text, they_owe boolean, rides boolean, amount numeric, at timestamptz, appt_id uuid, ride_id uuid)
+language sql stable security definer set search_path = public as $$
+  select * from siosia_owing(p_user, p_them, null::date);
 $$;
 
 -- 2.11 (FR-321): one line per other side (DueLine) — who, both ways, the net, since when, my side's
 -- last reminder; the newest one's other person stands for that side — someone a reminder and dobry
 -- Pancio reach (siosia_reachable), else another of that side; none, no line.
-create or replace function public.siosia_due_json(p_user uuid)
+-- 2.16 (FR-365): with p_from / p_to only the items dated in between (a week's lines; null = no bound).
+create or replace function public.siosia_due_lines(p_user uuid, p_from timestamptz, p_to timestamptz)
 returns jsonb language sql stable security definer set search_path = public as $$
-  with o as (select * from siosia_owing(p_user, null)),
+  with o as (select * from siosia_owing(p_user, null) x
+              where (p_from is null or x.at >= p_from) and (p_to is null or x.at < p_to)),
   g0 as (
     select o.side,
            (array_agg(o.other order by o.at desc) filter (where siosia_reachable(p_user, o.other)))[1] as near,
@@ -5896,10 +6262,20 @@ returns jsonb language sql stable security definer set search_path = public as $
            'theyOwe', jsonb_build_object('services', l.ts, 'rides', l.tr),
            'weOwe', jsonb_build_object('services', l.ws, 'rides', l.wr),
            'net', round(l.ts + l.tr - l.ws - l.wr, 2), 'count', l.n, 'since', siosia_ms(l.since),
+           -- review of 2.16 (FR-371): every public id of that side a reminder reaches — Settle up finds
+           -- the side a link or a week line names, whichever of its people that is
+           'members', coalesce((select jsonb_agg(q.pid order by q.pid collate "C") from (
+                        select distinct p.public_id as pid from unnest(siosia_side_people(l.rep)) x join profiles p on p.user_id = x
+                         where siosia_reachable(p_user, x) and p.public_id is not null) q), '[]'::jsonb),
            'remindedAt', (select siosia_ms(max(s.created_at)) from settlements s
                            where s.kind = 'remind' and s.from_party = siosia_side(p_user) and s.to_party = l.side))
          order by l.since, l.party collate "C"), '[]'::jsonb)
     from l;
+$$;
+
+create or replace function public.siosia_due_json(p_user uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select siosia_due_lines(p_user, null, null);
 $$;
 
 -- 2.11 (FR-323, FR-324): a dobry Pancio as p_user's side sees it (SettlementView).
@@ -5913,17 +6289,34 @@ returns jsonb language sql stable security definer set search_path = public as $
     'comment', case when s.comment is not null then jsonb_build_object(
                  'text', s.comment, 'by', coalesce(nullif(siosia_nick(s.comment_by), ''), 'Deleted user'),
                  'at', siosia_ms(coalesce(s.comment_at, s.created_at))) end,
-    'canComment', not v.mine and s.comment is null and now() < s.created_at + interval '30 days')
+    'canComment', not v.mine and s.comment is null and now() < s.created_at + interval '30 days',
+    -- 2.16 (FR-371): the period (both null: a dobry Pancio from before 2.16) and what it covered —
+    -- each item as p_user's side sees it, oldest first (an item the retention removed: no date)
+    'periodFrom', to_char(s.period_from, 'YYYY-MM-DD'), 'periodTo', to_char(s.period_to, 'YYYY-MM-DD'),
+    'items', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'kind', case when i.ride_id is not null then 'ride' else 'appointment' end,
+               'id', coalesce(i.ride_id, i.appointment_id),
+               'at', siosia_ms(coalesce(a.starts_at, r.ended_at)),
+               'serviceId', a.service_id,
+               'amount', abs(i.amount),
+               'direction', case when (case when v.mine then i.amount else -i.amount end) >= 0 then 'in' else 'out' end)
+             order by coalesce(a.starts_at, r.ended_at) nulls first, coalesce(i.ride_id, i.appointment_id)::text collate "C")
+        from settlement_items i left join appointments a on a.id = i.appointment_id left join rides r on r.id = i.ride_id
+       where i.settlement_id = s.id), '[]'::jsonb))
   from (select s.from_party = siosia_side(p_user) as mine,
                case when s.from_party = siosia_side(p_user) then s.amount else -s.amount end as signed) v;
 $$;
 
--- My side's dobry Pancios of the last 90 days, newest first, 10 at most.
+-- My side's dobry Pancios of the last 90 days, newest first, 10 at most. Review of 2.16 (PAY-8): not
+-- one between two sides that are one side now (someone joined the family they settled with, an
+-- account merge) — a settlement of the family with itself is history nobody is shown or answers.
 create or replace function public.siosia_settlements_json(p_user uuid)
 returns jsonb language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_agg(siosia_settlement_json(s, p_user) order by s.created_at desc, s.id desc), '[]'::jsonb)
     from (select * from settlements x
-           where x.kind = 'settle' and (x.from_party = siosia_side(p_user) or x.to_party = siosia_side(p_user))
+           where x.kind = 'settle' and x.from_party <> x.to_party
+             and (x.from_party = siosia_side(p_user) or x.to_party = siosia_side(p_user))
              and x.created_at >= now() - interval '90 days'
            order by x.created_at desc, x.id desc limit 10) s;
 $$;
@@ -5935,27 +6328,33 @@ create or replace function public.siosia_report_side(p_people uuid[], p_start ti
 returns jsonb language sql stable security definer set search_path = public as $$
   with ap as (
     select a.service_id, siosia_cost_json(a) as cost, siosia_appt_owing(a) as owing, siosia_appt_due(a) as due_amount,
+           siosia_appt_amount(a) as amount,
            coalesce(nullif((select p.nickname from profiles p
                              where p.user_id = case when p_earned then a.client_id else a.provider_id end), ''), 'Deleted user') as who
       from appointments a
      where a.status = 'done' and a.starts_at >= p_start and a.starts_at < p_end
-       and case when p_earned then a.provider_id = any (p_people) else a.client_id = any (p_people) end),
+       and case when p_earned then a.provider_id = any (p_people) else a.client_id = any (p_people) end
+       -- 2.16 (FR-378, PAY-10): work between two of these people (the Family scope) is shown apart
+       and not coalesce(a.client_id = any (p_people) and a.provider_id = any (p_people), false)),
   lines as (
     select who, service_id, count(*)::int as n, sum((cost ->> 'minutes')::int)::int as minutes,
            round(sum(coalesce((cost ->> 'total')::numeric, 0)), 2) as total,
-           -- 2.11 (FR-321): what of it is still to pay
-           round(sum(case when owing then greatest(0, least(due_amount, coalesce((cost ->> 'total')::numeric, 0))) else 0 end), 2) as due
+           -- 2.11 (FR-321): what of it is still to pay — 2.16 (PAY-3): its tip included, so the marks add up;
+           -- review of 2.16: signed, a correction owed back (below 0) counts against the line as in weekDue
+           round(sum(case when owing then least(due_amount, amount) else 0 end), 2) as due
       from ap group by who, service_id),
   rd as (
     select count(*)::int as n, round(coalesce(sum(r.fare), 0), 2) as total, coalesce(sum(r.tip), 0) as tips,
-           round(coalesce(sum(greatest(0, least(siosia_ride_due(r), r.fare))) filter (where siosia_ride_owing(r)), 0), 2) as due from rides r
+           round(coalesce(sum(least(siosia_ride_due(r), siosia_ride_amount(r))) filter (where siosia_ride_owing(r)), 0), 2) as due from rides r
      where r.status = 'completed' and r.ended_at >= p_start and r.ended_at < p_end
-       and case when p_earned then r.driver_id = any (p_people) else r.rider_id = any (p_people) end),
+       and case when p_earned then r.driver_id = any (p_people) else r.rider_id = any (p_people) end
+       and not coalesce(r.rider_id = any (p_people) and r.driver_id = any (p_people), false)),
   -- 2.9 (FR-316): tips count in the week of their appointment or ride.
   tp as (
     select round(coalesce((select sum(a.tip) from appointments a
                             where a.status = 'done' and a.starts_at >= p_start and a.starts_at < p_end
-                              and case when p_earned then a.provider_id = any (p_people) else a.client_id = any (p_people) end), 0)
+                              and case when p_earned then a.provider_id = any (p_people) else a.client_id = any (p_people) end
+                              and not coalesce(a.client_id = any (p_people) and a.provider_id = any (p_people), false)), 0)
                  + (select tips from rd), 2) as total)
   select jsonb_build_object(
     'total', round(coalesce((select sum(total) from lines), 0) + (select total from rd) + (select total from tp), 2),
@@ -5965,6 +6364,24 @@ returns jsonb language sql stable security definer set search_path = public as $
                                            order by total desc, who, service_id) from lines), '[]'::jsonb),
     'servicesTotal', round(coalesce((select sum(total) from lines), 0), 2),
     'rides', (select jsonb_build_object('count', n, 'total', total, 'due', due) from rd));
+$$;
+
+-- 2.16 (FR-378, PAY-10): the week's work between two of these people — how many items and their
+-- cost, fares and tips (the Family scope shows it apart from Spent and Earned).
+create or replace function public.siosia_report_inside(p_people uuid[], p_start timestamptz, p_end timestamptz)
+returns jsonb language sql stable security definer set search_path = public as $$
+  with ap as (
+    select coalesce((siosia_cost_json(a) ->> 'total')::numeric, 0) as cost, coalesce(a.tip, 0) as tip from appointments a
+     where a.status = 'done' and a.starts_at >= p_start and a.starts_at < p_end
+       and a.client_id = any (p_people) and a.provider_id = any (p_people)),
+  rd as (
+    select r.fare, coalesce(r.tip, 0) as tip from rides r
+     where r.status = 'completed' and r.ended_at >= p_start and r.ended_at < p_end
+       and r.rider_id = any (p_people) and r.driver_id = any (p_people))
+  select jsonb_build_object(
+    'count', (select count(*) from ap)::int + (select count(*) from rd)::int,
+    'total', round(round(coalesce((select sum(cost) from ap), 0), 2) + round(coalesce((select sum(fare) from rd), 0), 2)
+                   + round(coalesce((select sum(tip) from ap), 0) + coalesce((select sum(tip) from rd), 0), 2), 2));
 $$;
 
 -- A week (Monday p_monday, local) for these people: its bounds, spent, earned and the net.
@@ -6007,7 +6424,12 @@ begin
   return siosia_ok(siosia_week_json(v_people, v_mon, c.timezone, c.currency) || jsonb_build_object(
     'scope', case when v_on then 'family' else 'me' end,
     'due', siosia_due_json(v_uid),
+    -- 2.16 (FR-365, PAY-3): what of this week is still to pay, one line per other side
+    'weekDue', siosia_due_lines(v_uid, v_mon::timestamp at time zone c.timezone, (v_mon + 7)::timestamp at time zone c.timezone),
     'settlements', siosia_settlements_json(v_uid),
+    -- 2.16 (FR-378, PAY-10): the Family scope's work inside the family, apart
+    'inside', case when v_on then siosia_report_inside(v_people, v_mon::timestamp at time zone c.timezone,
+                                                       (v_mon + 7)::timestamp at time zone c.timezone) end,
     'hasFamily', v_family,
     'members', case when v_on then (
       select jsonb_agg(jsonb_build_object('nickname', siosia_nick(m),
@@ -6031,10 +6453,12 @@ begin
 end $$;
 
 -- 2.11 (FR-322, V79): ask the other side to pay what they owe my side, net — once per 12 hours.
-create or replace function public.siosia_remind_payment(p_party text)
+-- 2.16 (FR-368): with p_until only what is dated up to the end of that day (local), and the push
+-- names that period; the 12-hour limit stays per pair. Twin of Engine.remindPayment(uid, party, until).
+create or replace function public.siosia_remind_payment(p_party text, p_until date)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_other uuid; v_me text; v_them text;
-  v_net numeric; v_n int; v_since timestamptz; c app_config; m uuid;
+  v_net numeric; v_n int; v_since timestamptz; c app_config; m uuid; v_params jsonb; v_from date;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
@@ -6044,103 +6468,186 @@ begin
   v_them := siosia_side(v_other);
   perform pg_advisory_xact_lock(hashtext('settle:' || least(v_me, v_them) || '|' || greatest(v_me, v_them)));
   select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int, min(o.at)
-    into v_net, v_n, v_since from siosia_owing(v_uid, v_them) o;
+    into v_net, v_n, v_since from siosia_owing(v_uid, v_them, p_until) o;
   if v_net <= 0 then return siosia_err('illegal_transition'); end if;
   if exists (select 1 from settlements where kind = 'remind' and from_party = v_me and to_party = v_them
                                           and now() < created_at + interval '12 hours') then
     return siosia_err('rate_limited');
   end if;
-  insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count)
-  values ('remind', v_uid, v_other, v_me, v_them, v_net, v_n);
   select * into c from app_config where id = 1;
+  v_from := (v_since at time zone c.timezone)::date;
+  insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count, period_from, period_to)
+  values ('remind', v_uid, v_other, v_me, v_them, v_net, v_n, case when p_until is not null then v_from end, p_until);
+  v_params := jsonb_build_object('sender', siosia_nick(v_uid), 'total', v_net, 'currency', c.currency,
+                                 'since', to_char(v_from, 'YYYY-MM-DD'),
+                                 'party', coalesce((select public_id from profiles where user_id = v_uid), ''));
+  if p_until is not null then
+    v_params := v_params || jsonb_build_object('periodFrom', to_char(v_from, 'YYYY-MM-DD'), 'periodTo', to_char(p_until, 'YYYY-MM-DD'));
+  end if;
   foreach m in array siosia_side_people(v_other) loop
-    perform siosia_push(m, 'pay_remind', null, jsonb_build_object('sender', siosia_nick(v_uid), 'total', v_net, 'currency', c.currency,
-                                                                  'since', to_char(v_since at time zone c.timezone, 'YYYY-MM-DD')));
+    perform siosia_push(m, 'pay_remind', null, v_params);
   end loop;
   foreach m in array siosia_side_people(v_uid) loop perform siosia_notify(m); end loop;
   return siosia_ok(jsonb_build_object('net', v_net));
 end $$;
 
--- 2.11 (FR-323, V79): dobry Pancio — everything still to pay between my side and theirs, both ways,
--- is paid now, so the balance is zero. Either side may press it; the other side hears it.
-create or replace function public.siosia_settle_up(p_party text)
+-- 2.11: the one-argument reminder of an app before 2.16 — everything still to pay.
+create or replace function public.siosia_remind_payment(p_party text)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_other uuid; v_me text; v_them text;
-  v_net numeric; v_n int; v_appts uuid[]; v_rides uuid[]; v_id uuid; c app_config; m uuid;
 begin
-  if v_err is not null then return siosia_err(v_err); end if;
-  perform siosia_sweep();
-  select x.other, x.err into v_other, v_err from siosia_other_party(v_uid, p_party) x;
-  if v_err is not null then return siosia_err(v_err); end if;
-  v_me := siosia_side(v_uid);
-  v_them := siosia_side(v_other);
-  perform pg_advisory_xact_lock(hashtext('settle:' || least(v_me, v_them) || '|' || greatest(v_me, v_them)));
-  select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
-         array_agg(o.appt_id) filter (where o.appt_id is not null), array_agg(o.ride_id) filter (where o.ride_id is not null)
-    into v_net, v_n, v_appts, v_rides from siosia_owing(v_uid, v_them) o;
-  if v_n = 0 then return siosia_err('illegal_transition'); end if;
-  insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count)
-  values ('settle', v_uid, v_other, v_me, v_them, v_net, v_n) returning id into v_id;
-  update appointments x set settled_at = now(), settlement_id = v_id, settled_amount = siosia_appt_amount(x) where x.id = any (coalesce(v_appts, '{}'));
-  update rides x set settled_at = now(), settlement_id = v_id, settled_amount = siosia_ride_amount(x) where x.id = any (coalesce(v_rides, '{}'));
-  select * into c from app_config where id = 1;
-  foreach m in array siosia_side_people(v_other) loop
-    perform siosia_push(m, 'pay_settled', null, jsonb_build_object(
-      'sender', siosia_nick(v_uid), 'total', abs(v_net), 'currency', c.currency, 'count', v_n,
-      'status', case when v_net > 0 then 'received' when v_net < 0 then 'paid' else 'even' end));
-  end loop;
-  foreach m in array siosia_side_people(v_uid) || siosia_side_people(v_other) loop perform siosia_notify(m); end loop;
-  return siosia_ok(jsonb_build_object('count', v_n, 'net', v_net));
+  return siosia_remind_payment(p_party, null::date);
 end $$;
 
--- 2.15 (FR-361, V104, PAY-2): dobry Pancio settles what the dialog showed. Inside the same pair lock,
--- after the sweep: the item rows are locked (a tip or a paid mark landing now waits, PAY-12), then the
--- net — summed as the To settle line sums it (siosia_due_json) — and the count are compared with the
--- expected ones; any difference → 'changed' and nothing is settled (the client reloads the report and
--- asks again). Otherwise exactly the one-argument settle above, which stays for cached old clients.
--- Twin of Engine.settleUp(uid, party, expect): the engine's absent (undefined/null) expect is the
--- one-argument function; null fields here are its bad_input; cents compared by round(·, 2) on both sides.
-create or replace function public.siosia_settle_up(p_party text, p_expect_net numeric, p_expect_count int)
+-- 2.16 (FR-366, V107–V109, PAY-1, PAY-12): dobry Pancio — the one body of the three siosia_settle_up
+-- signatures (the caller checked the guard and its arguments). Inside the pair lock, after the sweep:
+-- the item rows dated up to the end of p_until (local; null = everything; appointments by start,
+-- rides by end) are locked — a tip or a paid mark landing now waits — then summed; p_check compares the
+-- net (summed as the To settle line sums it) and the count with the expected ones ('changed', nothing
+-- settled). The settlement records its period (the oldest item covered, p_until), both ways and one
+-- settlement_items row per item with the amount settled now; the balance after is the total minus the
+-- period's net, and 'received / paid / even' is the period's. Twin of Engine.settleUp.
+create or replace function public.siosia_settle_core(p_uid uuid, p_party text, p_until date, p_check boolean,
+                                                      p_expect_net numeric, p_expect_count int)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_other uuid; v_me text; v_them text;
-  v_net numeric; v_shown numeric; v_n int; v_appts uuid[]; v_rides uuid[]; v_id uuid; c app_config; m uuid;
+declare v_other uuid; v_err text; v_me text; v_them text; c app_config;
+  v_net numeric; v_shown numeric; v_n int; v_in numeric; v_out numeric; v_since timestamptz; v_from date;
+  v_appts uuid[]; v_rides uuid[]; v_id uuid; m uuid; v_rest numeric; v_rest_n int; v_rest_week boolean;
+  v_params jsonb; v_set jsonb;
 begin
-  if v_err is not null then return siosia_err(v_err); end if;
-  -- A missing or non-finite expected net (numeric NaN / ±Infinity) is bad_input, first — as the engine.
-  if p_expect_net is null or p_expect_count is null or p_expect_net::text in ('NaN', 'Infinity', '-Infinity') then
-    return siosia_err('bad_input');
-  end if;
   perform siosia_sweep();
-  select x.other, x.err into v_other, v_err from siosia_other_party(v_uid, p_party) x;
+  select x.other, x.err into v_other, v_err from siosia_other_party(p_uid, p_party) x;
   if v_err is not null then return siosia_err(v_err); end if;
-  v_me := siosia_side(v_uid);
+  v_me := siosia_side(p_uid);
   v_them := siosia_side(v_other);
+  select * into c from app_config where id = 1;
   perform pg_advisory_xact_lock(hashtext('settle:' || least(v_me, v_them) || '|' || greatest(v_me, v_them)));
   select array_agg(o.appt_id) filter (where o.appt_id is not null), array_agg(o.ride_id) filter (where o.ride_id is not null)
-    into v_appts, v_rides from siosia_owing(v_uid, v_them) o;
+    into v_appts, v_rides from siosia_owing(p_uid, v_them, p_until) o;
   perform 1 from appointments x where x.id = any (coalesce(v_appts, '{}')) order by x.id for update;
   perform 1 from rides x where x.id = any (coalesce(v_rides, '{}')) order by x.id for update;
+  -- Review of 2.16 (PAY-12): ONE read after the lock, of the locked rows only — what is still owing
+  -- of them now, with its amount. The totals, the count, the settlement_items rows and the settled
+  -- marks all come from this one set (each statement of plpgsql takes its own snapshot: a second
+  -- read could see a ride completed, a tip or an item that was not locked meanwhile).
+  select coalesce(jsonb_agg(jsonb_build_object('a', o.appt_id, 'r', o.ride_id, 'they_owe', o.they_owe, 'rides', o.rides,
+                                               'amount', o.amount, 'at', o.at)), '[]'::jsonb)
+    into v_set from siosia_owing(p_uid, v_them, p_until) o
+   where o.appt_id = any (coalesce(v_appts, '{}')) or o.ride_id = any (coalesce(v_rides, '{}'));
   select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
          round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
            + round(coalesce(sum(o.amount) filter (where o.they_owe and o.rides), 0), 2)
            - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2)
            - round(coalesce(sum(o.amount) filter (where not o.they_owe and o.rides), 0), 2),
-         array_agg(o.appt_id) filter (where o.appt_id is not null), array_agg(o.ride_id) filter (where o.ride_id is not null)
-    into v_net, v_n, v_shown, v_appts, v_rides from siosia_owing(v_uid, v_them) o;
+         round(coalesce(sum(o.amount) filter (where o.they_owe), 0), 2), round(coalesce(sum(o.amount) filter (where not o.they_owe), 0), 2),
+         min(o.at)
+    into v_net, v_n, v_shown, v_in, v_out, v_since
+    from jsonb_to_recordset(v_set) as o(a uuid, r uuid, they_owe boolean, rides boolean, amount numeric, at timestamptz);
   if v_n = 0 then return siosia_err('illegal_transition'); end if;
-  if round(v_shown, 2) <> round(p_expect_net, 2) or v_n <> p_expect_count then return siosia_err('changed'); end if;
-  insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count)
-  values ('settle', v_uid, v_other, v_me, v_them, v_net, v_n) returning id into v_id;
-  update appointments x set settled_at = now(), settlement_id = v_id, settled_amount = siosia_appt_amount(x) where x.id = any (coalesce(v_appts, '{}'));
-  update rides x set settled_at = now(), settlement_id = v_id, settled_amount = siosia_ride_amount(x) where x.id = any (coalesce(v_rides, '{}'));
-  select * into c from app_config where id = 1;
+  if p_check and (round(v_shown, 2) <> round(p_expect_net, 2) or v_n <> p_expect_count) then return siosia_err('changed'); end if;
+  v_from := (v_since at time zone c.timezone)::date;
+  insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count, period_from, period_to, amount_in, amount_out)
+  values ('settle', p_uid, v_other, v_me, v_them, v_net, v_n, v_from, p_until, v_in, v_out) returning id into v_id;
+  -- one row per item, the amount settled now (before the items are marked: they still owe it)
+  insert into settlement_items (settlement_id, appointment_id, ride_id, amount)
+  select v_id, o.a, o.r, case when o.they_owe then o.amount else -o.amount end
+    from jsonb_to_recordset(v_set) as o(a uuid, r uuid, they_owe boolean, amount numeric);
+  -- settled: what was there before plus what was counted now (not the live amount recomputed)
+  update appointments x set settled_at = now(), settlement_id = v_id, settled_amount = round(coalesce(x.settled_amount, 0) + o.amount, 2)
+    from jsonb_to_recordset(v_set) as o(a uuid, amount numeric) where o.a is not null and x.id = o.a;
+  update rides x set settled_at = now(), settlement_id = v_id, settled_amount = round(coalesce(x.settled_amount, 0) + o.amount, 2)
+    from jsonb_to_recordset(v_set) as o(r uuid, amount numeric) where o.r is not null and x.id = o.r;
+  -- what stays open between the two sides after this period (above 0: they still owe my side)
+  select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
+         coalesce(bool_and(o.at >= date_trunc('week', now() at time zone c.timezone)::timestamp at time zone c.timezone), true)
+    into v_rest, v_rest_n, v_rest_week from siosia_owing(p_uid, v_them, null) o;
+  v_params := jsonb_build_object(
+    'sender', siosia_nick(p_uid), 'total', abs(v_net), 'currency', c.currency, 'count', v_n,
+    'status', case when v_net > 0 then 'received' when v_net < 0 then 'paid' else 'even' end,
+    'party', coalesce((select public_id from profiles where user_id = p_uid), ''),
+    'periodFrom', to_char(v_from, 'YYYY-MM-DD'),
+    'periodTo', to_char(coalesce(p_until, (now() at time zone c.timezone)::date), 'YYYY-MM-DD'));
+  if v_rest_n > 0 then
+    v_params := v_params || jsonb_build_object('rest', abs(v_rest), 'restCount', v_rest_n, 'restWeek', v_rest_week);
+  end if;
   foreach m in array siosia_side_people(v_other) loop
-    perform siosia_push(m, 'pay_settled', null, jsonb_build_object(
-      'sender', siosia_nick(v_uid), 'total', abs(v_net), 'currency', c.currency, 'count', v_n,
-      'status', case when v_net > 0 then 'received' when v_net < 0 then 'paid' else 'even' end));
+    perform siosia_push(m, 'pay_settled', null, v_params);
   end loop;
-  foreach m in array siosia_side_people(v_uid) || siosia_side_people(v_other) loop perform siosia_notify(m); end loop;
-  return siosia_ok(jsonb_build_object('count', v_n, 'net', v_net));
+  foreach m in array siosia_side_people(p_uid) || siosia_side_people(v_other) loop perform siosia_notify(m); end loop;
+  return siosia_ok(jsonb_build_object('count', v_n, 'net', v_net, 'from', to_char(v_from, 'YYYY-MM-DD'),
+                                      'to', to_char(p_until, 'YYYY-MM-DD'), 'rest', v_rest, 'restCount', v_rest_n));
+end $$;
+
+-- 2.11 (FR-323, V79): dobry Pancio of an app before 2.15 — everything still to pay between my side
+-- and theirs, both ways, unchecked. The same answer as before 2.16: the count and the net.
+create or replace function public.siosia_settle_up(p_party text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); r jsonb;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  r := siosia_settle_core(auth.uid(), p_party, null, false, null, null);
+  if r ? 'error' then return r; end if;
+  return siosia_ok(jsonb_build_object('count', r -> 'ok' -> 'count', 'net', r -> 'ok' -> 'net'));
+end $$;
+
+-- 2.15 (FR-361, V104, PAY-2): dobry Pancio settles what the dialog showed (everything, an app of
+-- 2.15): a missing or non-finite expected net (numeric NaN / ±Infinity) is bad_input, first — as the
+-- engine; a different net or count 'changed'. The same answer as before 2.16: the count and the net.
+create or replace function public.siosia_settle_up(p_party text, p_expect_net numeric, p_expect_count int)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); r jsonb;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  if p_expect_net is null or p_expect_count is null or p_expect_net::text in ('NaN', 'Infinity', '-Infinity') then
+    return siosia_err('bad_input');
+  end if;
+  r := siosia_settle_core(auth.uid(), p_party, null, true, p_expect_net, p_expect_count);
+  if r ? 'error' then return r; end if;
+  return siosia_ok(jsonb_build_object('count', r -> 'ok' -> 'count', 'net', r -> 'ok' -> 'net'));
+end $$;
+
+-- 2.16 (FR-366, feature settlePeriod): dobry Pancio up to a chosen day (p_until; null = everything).
+-- No defaults on purpose: PostgREST picks the function by the names of the arguments sent, and each
+-- of the three signatures has its own set ({p_party} · {p_party, p_expect_net, p_expect_count} ·
+-- {p_party, p_until, p_expect_net, p_expect_count}) — a default would make two of them match.
+-- Both expected values null = unchecked; one of them null, or a non-finite net, bad_input.
+create or replace function public.siosia_settle_up(p_party text, p_until date, p_expect_net numeric, p_expect_count int)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true);
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  if (p_expect_net is null) <> (p_expect_count is null) or coalesce(p_expect_net::text in ('NaN', 'Infinity', '-Infinity'), false) then
+    return siosia_err('bad_input');
+  end if;
+  return siosia_settle_core(auth.uid(), p_party, p_until, p_expect_net is not null, p_expect_net, p_expect_count);
+end $$;
+
+-- 2.16 (FR-367): the ledger with one other side — every item still to pay, oldest first: its date
+-- (an appointment's start, a ride's end), kind, service, amount due, tip, which way, its week (Monday,
+-- local) and whether it changed after an earlier dobry Pancio. Twin of Engine.dueItems.
+create or replace function public.siosia_due_items(p_party text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); v_other uuid; c app_config;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  perform siosia_sweep();
+  select x.other, x.err into v_other, v_err from siosia_other_party(v_uid, p_party) x;
+  if v_err is not null then return siosia_err(v_err); end if;
+  select * into c from app_config where id = 1;
+  return siosia_ok(coalesce((
+    select jsonb_agg(jsonb_build_object(
+             'kind', case when o.ride_id is not null then 'ride' else 'appointment' end,
+             'id', coalesce(o.ride_id, o.appt_id),
+             'at', siosia_ms(o.at),
+             'serviceId', a.service_id,
+             'amount', o.amount,
+             'tip', coalesce(case when o.ride_id is not null then r.tip else a.tip end, 0),
+             'direction', case when o.they_owe then 'in' else 'out' end,
+             'week', to_char(date_trunc('week', o.at at time zone c.timezone)::date, 'YYYY-MM-DD'),
+             'changed', (case when o.ride_id is not null then r.settlement_id else a.settlement_id end) is not null)
+           order by o.at, coalesce(o.ride_id, o.appt_id)::text collate "C")
+      from siosia_owing(v_uid, siosia_side(v_other), null) o
+      left join appointments a on a.id = o.appt_id
+      left join rides r on r.id = o.ride_id), '[]'::jsonb));
 end $$;
 
 -- 2.11 (FR-324, V80): the side that got a dobry Pancio answers it — once, 1–280 characters, 30 days;
@@ -6152,7 +6659,7 @@ declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); s settlement
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
-  select * into s from settlements where id = p_id and kind = 'settle' and to_party = siosia_side(v_uid) for update;
+  select * into s from settlements where id = p_id and kind = 'settle' and to_party = siosia_side(v_uid) and from_party <> to_party for update;
   if s.id is null then return siosia_err('not_found'); end if;
   if s.comment is not null then return siosia_err('illegal_transition'); end if;
   if now() >= s.created_at + interval '30 days' then return siosia_err('window_closed'); end if;
@@ -6326,12 +6833,12 @@ end $$;
 create or replace function public.siosia_whoami(p_device text)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_uid uuid := auth.uid(); v_anon boolean := coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false);
-  v_blocked boolean := siosia_anon_blocked(); v_into text; v_member boolean := false;
+  v_blocked boolean := siosia_anon_blocked(); v_into text; v_into_name text; v_member boolean := false;
   v_room boolean := (select count(*) from memberships where user_id = auth.uid()) < 20;
 begin
   if v_uid is null then return siosia_err('forbidden'); end if;
   if coalesce(char_length(p_device), 0) not between 1 and 80 then return siosia_err('bad_input'); end if;
-  select coalesce(q.public_id, '?') into v_into
+  select coalesce(q.public_id, '?'), nullif(q.nickname, '') into v_into, v_into_name
     from profiles p left join profiles q on q.user_id = p.merged_into
    where p.user_id = v_uid and p.merged_into is not null;
   if v_into is null and not v_blocked then
@@ -6355,6 +6862,8 @@ begin
     'anonymous', v_anon,
     'signInRequired', v_blocked,
     'mergedInto', v_into,
+    -- 2.16 (FR-380, FAM-3): whose account this sign-in now leads to
+    'mergedName', v_into_name,
     'publicId', (select public_id from profiles where user_id = v_uid and not deleted),
     'sandbox', siosia_sandbox(v_uid)));
 end $$;
@@ -6483,6 +6992,7 @@ begin
   update contracts set provider_id = p_into where provider_id = p_from;
   update contracts set proposed_by = p_into where proposed_by = p_from;
   update contracts set ended_by = p_into where ended_by = p_from;
+  update contracts set applied_by = p_into where applied_by = p_from; -- 2.16
   update appointment_changes set proposed_by = p_into where proposed_by = p_from; -- 2.14
   update member_invites set from_user = p_into where from_user = p_from;
   update member_invites set used_by = p_into where used_by = p_from;
@@ -6532,6 +7042,8 @@ begin
   v_key := 'p:' || coalesce((select master_id from profiles where user_id = p_into and not deleted), p_into::text);
   update settlements set from_party = v_key where from_party in ('p:' || p_from::text, 'p:' || p_into::text) and from_party <> v_key;
   update settlements set to_party = v_key where to_party in ('p:' || p_from::text, 'p:' || p_into::text) and to_party <> v_key;
+  -- 2.16 (FR-374, PAY-8): p_into took p_from's family seat — the person's history goes with the side
+  perform siosia_follow_side(v_key, p_into);
   if exists (select 1 from vehicles where user_id = p_from) then
     if exists (select 1 from vehicles where user_id = p_into) then delete from vehicles where user_id = p_from;
     else update vehicles set user_id = p_into where user_id = p_from; end if;
@@ -7264,7 +7776,15 @@ grant execute on function public.siosia_contract_apply_past(uuid, text) to authe
 grant execute on function public.siosia_remind_payment(text) to authenticated;
 grant execute on function public.siosia_settle_up(text) to authenticated;
 grant execute on function public.siosia_settle_up(text, numeric, int) to authenticated; -- 2.15 (FR-361)
+-- 2.16 (FR-366–374, FR-372)
+grant execute on function public.siosia_settle_up(text, date, numeric, int) to authenticated;
+grant execute on function public.siosia_remind_payment(text, date) to authenticated;
+grant execute on function public.siosia_due_items(text) to authenticated;
+grant execute on function public.siosia_unmark_paid(uuid) to authenticated;
 grant execute on function public.siosia_comment_settlement(uuid, text) to authenticated;
+-- 2.16 part 2 (FR-375, FR-376)
+grant execute on function public.siosia_family_preview(uuid) to authenticated;
+grant execute on function public.siosia_contract_preview(uuid, text) to authenticated;
 -- 2.12
 grant execute on function public.siosia_whoami(text) to authenticated;
 grant execute on function public.siosia_absorb(text, text, boolean) to authenticated;

@@ -1751,9 +1751,11 @@ describe("kids, kid ratings, photos, chat (2.3: FR-200–225, V44–V48)", () =>
     expect(await counts()).toEqual({ m: 2, ak: 1, kr: 1, k: 1 });
     expect((await getAppt(U.siosia, a.id)).kids).toEqual([expect.objectContaining({ id: z.id })]);
     // Retention: a 13-month-old ride goes with its messages, an appointment with its thread,
-    // attachments and kid ratings; the kid itself stays (its summary empties).
-    await h.admin("update public.rides set status = 'completed', ended_at = now() - interval '13 months' where id = $1", [ride.id]);
-    await h.admin("update public.appointments set ended_at = now() - interval '13 months' where id = $1", [a.id]);
+    // attachments and kid ratings; the kid itself stays (its summary empties). 2.16 (PAY-11): only
+    // once nothing of them is still to pay — the two are paid here.
+    await h.admin("update public.rides set status = 'completed', ended_at = now() - interval '13 months', paid = true where id = $1", [ride.id]);
+    await h.admin("update public.appointments set ended_at = now() - interval '13 months', starts_at = now() - interval '13 months' - interval '3 hours' where id = $1", [a.id]);
+    await h.admin("update public.appointments x set settled_amount = public.siosia_appt_amount(x), settled_at = now() where id = $1", [a.id]);
     await h.admin("select public.siosia_retention()");
     expect(await counts()).toEqual({ m: 0, ak: 0, kr: 0, k: 1 });
     expect((await kidsOf(U.client))[0]).toMatchObject({ id: z.id, rating: { mean: null, count: 0 }, ratings: [] });

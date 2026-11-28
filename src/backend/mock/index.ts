@@ -218,6 +218,9 @@ export class MockBackend implements Backend {
   markPaid(rideId: string) {
     return this.call((e) => e.markPaid(this.uid, rideId));
   }
+  unmarkPaid(rideId: string) {
+    return this.call((e) => e.unmarkPaid(this.uid, rideId));
+  }
   markCollected(rideId: string) {
     return this.call((e) => e.markCollected(this.uid, rideId));
   }
@@ -353,6 +356,9 @@ export class MockBackend implements Backend {
   leaveFamily() {
     return this.call((e) => e.leaveFamily(this.uid));
   }
+  familyPreview(inviteId: string | null) {
+    return this.call((e) => e.familyPreview(this.uid, inviteId));
+  }
   contracts() {
     return this.call((e) => e.contracts(this.uid));
   }
@@ -371,11 +377,17 @@ export class MockBackend implements Backend {
   applyContractToPast(id: string, from: string) {
     return this.call((e) => e.applyContractToPast(this.uid, id, from));
   }
-  remindPayment(party: string) {
-    return this.call((e) => e.remindPayment(this.uid, party));
+  contractPreview(id: string, from: string) {
+    return this.call((e) => e.contractPreview(this.uid, id, from));
   }
-  settleUp(party: string, expect?: { net: number; count: number }) {
-    return this.call((e) => e.settleUp(this.uid, party, expect));
+  remindPayment(party: string, until?: string | null) {
+    return this.call((e) => e.remindPayment(this.uid, party, until));
+  }
+  settleUp(party: string, expect?: { net: number; count: number } | null, until?: string | null) {
+    return this.call((e) => e.settleUp(this.uid, party, expect, until));
+  }
+  dueItems(party: string) {
+    return this.call((e) => e.dueItems(this.uid, party));
   }
   commentSettlement(id: string, text: string) {
     return this.call((e) => e.commentSettlement(this.uid, id, text));

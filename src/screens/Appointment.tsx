@@ -29,10 +29,12 @@ import { AttachedKidCards, KidPicker, RateKidBox, useMyKids } from "../component
 import { PlaceInput } from "../components/PlaceInput";
 import { PartyAvatar } from "../components/ProfileIcon";
 import { ComingHomeBox, ComingLine, SessionFeedSection } from "../components/SessionFeed";
+import { PayMark } from "../components/PayMark";
 import { TipBox } from "../components/Tip";
 import { rangeTimes, timeText, whenText } from "../components/when";
 import { Confirm, Money, Panel, RatingBadge, StarInput, useBusy } from "../components/ui";
 import { computeFare } from "../core/fare";
+import { priceFor, round2 } from "../core/money";
 import { haversineKm } from "../core/geo";
 import { derivedPickup } from "../core/time";
 import type { AppointmentView, AttachedRide, CatalogItem, ChangeInput, ChangeKind, ChangePickup, ChangeView, Leg, Place, RideTemplateInput } from "../core/types";
@@ -551,6 +553,8 @@ function PaymentSection({
           </strong>
         </div>
       )}
+      {/* 2.16 (FR-369): still to pay, or the day a dobry Pancio settled it */}
+      <PayMark pay={a.pay} />
       {onPropose && (
         <span className="with-info">
           <button type="button" className="btn btn-secondary btn-small" onClick={onPropose} data-testid="payment-propose">
@@ -940,7 +944,7 @@ function RateBox({ a, onRated }: { a: AppointmentView; onRated: () => void }) {
 // ---------- 2.14: proposing a change (FR-334–339) ----------
 
 const DAY_MS = 24 * 3600_000;
-const round2 = (n: number) => Math.round(n * 100) / 100;
+// 2.16 (PAY-13): money as the server rounds it (money.ts).
 
 /** How far back a move may go, and how long after the end a done appointment may still be moved (FR-342). */
 const BACK_MS = 30 * DAY_MS;
@@ -1211,7 +1215,7 @@ function ProposeChange({ a, kinds, past = true, initial, onDone, reload }: { a: 
   const length = kind === "move" ? duration : minutes;
   const newStart = kind === "move" ? startMs : a.startsAt;
   const newEnd = newStart + length * 60_000;
-  const price = a.rate !== null ? round2((a.rate * length) / 60) : done ? (a.cost?.total ?? null) : a.price;
+  const price = a.rate !== null ? priceFor(a.rate, length) : done ? (a.cost?.total ?? null) : a.price;
   const same = kind === "move" ? startMs === a.startsAt && duration === a.durationMin && samePlace(place, a.place) && chosen.length === 0 : minutes === current;
   const needsPlace = entry ? entry.needsPlace : !!a.place;
   // The server's time rules, checked here first (FR-342, V96): 30 days back at most, maxDays ahead,

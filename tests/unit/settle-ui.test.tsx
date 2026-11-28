@@ -41,7 +41,10 @@ const report = (due: DueLine[], settlements: SettlementView[]): WeeklyReport => 
   settlements
 });
 
-function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, deployment = DEFAULT_CONFIG) {
+/** The 2.15 To settle section: a database without 2.16's settlePeriod (its dobry Pancio confirms here). */
+const V215 = { ...DEFAULT_CONFIG, features: (DEFAULT_CONFIG.features ?? []).filter((f) => f !== "settlePeriod") };
+
+function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, deployment = V215) {
   const store = new AppStore();
   store.backend = backend as Backend;
   (store as unknown as { snap: object }).snap = {

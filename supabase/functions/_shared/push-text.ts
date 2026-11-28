@@ -41,8 +41,13 @@ export type PushKind =
   | "contract_accepted"
   | "contract_declined"
   | "contract_ended"
-  // 2.10 (FR-319): an active contract applied to past appointments (opens the Family panel)
+  // 2.10 (FR-319): an active contract applied to past appointments (opens the Family panel; 2.16 FR-377:
+  // that contract's card, listing what changed)
   | "contract_applied"
+  // 2.16 (FR-375, PAY-7, FAM-2): a contract ended (or a proposal lapsed) because someone joined a
+  // family or left one — reason "joined" (the client joined another family), "joined_you" (the
+  // provider joined the recipient's family), "left" (the family the contract was with is gone)
+  | "contract_closed"
   | "appt_summary"
   | "weekly_report"
   // 2.9 (FR-314, FR-315): a tip after an appointment (opens C3) and after a ride (opens History)
@@ -52,6 +57,9 @@ export type PushKind =
   | "pay_remind"
   | "pay_settled"
   | "pay_comment"
+  // 2.16 (FR-372, PAY-5): the rider marked a ride paid / took it back (to the driver; open History)
+  | "ride_paid"
+  | "ride_unpaid"
   // 2.12.1: the operator asks a phone still without an account to sign in (opens ☰ → Account)
   | "sign_in"
   // 2.14 (FR-338): a change of an appointment proposed / accepted / declined (open C3), and a driver's
@@ -150,6 +158,19 @@ export interface PushParams {
   dropped?: boolean;
   /** 2.15 (FR-354): why a booking was cancelled — "rider", "appointment_cancelled", "appointment_changed" (none = neutral words). */
   reason?: string;
+  /** 2.16 (FR-368, FR-371): settling up — the presser's public id (opens Settle up with that side), the
+   *  period ("YYYY-MM-DD"), and what stays open after it (rest, how many, all of it from this week). */
+  party?: string;
+  periodFrom?: string;
+  periodTo?: string;
+  rest?: number;
+  restCount?: number;
+  restWeek?: boolean;
+  /** 2.16 (FR-377): the contract a notification is about (contract_applied opens its card). */
+  contract?: string;
+  /** 2.16 (FR-375): contract_closed — the family joined (names), and whether it was only a proposal. */
+  family?: string;
+  proposal?: boolean;
 }
 
 export interface PushText {
@@ -306,12 +327,15 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     contract_declined: ["{sender} declined the contract", "Nothing changes; you can propose other rates."],
     contract_ended: ["{sender} ended the contract", "New requests follow the price list again."],
     contract_applied: ["{sender} applied the contract to past appointments", "Since {since}: {count} now at the contract's rates."],
+    contract_closed: ["Your contract with {sender} ended", "New requests follow the price list again."],
     appt_summary: ["Summary: {service} {when}", "{duration} · {total}{corrected}"],
     weekly_report: ["Your week in Siosia", "Last week: spent {spent} · earned {earned}."],
     appt_tip: ["{sender} left you a tip: {total}", "For {service} {when}. Thank you!"],
     pay_remind: ["{sender} asks you to settle up", "{total} to pay since {since}. Once paid, tap “dobry Pancio” on the weekly report."],
     pay_settled: ["{sender}: dobry Pancio!", "{settled} Tap to add a comment."],
     pay_comment: ["{sender} answered your dobry Pancio", "{text}"],
+    ride_paid: ["{sender} marked the ride paid", "{total} for the ride from {pickup}. Not received? Ask them in the ride's chat."],
+    ride_unpaid: ["{sender} took back “paid”", "The ride from {pickup} ({total}) is to pay again."],
     sign_in: ["Keep your Siosia account", "Tap to sign in. Your profile and history then stay with you on every phone."],
     ride_tip: ["{sender} left you a tip: {total}", "For the ride from {pickup}. Thank you!"],
     // 2.14 (FR-338): {newrange} / {fromrange} are the new and the old date (a move) or length (a
@@ -355,12 +379,15 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     contract_declined: ["{sender} odrzuca umowę", "Nic się nie zmienia; możesz zaproponować inne stawki."],
     contract_ended: ["{sender} kończy umowę", "Nowe prośby znów według cennika."],
     contract_applied: ["{sender} stosuje umowę do minionych terminów", "Od {since}: {count} — teraz według stawek z umowy."],
+    contract_closed: ["Umowa z {sender} wygasła", "Nowe prośby znów według cennika."],
     appt_summary: ["Podsumowanie: {service} {when}", "{duration} · {total}{corrected}"],
     weekly_report: ["Twój tydzień w Siosi", "Ostatni tydzień: wydane {spent} · zarobione {earned}."],
     appt_tip: ["{sender} zostawia Ci napiwek: {total}", "Za {service} {when}. Dziękujemy!"],
     pay_remind: ["{sender} prosi o rozliczenie", "Do zapłaty {total} od {since}. Po zapłacie stuknij „dobry Pancio” w raporcie tygodnia."],
     pay_settled: ["{sender}: dobry Pancio!", "{settled} Stuknij, aby dodać komentarz."],
     pay_comment: ["{sender} odpowiada na dobry Pancio", "{text}"],
+    ride_paid: ["{sender} oznacza kurs jako zapłacony", "{total} za kurs z {pickup}. Nie dotarło? Zapytaj na czacie kursu."],
+    ride_unpaid: ["{sender} cofa „zapłacone”", "Kurs z {pickup} ({total}) znów jest do zapłaty."],
     sign_in: ["Zachowaj swoje konto w Siosi", "Stuknij, aby się zalogować. Profil i historia zostaną z Tobą na każdym telefonie."],
     ride_tip: ["{sender} zostawia Ci napiwek: {total}", "Za kurs z {pickup}. Dziękujemy!"],
     appt_change_proposed: ["Propozycja zmiany: {service}", "{who} proponuje {newrange}{newplace} zamiast {fromrange}.{note}"],
@@ -454,6 +481,68 @@ const SETTLED: Record<Lang, Record<"received" | "paid" | "even", (total: string)
   }
 };
 
+/**
+ * 2.16 (FR-375, PAY-7, FAM-2): a contract that ended (a proposal that lapsed) because someone joined a
+ * family or left one, by reason; {family} = the family joined.
+ */
+const CLOSED_TEXTS: Record<Lang, Record<string, [string, string]>> = {
+  en: {
+    joined: ["Your contract with {sender} ended", "{sender} joined the family of {family}. New requests follow the price list again (or that family's contract)."],
+    joined_you: ["Your contract with {sender} ended", "{sender} joined your family — within a family there is no contract. Work inside the family is no longer settled up."],
+    left: ["Your contract with {sender} ended", "{sender} left the family the contract was with. New requests follow the price list again."]
+  },
+  pl: {
+    joined: ["Umowa z {sender} wygasła", "{sender} dołącza do rodziny: {family}. Nowe prośby znów według cennika (lub umowy tej rodziny)."],
+    joined_you: ["Umowa z {sender} wygasła", "{sender} dołącza do Twojej rodziny — w rodzinie nie ma umowy. Pracy w rodzinie się nie rozlicza."],
+    left: ["Umowa z {sender} wygasła", "{sender} opuszcza rodzinę, z którą była umowa. Nowe prośby znów według cennika."]
+  }
+};
+const CLOSED_PROPOSAL: Record<Lang, string> = { en: "The contract proposal with {sender} lapsed", pl: "Propozycja umowy z {sender} wygasła" };
+
+/** 2.16 (FR-368): a reminder that names its period. */
+const REMIND_PERIOD: Record<Lang, [string, string]> = {
+  en: ["{sender} asks you to settle up", "{total} to pay for {period}. Once paid, tap “dobry Pancio” in Settle up."],
+  pl: ["{sender} prosi o rozliczenie", "Do zapłaty {total} za {period}. Po zapłacie stuknij „dobry Pancio” w Rozliczeniach."]
+};
+
+/** 2.16 (FR-371): a dobry Pancio with its period, for the side that did not press it. */
+const SETTLED_PERIOD: Record<Lang, Record<"received" | "paid" | "even", string>> = {
+  en: {
+    received: "{sender} marked {period} as received: {total} ({items}).{rest} Tap to add a comment.",
+    paid: "{sender} marked {period} as paid: {total} ({items}).{rest} Tap to add a comment.",
+    even: "{sender} marked {period} as settled ({items}) — the two ways cancel out.{rest} Tap to add a comment."
+  },
+  pl: {
+    received: "{sender} oznacza {period} jako otrzymane: {total} ({items}).{rest} Stuknij, aby dodać komentarz.",
+    paid: "{sender} oznacza {period} jako zapłacone: {total} ({items}).{rest} Stuknij, aby dodać komentarz.",
+    even: "{sender} oznacza {period} jako rozliczone ({items}) — kwoty w obie strony się znoszą.{rest} Stuknij, aby dodać komentarz."
+  }
+};
+
+/** "1 item" / "5 items"; "1 pozycja" / "3 pozycje" / "5 pozycji". */
+export function itemsText(n: number | null | undefined, lang: string): string {
+  const k = Math.max(0, Math.round(Number(n ?? 0)));
+  if (lang !== "pl") return `${k} ${k === 1 ? "item" : "items"}`;
+  const few = k % 10 >= 2 && k % 10 <= 4 && (k % 100 < 12 || k % 100 > 14);
+  return `${k} ${k === 1 ? "pozycja" : few ? "pozycje" : "pozycji"}`;
+}
+
+/**
+ * 2.16 (FR-371): a period of days ("YYYY-MM-DD") — "3–16 Nov", "27 Oct – 9 Nov", "16 Nov";
+ * "3–16 lis", "27 paź – 9 lis". Calendar days, never shifted by a timezone.
+ */
+export function periodText(from: string | null | undefined, to: string | null | undefined, lang: string): string {
+  const l: Lang = lang === "pl" ? "pl" : "en";
+  const ms = (d: string | null | undefined) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(`${d}T12:00:00Z`) : null);
+  const a = ms(from);
+  const b = ms(to);
+  if (a === null && b === null) return "";
+  if (a === null || b === null || a === b) return dayMonth(a ?? b, l, "UTC");
+  const [x, y] = a <= b ? [a, b] : [b, a];
+  const sameMonth = (from ?? "").slice(0, 7) === (to ?? "").slice(0, 7);
+  return sameMonth ? `${format(x, l, "UTC", { day: "numeric" })}–${dayMonth(y, l, "UTC")}` : `${dayMonth(x, l, "UTC")} – ${dayMonth(y, l, "UTC")}`;
+}
+
 /** A party with no nickname in a text (never an empty name or a placeholder). */
 const SOMEONE: Record<Lang, string> = { en: "Someone", pl: "Ktoś" };
 const WITH: Record<Lang, (other: string) => string> = { en: (o) => `With ${o}`, pl: (o) => `Z ${o}` };
@@ -472,7 +561,16 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || (!params.provider && params.role !== "provider"));
   const [title, body] =
     (open ? OPEN_TEXTS[l][kind] : undefined) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : undefined) ??
-    (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : undefined) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+    (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : undefined) ??
+    (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : undefined) ??
+    (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason]
+      ? ([params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] as [string, string])
+      : undefined) ??
+    (kind === "pay_settled" && params.periodTo
+      ? ([TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] as [string, string])
+      : undefined) ??
+    TEXTS[l][kind] ??
+    UNKNOWN[l];
   const ms = toMs(params.at);
   const series =
     !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
@@ -517,6 +615,7 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     client: params.client || SOMEONE[l],
     provider: params.provider || SOMEONE[l],
     who: params.who || SOMEONE[l],
+    family: params.family || SOMEONE[l],
     other: params.other ?? "",
     leg: LEG[l][params.leg ?? ""] ?? params.leg ?? "",
     lead: leadText(params.lead, l),
@@ -541,6 +640,19 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     count: params.count === undefined || params.count === null ? "" : String(params.count),
     // 2.11 (FR-323): a dobry Pancio, as its receiver reads it — they paid, they got paid, or both ways
     settled: SETTLED[l][params.status === "received" || params.status === "paid" ? params.status : "even"](moneyText(params.total, params.currency, l)),
+    // 2.16 (FR-368, FR-371): the period settled or asked for, how many items, and what stays open
+    period: periodText(params.periodFrom ?? params.since, params.periodTo, l),
+    items: itemsText(params.count, l),
+    rest:
+      params.rest !== undefined && params.rest !== null && Number(params.rest) !== 0
+        ? params.restWeek
+          ? l === "pl"
+            ? ` ${moneyText(params.rest, params.currency, l)} z tego tygodnia jest jeszcze otwarte.`
+            : ` ${moneyText(params.rest, params.currency, l)} from this week is still open.`
+          : l === "pl"
+            ? ` ${moneyText(params.rest, params.currency, l)} po ${periodText(params.periodTo, params.periodTo, l)} jest jeszcze otwarte.`
+            : ` ${moneyText(params.rest, params.currency, l)} after ${periodText(params.periodTo, params.periodTo, l)} is still open.`
+        : "",
     remaining:
       params.left !== undefined && params.from !== undefined
         ? l === "pl"
@@ -596,18 +708,24 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
  * Family panel, a weekly report its week, every other appointment kind that appointment (2.15),
  * booking news Planned, a ride tip History; anything else the app's start ("./": the ride in
  * progress, if any).
+ * 2.16 (FR-377, CH-15): with its ride (`rideId`), a ride's tip and "paid" news open that ride (its
+ * receipt: ./?open=history&ride=<id> — an app before 2.16 opens History from it); a contract applied
+ * to the past opens that contract's card (./?open=family&contract=<id>).
  */
-export function pushUrl(kind: PushKind, params?: PushParams, appointmentId?: string | null): string {
+export function pushUrl(kind: PushKind, params?: PushParams, appointmentId?: string | null, rideId?: string | null): string {
   if (kind === "chat_message") return params?.room ? `./?chat=${params.room}` : "./";
   // 2.5 (FR-232, FR-241): the feed and the notice live on C3 of that appointment.
   if (kind === "session_update" || kind === "client_coming") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   // 2.6: the summary opens C3; the family and contract news the Family panel; the report its week.
   if (kind === "appt_summary" || kind === "appt_tip") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=history";
-  if (kind === "ride_tip") return "./?open=history";
+  if (kind === "ride_tip" || kind === "ride_paid" || kind === "ride_unpaid")
+    return rideId && /^[\w-]{1,64}$/.test(rideId) ? `./?open=history&ride=${rideId}` : "./?open=history";
+  if (kind === "contract_applied" && params?.contract && /^[\w-]{1,64}$/.test(params.contract)) return `./?open=family&contract=${params.contract}`;
   if (kind.startsWith("family_") || kind.startsWith("contract_")) return "./?open=family";
   if (kind === "weekly_report") return params?.week ? `./?open=report&week=${params.week}` : "./?open=report";
-  // 2.11 (FR-322–324): what is due, the dobry Pancios and their comments are on the weekly report.
-  if (kind.startsWith("pay_")) return "./?open=report";
+  // 2.11 (FR-322–324): what is due, the dobry Pancios and their comments are on the weekly report;
+  // 2.16 (FR-371): Settle up with that side — an app before 2.16 reads ./?open=report and opens the report.
+  if (kind.startsWith("pay_")) return params?.party ? `./?open=report&settle=${encodeURIComponent(params.party)}` : "./?open=report";
   // 2.14 (FR-338): a change is answered on C3 of that appointment; a moved booking is on Planned.
   if (kind.startsWith("appt_change_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   if (kind === "booking_moved") return "./?open=planned";

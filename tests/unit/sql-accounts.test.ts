@@ -177,7 +177,9 @@ describe("2.12 accounts (FR-326–FR-331, V81–V86)", () => {
     expect((await rows("select count(*)::int n from public.push_subscriptions where user_id = $1", [U.T]))[0].n).toBe(2);
     const t2 = (await rows("select deleted, merged_into from public.profiles where user_id = $1", [U.t2]))[0];
     expect(t2).toEqual({ deleted: true, merged_into: U.T });
-    expect(await whoami("t2")).toMatchObject({ mergedInto: pub.t1 });
+    // 2.16 (FR-380, FAM-3): and whose account that is
+    expect(await whoami("t2")).toMatchObject({ mergedInto: pub.t1, mergedName: "Toria" });
+    expect((await whoami("T")).mergedName).toBeNull();
     expect(await accounts("T")).toEqual([U.T, U.t3].sort());
     expect(await code(absorb("T", "t2"))).toBe("not_member");
   });
@@ -259,7 +261,9 @@ describe("2.12 accounts (FR-326–FR-331, V81–V86)", () => {
     // k2 leaves its family of two: then it merges, and its own side 'p:<uid>' follows the account
     await call("k2", "siosia_family_leave");
     await absorb("K", "k2");
-    expect((await rows("select count(*)::int n from public.settlements where from_party = $1", [`p:${U.K}`]))[0].n).toBe(1);
+    // 2.16 (FR-374, PAY-8): K sits in k1's family — the person's side is that family, and so is its history
+    const fam = (await rows("select family_id::text f from public.family_members where user_id = $1", [U.K]))[0].f;
+    expect((await rows("select count(*)::int n from public.settlements where from_party = $1", [`f:${fam}`]))[0].n).toBe(1);
   });
 
   it("a preview refuses what the merge would refuse (two families)", async () => {

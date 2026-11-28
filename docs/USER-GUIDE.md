@@ -383,13 +383,45 @@ the weekly reports follow, and the other side gets a notification with how many 
 not paid yet between your side (your family, or just you) and each other person or family:
 services and rides, both ways, and what is left once they cancel out — so a driver who took the
 nanny somewhere sees those rides next to the childcare. If they owe you, **Ask to pay** sends them
-a reminder (once every 12 hours). Once the money has changed hands, tap **dobry Pancio** and
-confirm: everything between you is marked paid, the balance drops to zero, the week's lines stop
-showing it as due, and the other side gets a notification — from which they can open the report
-and answer with a comment. The dialog names the amount, and exactly that is settled: if something
+a reminder (once every 12 hours). Once the money has changed hands, tap **dobry Pancio**: it settles
+up to the day you choose (see *Settle up — a chosen period* below), what it settles stops showing as
+due, and the other side gets a notification — from which they can open Settle up and answer with a
+comment. The sheet names the amount, and exactly that is settled: if something
 changed in the meantime (a tip, a corrected time), nothing is marked and the line says *The amount
 changed to … — check and confirm again*; afterwards the note says what was settled and how many
 items were marked paid. Siosia moves no money; these are marks you both see.
+
+**Settle up — a chosen period** (2.16). **dobry Pancio** on the report (or the week's own line,
+*this week: 240 to pay*) opens **Settle up**: for each other side what is still open, week by week
+(*3–9 Nov · 3 items · +240*, *this week so far · 1 item · +80*); tap a week to see its items — the
+date, the service or ride, the amount, a tip, and *changed after settling* for what moved after an
+earlier dobry Pancio. **dobry Pancio** there asks *up to when*: the end of a recent week (Sunday),
+or *today — everything*, and shows what that covers (*They pay you 400 for 3–16 Nov (5 items)*); the
+button names the amount. It starts at the end of the week you came from, else at the end of last
+week (when anything there is open), else today. What comes later stays open, and the other side
+reads e.g. *Roman marked 3–16 Nov as paid: 400 (5 items). 80 from this week is still open.* Recent
+settlements name their period and open to their items. On each appointment's **Payment** card and
+on a ride's receipt you see **To pay** or **Settled 16 Nov**. Something unpaid stays open however
+old it is. **Ask to pay** in Settle up names what it asks for (*Ask to pay 222 for 27 Oct – 8 Nov*):
+the period up to the end of last week when that is owed to you, else everything. On the report, an
+earlier week's line names its dates (*3–9 Nov: 240 to pay*). After *Mark as paid* on a ride the
+driver is told, and you can **take it back**, once, until 24 hours after the ride, if you tapped it
+too early.
+
+**Families, contracts and settling** (2.16). Before you *Join* a family, Siosia says what it means
+when it changes something: what is still to settle between you and that family (once you join it
+is work inside your family and leaves *To settle* — settle up first if it should be paid) and which
+of your contracts end; the other side of each contract is told. *Leave the family* as its last
+member says how many contracts end with it; leaving a family others stay in says what your work
+with them so far turns into (it is no longer inside a family: it comes to *To settle*). *Apply to past appointments* first shows how many
+appointments change, by how much in total and how many were settled already (their difference is
+to pay again), then asks; the contract's card then lists what changed (day, service, before →
+after), and the other side's notification opens that card. Your dobry Pancios stay with you when
+you get a family, join one or leave a family of one. In the Family report, work between two of
+you shows apart as *Inside the family* — not as spent and earned. A ride's tip notification opens
+the ride and its receipt. Kids you attached to a request are detached once it is declined,
+withdrawn or expired. If your account was merged into another (*Merge another account here*), its
+old sign-in says whose account it leads to now, and offers to sign out.
 
 ## The round *i*
 
@@ -814,13 +846,47 @@ czego jeszcze nie zapłacono między Twoją stroną (Twoją rodziną albo tylko 
 lub rodziną: usługi i przejazdy, w obie strony, i to, co zostaje po ich zbilansowaniu — więc
 kierowca, który woził nianię, widzi te przejazdy obok opieki. Jeśli ktoś jest Ci winien,
 **Poproś o zapłatę** wysyła mu przypomnienie (raz na 12 godzin). Gdy pieniądze przejdą z rąk do
-rąk, stuknij **dobry Pancio** i potwierdź: wszystko między Wami zostaje oznaczone jako zapłacone,
-saldo spada do zera, linie tygodnia przestają pokazywać to jako do zapłaty, a druga strona dostaje
-powiadomienie — z niego otworzy raport i może odpowiedzieć komentarzem. Okno podaje kwotę i
+rąk, stuknij **dobry Pancio**: rozlicza do wybranego dnia (zob. *Rozliczenia — wybrany okres*
+niżej), to, co rozliczone, przestaje być pokazywane jako do zapłaty, a druga strona dostaje
+powiadomienie — z niego otworzy Rozliczenia i może odpowiedzieć komentarzem. Okno podaje kwotę i
 rozliczane jest dokładnie to: jeśli w międzyczasie coś się zmieniło (napiwek, poprawiony czas), nic
 nie zostaje oznaczone, a wiersz mówi *Kwota zmieniła się na … — sprawdź i potwierdź jeszcze raz*;
 potem komunikat podaje, co rozliczono i ile pozycji oznaczono jako zapłacone. Siosia nie przesyła
 pieniędzy; to znaczniki widoczne dla obu stron.
+
+**Rozliczenia — wybrany okres** (2.16). **dobry Pancio** w raporcie (albo wiersz tygodnia,
+*w tym tygodniu: 240 do zapłaty*) otwiera **Rozliczenia**: dla każdej innej strony to, co jeszcze
+otwarte, tydzień po tygodniu (*3–9 lis · 3 pozycje · +240*, *ten tydzień do teraz · 1 pozycja ·
++80*); stuknij tydzień, aby zobaczyć jego pozycje — datę, usługę lub przejazd, kwotę, napiwek i
+*zmienione po rozliczeniu* przy tym, co zmieniło się po wcześniejszym dobrym Panciu. **dobry
+Pancio** pyta tam *do kiedy*: do końca jednego z ostatnich tygodni (niedziela) albo *dziś —
+wszystko*, i pokazuje, co to obejmuje (*Płacą Ci 400 za 3–16 lis (5 pozycji)*); przycisk podaje
+kwotę. Na początek wybrany jest koniec tygodnia, z którego przychodzisz, inaczej koniec ostatniego
+tygodnia (jeśli coś w nim otwarte), inaczej dziś. To, co później, zostaje otwarte, a druga strona
+czyta np. *Roman oznacza 3–16 lis jako zapłacone: 400 (5 pozycji). 80 z tego tygodnia jest jeszcze
+otwarte.* Ostatnie rozliczenia podają swój okres i otwierają się do pozycji. Na karcie **Płatność**
+terminu i na paragonie kursu widać **Do zapłaty** albo **Rozliczone 16 lis**. Coś niezapłaconego
+zostaje otwarte bez względu na wiek. **Poproś o zapłatę** w Rozliczeniach mówi, o co prosi (*Poproś
+o 222 za 27 paź – 8 lis*): o okres do końca ostatniego tygodnia, gdy to Tobie się należy, inaczej o
+wszystko. W raporcie wiersz wcześniejszego tygodnia podaje jego daty (*3–9 lis: 240 do zapłaty*).
+Po *Oznacz jako zapłacone* przy kursie kierowca dostaje wiadomość, a Ty możesz to **cofnąć**, jeden
+raz, do 24 godzin po kursie, jeśli stuknięto za wcześnie.
+
+**Rodziny, umowy i rozliczenia** (2.16). Zanim *Dołączysz* do rodziny, Siosia mówi, co to znaczy,
+gdy coś się zmienia: co jest jeszcze do rozliczenia między Tobą a tą rodziną (po dołączeniu to praca
+w Twojej rodzinie i znika z *Do rozliczenia* — rozlicz się wcześniej, jeśli ma być zapłacone) i
+które Twoje umowy wygasają; druga strona każdej z nich dostaje wiadomość. *Opuść rodzinę* jako jej
+ostatnia osoba mówi, ile umów wygasa razem z nią; opuszczenie rodziny, w której inni zostają, mówi,
+czym staje się Wasza dotychczasowa praca (nie jest już pracą w rodzinie: trafia do *Do rozliczenia*).
+*Zastosuj do minionych terminów* najpierw pokazuje,
+ile terminów się zmieni, o ile razem i ile było już rozliczonych (ich różnica znów jest do zapłaty),
+potem pyta; karta umowy pokazuje potem, co się zmieniło (dzień, usługa, przed → po), a powiadomienie
+drugiej strony otwiera tę kartę. Twoje dobre Pancie zostają z Tobą, gdy dostajesz rodzinę,
+dołączasz do innej albo opuszczasz rodzinę jednoosobową. W raporcie rodziny praca między dwiema
+osobami z rodziny jest osobno jako *W rodzinie* — nie jako wydane i zarobione. Powiadomienie o
+napiwku za kurs otwiera ten kurs i jego paragon. Dzieci dołączone do prośby zostają odłączone, gdy
+prośba zostanie odrzucona, wycofana albo wygaśnie. Jeśli Twoje konto połączono z innym (*Połącz tu
+inne konto*), jego stare logowanie mówi, do czyjego konta teraz prowadzi, i proponuje wylogowanie.
 
 ## Okrągłe *i*
 

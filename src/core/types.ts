@@ -276,6 +276,8 @@ export interface AppointmentView {
   family: { side: PartyRole; member: string } | null;
   /** 2.14 (FR-334–339): the pending change proposal (the two parties only; others null). */
   change: ChangeView | null;
+  /** 2.16 (FR-369): still to pay, or settled by a dobry Pancio on that day (parties and families; absent: neither). */
+  pay?: ItemPay | null;
 }
 
 /** 2.14 (FR-334): a move of a planned appointment, or a new length of a live or just-finished one. */
@@ -420,6 +422,41 @@ export interface ContractView {
   createdAt: number;
   answeredAt: number | null;
   endedAt: number | null;
+  /** 2.16 (FR-377, CH-15): the last "Apply to past appointments" that changed something — absent from a server before 2.16. */
+  applied?: ContractApplied | null;
+}
+
+/** 2.16 (FR-377): what the last "Apply to past appointments" changed: when, from which day, by whom, each appointment's cost before and after. */
+export interface ContractApplied {
+  at: number;
+  /** The first day ("YYYY-MM-DD"). */
+  from: string;
+  /** Who applied it (nickname). */
+  by: string;
+  items: { id: string; startsAt: number | null; serviceId: string | null; before: number; after: number }[];
+}
+
+/** 2.16 (FR-376, PAY-9, feature contractPreview): what "Apply to past appointments" from a day would change. */
+export interface ContractPreview {
+  /** Appointments whose rate or contract changes. */
+  count: number;
+  /** Their total cost after minus before (above 0: they cost more). */
+  diff: number;
+  /** How many of them a dobry Pancio already settled (the difference becomes due). */
+  settled: number;
+  currency: string;
+}
+
+/** 2.16 (FR-375, PAY-7, FAM-2, feature familyPreview): what joining a family (or leaving mine) means, before it is done. */
+export interface FamilyPreview {
+  action: "join" | "leave";
+  /** Join: the family's members by nickname (leave: mine). */
+  family: string[];
+  /** Join: what is still to settle between my side and that family (net, my view: above 0 they owe my side); null = nothing. */
+  due: { net: number; count: number } | null;
+  /** The contracts it ends (active) or withdraws (proposed), with the other side's names. */
+  ends: { id: string; with: string; status: "active" | "proposed" }[];
+  currency: string;
 }
 
 export interface ContractInput {
@@ -437,7 +474,10 @@ export interface ReportLine {
   count: number;
   minutes: number;
   total: number;
-  /** 2.11 (FR-321): the part of it not paid yet (between different sides only). */
+  /**
+   * 2.11 (FR-321): the part of it not paid yet (between different sides only); review of 2.16: below
+   * 0 when a correction after a dobry Pancio is owed back (shown only above 0).
+   */
   due: number;
 }
 
@@ -467,8 +507,18 @@ export interface WeeklyReport {
   members: { nickname: string; spent: number; earned: number }[] | null;
   /** 2.11 (FR-321): what is still to pay between my side and each other side — of every week shown. */
   due: DueLine[];
+  /**
+   * 2.16 (FR-365, PAY-3): what of this week is still to pay, one line per other side (as `due`, of
+   * this week's items only). Absent from a server before 2.16.
+   */
+  weekDue?: DueLine[];
   /** 2.11 (FR-324): my side's settlements of the last 90 days, newest first (10 at most). */
   settlements: SettlementView[];
+  /**
+   * 2.16 (FR-378, PAY-10): Family scope — work between two people of the family (services, rides, tips),
+   * kept out of Spent and Earned. Absent (or null) for Me and from a server before 2.16.
+   */
+  inside?: { count: number; total: number } | null;
 }
 
 /** 2.11: money one way between two sides — for services (with their tips) and for rides (with theirs). */
@@ -495,6 +545,12 @@ export interface DueLine {
   since: number;
   /** My side's last reminder to them (ms), if any. */
   remindedAt: number | null;
+  /**
+   * Review of 2.16 (FR-371): every public id of that side a reminder reaches, sorted — Settle up finds
+   * the side a link or a week line names by any of its people (`party` may name another one). Absent
+   * from a server before it.
+   */
+  members?: string[];
 }
 
 /** 2.11 (FR-323, FR-324): one dobry Pancio, as my side sees it. */
@@ -513,6 +569,64 @@ export interface SettlementView {
   comment: { text: string; by: string; at: number } | null;
   /** The side that got the notification may comment once, within 30 days. */
   canComment: boolean;
+  /**
+   * 2.16 (FR-371): the period — the oldest item covered and the chosen day ("YYYY-MM-DD"; periodTo
+   * null = everything up to the day it was pressed); both null: a dobry Pancio from before 2.16.
+   */
+  periodFrom?: string | null;
+  periodTo?: string | null;
+  /** 2.16: what it covered, oldest first (none before 2.16). */
+  items?: SettledItem[];
+}
+
+/** 2.16 (FR-371): one item a dobry Pancio settled, as my side sees it. */
+export interface SettledItem {
+  kind: "appointment" | "ride";
+  id: string;
+  /** The appointment's start / the ride's end (ms); null once retention removed it. */
+  at: number | null;
+  serviceId: string | null;
+  /** What was settled for it then. */
+  amount: number;
+  /** "in": it was owed to my side; "out": my side owed it. */
+  direction: "in" | "out";
+}
+
+/** 2.16 (FR-367): one item still to pay between my side and another — the ledger of Settle up. */
+export interface DueItem {
+  kind: "appointment" | "ride";
+  id: string;
+  /** The appointment's start / the ride's end (ms) — the date that puts it in a period. */
+  at: number;
+  /** The service (appointments); null for a ride. */
+  serviceId: string | null;
+  /** What is still to pay for it, in its direction (below 0: a correction owed back). */
+  amount: number;
+  /** Its tip (0 = none). */
+  tip: number;
+  /** "in": they owe my side; "out": my side owes them. */
+  direction: "in" | "out";
+  /** The Monday ("YYYY-MM-DD", deployment's timezone) of its week. */
+  week: string;
+  /** It was settled before and changed afterwards (a tip, a corrected time, a contract): the remainder is due. */
+  changed: boolean;
+}
+
+/** 2.16 (FR-366): what a dobry Pancio settled — the count and net of the period, and what stays open. */
+export interface SettleResult {
+  count: number;
+  net: number;
+  /** 2.16 (settlePeriod): the period ("YYYY-MM-DD"; to null = everything) and the net and count still open after it. */
+  from?: string | null;
+  to?: string | null;
+  rest?: number;
+  restCount?: number;
+}
+
+/** 2.16 (FR-369, V111): an item's payment mark — still to pay, or when a dobry Pancio settled it. */
+export interface ItemPay {
+  due: boolean;
+  settledAt: number | null;
 }
 
 export interface RepeatInput {
@@ -617,7 +731,18 @@ export interface DeploymentConfig {
 /** The parts of the app that need a newer database (see DeploymentConfig.features). */
 /** 2.14: changes = change proposals (appointment_changes, siosia_propose_change …); 2.14.1: pastMoves = moves into the past (FR-342). */
 /** 2.15: chats = the Messages list (siosia_chats, FR-349). */
-export type ServerFeature = "customPrice" | "reactions" | "changes" | "pastMoves" | "chats" | "settleCheck";
+export type ServerFeature =
+  | "customPrice"
+  | "reactions"
+  | "changes"
+  | "pastMoves"
+  | "chats"
+  | "settleCheck"
+  | "settlePeriod"
+  | "paidUndo"
+  // 2.16 part 2 (FR-375, FR-376): what joining / leaving a family and applying a contract to the past mean, asked first
+  | "familyPreview"
+  | "contractPreview";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);
@@ -636,6 +761,8 @@ export interface WhoAmI {
   signInRequired: boolean;
   /** This account was merged into another (its public id): the phone must sign in. */
   mergedInto: string | null;
+  /** 2.16 (FR-380, FAM-3): that account's nickname (absent from a server before 2.16). */
+  mergedName?: string | null;
   /** My live profile's public id (null without one). */
   publicId: string | null;
   sandbox: boolean;
@@ -899,6 +1026,12 @@ export interface RideView {
   myRating: number | null;
   /** 2.9 (FR-315): the rider's tip to the driver (the two parties). */
   tip?: number | null;
+  /** 2.16 (FR-372, PAY-5): when the rider marked it paid (the undo runs 24 h from then). */
+  paidAt?: number | null;
+  /** Review of 2.16 (FR-372): the rider took "paid" back once already — it cannot be taken back again (the two parties). */
+  paidUndone?: boolean;
+  /** 2.16 (FR-369): still to pay, or settled by a dobry Pancio on that day (the two parties; absent: neither). */
+  pay?: ItemPay | null;
   /** 2.0: the appointment this ride belongs to — only for its rider (a driver sees a plain booking). */
   appointmentId?: string | null;
   leg?: Leg | null;

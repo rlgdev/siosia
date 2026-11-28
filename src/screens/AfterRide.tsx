@@ -7,11 +7,15 @@ import { Icon } from "../components/Icon";
 import { useState } from "react";
 import { TipBox } from "../components/Tip";
 import { Money, Notice, Sheet, StarInput, fmtKm, fmtMin, useBusy } from "../components/ui";
+import { PayMark } from "../components/PayMark";
 import { SERVER } from "../core/defaults";
 import { formatMoney } from "../core/fare";
-import type { RideView } from "../core/types";
+import { hasFeature, type RideView } from "../core/types";
 import { useI18n } from "../i18n";
-import { useStore } from "../state/store";
+import { useApp, useStore } from "../state/store";
+
+/** 2.16 (FR-372): the rider may take "Mark as paid" back this long after pressing it. */
+const PAID_UNDO_MS = 24 * 3600_000;
 
 /** Mark as paid / Collected, the rating and the tip are taken this long after a completed ride (afterRide). */
 export const afterRideOpen = (r: Pick<RideView, "status" | "endedAt">, now: number): boolean =>
@@ -43,8 +47,14 @@ export function RideReceipt({ r, onChange, live }: { r: RideView; onChange: (r: 
   const [stars, setStars] = useState(0);
   const [comment, setComment] = useState("");
   const [busy, run, error] = useBusy();
+  const app = useApp();
   const rider = r.role === "rider";
   const flagged = rider ? r.paid : r.collected;
+  // 2.16 (FR-372, feature paidUndo): within 24 h of pressing it the rider takes "paid" back — review
+  // of 2.16: only while it can still be marked paid again (the after-ride window) and once per ride
+  const now = store.serverNow();
+  const undo =
+    rider && r.paid && r.paidAt != null && now < r.paidAt + PAID_UNDO_MS && afterRideOpen(r, now) && !r.paidUndone && hasFeature(app.deployment, "paidUndo");
 
   const reload = async () => onChange(await api.getRide(r.id));
 
@@ -84,10 +94,28 @@ export function RideReceipt({ r, onChange, live }: { r: RideView; onChange: (r: 
       </div>
 
       {live && rider && !r.paid && <p className="hint">{t("receipt.payHint")}</p>}
+      {/* 2.16 (FR-369): still to pay, or the day a dobry Pancio settled it */}
+      <PayMark pay={r.pay} />
       {flagged ? (
-        <Notice kind="ok">
-          <Icon name="check" className="ico-inline" /> {t(rider ? "receipt.paid" : "summary.collected")}
-        </Notice>
+        <>
+          <Notice kind="ok">
+            <Icon name="check" className="ico-inline" /> {t(rider ? "receipt.paid" : "summary.collected")}
+          </Notice>
+          {undo && (
+            <div className="stack">
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                disabled={busy}
+                data-testid="unmark-paid"
+                onClick={() => void run(async () => (await api.unmarkPaid(r.id), await reload()))}
+              >
+                {t("receipt.undoPaid")}
+              </button>
+              <small className="muted">{t("receipt.undoHint", { driver: r.driver?.nickname ?? "" })}</small>
+            </div>
+          )}
+        </>
       ) : live ? (
         <button
           type="button"

@@ -144,7 +144,7 @@ describe("family (FR-250–252, V58)", () => {
     expect(contracts("mum")).toEqual([]);
     at((e) => e.leaveFamily("dad"));
     expect(contracts("nanny")[0].status).toBe("ended");
-    expect(sent()).toEqual(["contract_ended>nanny"]);
+    expect(sent()).toEqual(["contract_closed>nanny"]);
     expect(code(() => at((e) => e.leaveFamily("dad")))).toBe("not_found");
   });
 

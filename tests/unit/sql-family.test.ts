@@ -152,7 +152,7 @@ describe("family (FR-250–252, V58)", () => {
     expect(await contracts("mum")).toEqual([]);
     await call("dad", "siosia_family_leave");
     expect((await contracts("nanny"))[0].status).toBe("ended");
-    expect(await sent()).toEqual(["contract_ended>nanny"]);
+    expect(await sent()).toEqual(["contract_closed>nanny"]);
     expect(await code(call("dad", "siosia_family_leave"))).toBe("not_found");
   });
 

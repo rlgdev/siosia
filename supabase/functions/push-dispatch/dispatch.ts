@@ -80,7 +80,8 @@ export async function claimRows(rpc: Rpc, limit: number): Promise<OutboxRow[]> {
   return (one.data as OutboxRow[] | null) ?? [];
 }
 
-export const openUrl = (kind: PushKind, params?: PushParams, appointmentId?: string | null): string => pushUrl(kind, params, appointmentId);
+export const openUrl = (kind: PushKind, params?: PushParams, appointmentId?: string | null, rideId?: string | null): string =>
+  pushUrl(kind, params, appointmentId, rideId);
 
 /** A message is claimed at most this many times (= runs); then it is given up. */
 export const MAX_ATTEMPTS = 5;
@@ -124,7 +125,7 @@ export async function dispatch(deps: Deps, limit = 100): Promise<DispatchResult>
     // kind and room (chat) let the service worker hand a message to the thread that is open (push-sw.js).
     const payload = JSON.stringify({
       ...text,
-      url: openUrl(row.kind, params, row.appointment_id),
+      url: openUrl(row.kind, params, row.appointment_id, row.ride_id),
       kind: row.kind,
       ...(row.kind === "chat_message" && params.room ? { room: params.room } : {})
     });

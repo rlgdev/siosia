@@ -22,6 +22,8 @@ import type {
   ChatEntry,
   ContractInput,
   ContractView,
+  ContractPreview,
+  FamilyPreview,
   FamilyView,
   Kid,
   KidInput,
@@ -30,6 +32,8 @@ import type {
   UpdateInput,
   WeeklyReport,
   SettlementView,
+  DueItem,
+  SettleResult,
   DeploymentConfig,
   HistoryItem,
   Leg,
@@ -169,6 +173,8 @@ export interface Backend {
   depart(rideId: string): Promise<RideView>;
 
   markPaid(rideId: string): Promise<void>;
+  /** 2.16 (FR-372, feature paidUndo): the rider takes "Mark as paid" back within 24 h. */
+  unmarkPaid(rideId: string): Promise<void>;
   markCollected(rideId: string): Promise<void>;
   rate(rideId: string, stars: number, comment: string): Promise<void>;
   /** 2.9 (FR-315): the rider's tip to the driver, once, within 24 h of the end. */
@@ -249,6 +255,11 @@ export interface Backend {
   answerInvite(id: string, decision: "join" | "decline"): Promise<FamilyView>;
   withdrawInvite(id: string): Promise<FamilyView>;
   leaveFamily(): Promise<FamilyView>;
+  /**
+   * 2.16 (FR-375, PAY-7, FAM-2, feature familyPreview): what joining that family (an invitation to me)
+   * or, with null, leaving mine means — what is still to settle with it, the contracts that end.
+   */
+  familyPreview(inviteId: string | null): Promise<FamilyPreview>;
   /** My family's contracts and mine as a provider (FR-264). */
   contracts(): Promise<ContractView[]>;
   proposeContract(input: ContractInput): Promise<ContractView>;
@@ -257,6 +268,8 @@ export interface Backend {
   endContract(id: string): Promise<void>;
   /** 2.10 (FR-319): an active contract prices the done appointments since `from` ("YYYY-MM-DD"). */
   applyContractToPast(id: string, from: string): Promise<{ count: number }>;
+  /** 2.16 (FR-376, PAY-9, feature contractPreview): what applying it from `from` would change — count, total difference, already settled. */
+  contractPreview(id: string, from: string): Promise<ContractPreview>;
   /** The provider corrects the time of a done appointment within 24 h (FR-272). */
   setActualTime(appointmentId: string, minutes: number): Promise<AppointmentView>;
   /**
@@ -271,14 +284,21 @@ export interface Backend {
   withdrawChange(appointmentId: string): Promise<AppointmentView>;
   /** One week's spent and earned (`week` = any day "YYYY-MM-DD", null = this week). */
   report(week: string | null, scope: "me" | "family"): Promise<WeeklyReport>;
-  /** 2.11 (FR-322): ask the side of this public id to pay what they owe my side (once per 12 h). */
-  remindPayment(party: string): Promise<{ net: number }>;
+  /**
+   * 2.11 (FR-322): ask the side of this public id to pay what they owe my side (once per 12 h).
+   * 2.16 (FR-368, feature settlePeriod): `until` ("YYYY-MM-DD") — only that period, which the push names.
+   */
+  remindPayment(party: string, until?: string | null): Promise<{ net: number }>;
   /**
    * 2.11 (FR-323): dobry Pancio — everything still to pay between my side and theirs is paid.
    * 2.15 (FR-361): with `expect` (the dialog's net and count; feature settleCheck) nothing is settled
    * when they differ now — ServerError "changed".
+   * 2.16 (FR-366, feature settlePeriod): `until` ("YYYY-MM-DD"; null = everything) settles only what is
+   * dated up to the end of that day; the answer then also names the period and what stays open.
    */
-  settleUp(party: string, expect?: { net: number; count: number }): Promise<{ count: number; net: number }>;
+  settleUp(party: string, expect?: { net: number; count: number } | null, until?: string | null): Promise<SettleResult>;
+  /** 2.16 (FR-367, feature settlePeriod): every item still to pay with the side of this public id, oldest first. */
+  dueItems(party: string): Promise<DueItem[]>;
   /** 2.11 (FR-324): the side that got a dobry Pancio comments on it, once. */
   commentSettlement(id: string, text: string): Promise<SettlementView>;
   /** 2.9 (FR-312): my recent notifications (the bell), newest first, and how many are unread. */

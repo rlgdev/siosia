@@ -102,18 +102,20 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
         net,
         count: 3,
         since: a1.startsAt,
-        remindedAt: null
+        remindedAt: null,
+        // review of 2.16 (FR-371): every public id of that side a reminder reaches
+        members: [pub("dad"), pub("mum")].sort()
       }
     ]);
     expect([pub("dad"), pub("mum")]).toContain(toria.due[0].party);
     const family = report("dad");
     expect(family.due).toEqual([
-      { party: pub("nanny"), who: "Toria", theyOwe: { services: 0, rides: fare }, weOwe: { services: 250, rides: 0 }, net: -net, count: 3, since: a1.startsAt, remindedAt: null }
+      { party: pub("nanny"), who: "Toria", theyOwe: { services: 0, rides: fare }, weOwe: { services: 250, rides: 0 }, net: -net, count: 3, since: a1.startsAt, remindedAt: null, members: [pub("nanny")] }
     ]);
     expect(report("mum").due).toEqual(family.due); // one side: the family
     expect(report("other").due).toEqual([]);
-    // The week's lines say how much of them is still to pay.
-    expect(family.spent.services).toEqual([expect.objectContaining({ who: "Toria", total: 240, due: 240 })]);
+    // The week's lines say how much of them is still to pay — 2.16 (PAY-3): the 10 tip included.
+    expect(family.spent.services).toEqual([expect.objectContaining({ who: "Toria", total: 240, due: 250 })]);
     expect(family.earned.rides).toEqual({ count: 2, total: Math.round((fare + r2.fare) * 100) / 100, due: fare });
 
     // A reminder: only to a side that owes us; once per 12 hours; both of the family hear it.
@@ -138,7 +140,10 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     expect(at((e) => e.settleUp("mum", pub("nanny")))).toEqual({ count: 3, net: -net });
     expect(sent()).toEqual(["pay_settled>nanny"]);
     expect(pushes[0].params).toMatchObject({ sender: "Anna", total: net, count: 3, status: "paid" });
-    expect(pushText("pay_settled", pushes[0].params, "en", "Europe/Warsaw").body).toBe(`${net.toFixed(2)} PLN to you is marked paid — you’re square. Tap to add a comment.`);
+    // 2.16 (FR-371): the period is named; a server before 2.16 (no period) keeps the old words
+    expect(pushText("pay_settled", pushes[0].params, "en", "Europe/Warsaw").body).toBe(`Anna marked 21–22 Oct as paid: ${net.toFixed(2)} PLN (3 items). Tap to add a comment.`);
+    const { periodFrom: _f, periodTo: _t, ...old } = pushes[0].params;
+    expect(pushText("pay_settled", old, "en", "Europe/Warsaw").body).toBe(`${net.toFixed(2)} PLN to you is marked paid — you’re square. Tap to add a comment.`);
     expect(report("nanny").due).toEqual([]);
     expect(report("dad").due).toEqual([]);
     expect(report("dad").spent.services[0]).toMatchObject({ total: 240, due: 0 });
@@ -151,7 +156,8 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     // Both sides see it; the side that got it may comment, once.
     const theirs = report("nanny").settlements;
     expect(theirs).toEqual([
-      { id: expect.any(String), at: now, by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: net, count: 3, comment: null, canComment: true }
+      { id: expect.any(String), at: now, by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: net, count: 3, comment: null, canComment: true,
+        periodFrom: "2026-10-21", periodTo: null, items: [expect.objectContaining({ kind: "appointment", amount: 120, direction: "in" }), expect.objectContaining({ kind: "appointment", amount: 130, direction: "in" }), expect.objectContaining({ kind: "ride", direction: "out" })] }
     ]);
     expect(report("dad").settlements).toEqual([expect.objectContaining({ by: "Anna", mine: true, who: "Toria", direction: "out", amount: net, canComment: false })]);
     const id = theirs[0].id;
@@ -171,7 +177,7 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     pushes = [];
     expect(at((e) => e.settleUp("nanny", pub("dad")))).toEqual({ count: 1, net: 120 });
     expect(sent()).toEqual(["pay_settled>dad", "pay_settled>mum"]);
-    expect(pushText("pay_settled", pushes[0].params, "pl", "Europe/Warsaw").body).toBe("Twoja wpłata 120,00 PLN odnotowana — jesteście kwita. Stuknij, aby dodać komentarz.");
+    expect(pushText("pay_settled", pushes[0].params, "pl", "Europe/Warsaw").body).toMatch(/^Toria oznacza .+ jako otrzymane: 120,00 PLN \(1 pozycja\)\. Stuknij, aby dodać komentarz\.$/);
     const later = report("dad").settlements[0];
     expect(later).toMatchObject({ by: "Toria", mine: false, direction: "out", amount: 120, canComment: true });
     now += 30 * DAY;
@@ -193,7 +199,8 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     // A shorter time afterwards: the nanny owes the difference back.
     at((e) => e.setActualTime("nanny", a1.id, 120));
     expect(report("dad").due).toEqual([expect.objectContaining({ party: pub("nanny"), weOwe: { services: -40, rides: 0 }, net: 40 })]);
-    expect(report("dad").spent.services[0].due).toBe(0);
+    // review of 2.16 (PAY-3): the mark is signed, as the week's line — the 40 owed back counts against it
+    expect(report("dad").spent.services[0].due).toBe(-40);
     pushes = [];
     expect(at((e) => e.settleUp("nanny", pub("dad")))).toEqual({ count: 1, net: -40 });
     expect(pushes[0].params).toMatchObject({ total: 40, status: "paid" });

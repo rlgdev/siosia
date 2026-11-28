@@ -108,7 +108,8 @@ describe("2.12 accounts in the engine (FR-326–FR-331, V81–V85)", () => {
     absorb("T", "t2");
     expect(kids("T")).toEqual(["Ola", "Zosia"]);
     expect(db.users.t2).toMatchObject({ deleted: true, mergedInto: "T" });
-    expect(whoami("t2")).toMatchObject({ mergedInto: pub("T") });
+    expect(whoami("t2")).toMatchObject({ mergedInto: pub("T"), mergedName: "Toria" });
+    expect(whoami("T").mergedName).toBeNull();
     expect(code(() => absorb("T", "t2"))).toBe("account_merged");
   });
 
@@ -134,7 +135,8 @@ describe("2.12 accounts in the engine (FR-326–FR-331, V81–V85)", () => {
     expect(whoami("k2")).toMatchObject({ member: true, hasProfile: true });
     at((e) => e.leaveFamily("k2"));
     absorb("K", "k2");
-    expect(db.settlements!.find((s) => s.id === "s1")!.fromParty).toBe("p:K");
+    // 2.16 (FR-374, PAY-8): K sits in k1's family — the person's side is that family, and so is its history
+    expect(db.settlements!.find((s) => s.id === "s1")!.fromParty).toBe(`f:${db.familyMembers!.K.familyId}`);
   });
 
   it("an account keeps one realm: a fresh account takes the realm of what it absorbs", () => {

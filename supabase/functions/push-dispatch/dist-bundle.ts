@@ -125,12 +125,15 @@ var TEXTS = {
     contract_declined: ["{sender} declined the contract", "Nothing changes; you can propose other rates."],
     contract_ended: ["{sender} ended the contract", "New requests follow the price list again."],
     contract_applied: ["{sender} applied the contract to past appointments", "Since {since}: {count} now at the contract's rates."],
+    contract_closed: ["Your contract with {sender} ended", "New requests follow the price list again."],
     appt_summary: ["Summary: {service} {when}", "{duration} \xB7 {total}{corrected}"],
     weekly_report: ["Your week in Siosia", "Last week: spent {spent} \xB7 earned {earned}."],
     appt_tip: ["{sender} left you a tip: {total}", "For {service} {when}. Thank you!"],
     pay_remind: ["{sender} asks you to settle up", "{total} to pay since {since}. Once paid, tap \u201Cdobry Pancio\u201D on the weekly report."],
     pay_settled: ["{sender}: dobry Pancio!", "{settled} Tap to add a comment."],
     pay_comment: ["{sender} answered your dobry Pancio", "{text}"],
+    ride_paid: ["{sender} marked the ride paid", "{total} for the ride from {pickup}. Not received? Ask them in the ride's chat."],
+    ride_unpaid: ["{sender} took back \u201Cpaid\u201D", "The ride from {pickup} ({total}) is to pay again."],
     sign_in: ["Keep your Siosia account", "Tap to sign in. Your profile and history then stay with you on every phone."],
     ride_tip: ["{sender} left you a tip: {total}", "For the ride from {pickup}. Thank you!"],
     // 2.14 (FR-338): {newrange} / {fromrange} are the new and the old date (a move) or length (a
@@ -174,12 +177,15 @@ var TEXTS = {
     contract_declined: ["{sender} odrzuca umow\u0119", "Nic si\u0119 nie zmienia; mo\u017Cesz zaproponowa\u0107 inne stawki."],
     contract_ended: ["{sender} ko\u0144czy umow\u0119", "Nowe pro\u015Bby zn\xF3w wed\u0142ug cennika."],
     contract_applied: ["{sender} stosuje umow\u0119 do minionych termin\xF3w", "Od {since}: {count} \u2014 teraz wed\u0142ug stawek z umowy."],
+    contract_closed: ["Umowa z {sender} wygas\u0142a", "Nowe pro\u015Bby zn\xF3w wed\u0142ug cennika."],
     appt_summary: ["Podsumowanie: {service} {when}", "{duration} \xB7 {total}{corrected}"],
     weekly_report: ["Tw\xF3j tydzie\u0144 w Siosi", "Ostatni tydzie\u0144: wydane {spent} \xB7 zarobione {earned}."],
     appt_tip: ["{sender} zostawia Ci napiwek: {total}", "Za {service} {when}. Dzi\u0119kujemy!"],
     pay_remind: ["{sender} prosi o rozliczenie", "Do zap\u0142aty {total} od {since}. Po zap\u0142acie stuknij \u201Edobry Pancio\u201D w raporcie tygodnia."],
     pay_settled: ["{sender}: dobry Pancio!", "{settled} Stuknij, aby doda\u0107 komentarz."],
     pay_comment: ["{sender} odpowiada na dobry Pancio", "{text}"],
+    ride_paid: ["{sender} oznacza kurs jako zap\u0142acony", "{total} za kurs z {pickup}. Nie dotar\u0142o? Zapytaj na czacie kursu."],
+    ride_unpaid: ["{sender} cofa \u201Ezap\u0142acone\u201D", "Kurs z {pickup} ({total}) zn\xF3w jest do zap\u0142aty."],
     sign_in: ["Zachowaj swoje konto w Siosi", "Stuknij, aby si\u0119 zalogowa\u0107. Profil i historia zostan\u0105 z Tob\u0105 na ka\u017Cdym telefonie."],
     ride_tip: ["{sender} zostawia Ci napiwek: {total}", "Za kurs z {pickup}. Dzi\u0119kujemy!"],
     appt_change_proposed: ["Propozycja zmiany: {service}", "{who} proponuje {newrange}{newplace} zamiast {fromrange}.{note}"],
@@ -248,13 +254,59 @@ var SETTLED = {
     even: () => "Wszystko mi\u0119dzy Wami rozliczone \u2014 jeste\u015Bcie kwita."
   }
 };
+var CLOSED_TEXTS = {
+  en: {
+    joined: ["Your contract with {sender} ended", "{sender} joined the family of {family}. New requests follow the price list again (or that family's contract)."],
+    joined_you: ["Your contract with {sender} ended", "{sender} joined your family \u2014 within a family there is no contract. Work inside the family is no longer settled up."],
+    left: ["Your contract with {sender} ended", "{sender} left the family the contract was with. New requests follow the price list again."]
+  },
+  pl: {
+    joined: ["Umowa z {sender} wygas\u0142a", "{sender} do\u0142\u0105cza do rodziny: {family}. Nowe pro\u015Bby zn\xF3w wed\u0142ug cennika (lub umowy tej rodziny)."],
+    joined_you: ["Umowa z {sender} wygas\u0142a", "{sender} do\u0142\u0105cza do Twojej rodziny \u2014 w rodzinie nie ma umowy. Pracy w rodzinie si\u0119 nie rozlicza."],
+    left: ["Umowa z {sender} wygas\u0142a", "{sender} opuszcza rodzin\u0119, z kt\xF3r\u0105 by\u0142a umowa. Nowe pro\u015Bby zn\xF3w wed\u0142ug cennika."]
+  }
+};
+var CLOSED_PROPOSAL = { en: "The contract proposal with {sender} lapsed", pl: "Propozycja umowy z {sender} wygas\u0142a" };
+var REMIND_PERIOD = {
+  en: ["{sender} asks you to settle up", "{total} to pay for {period}. Once paid, tap \u201Cdobry Pancio\u201D in Settle up."],
+  pl: ["{sender} prosi o rozliczenie", "Do zap\u0142aty {total} za {period}. Po zap\u0142acie stuknij \u201Edobry Pancio\u201D w Rozliczeniach."]
+};
+var SETTLED_PERIOD = {
+  en: {
+    received: "{sender} marked {period} as received: {total} ({items}).{rest} Tap to add a comment.",
+    paid: "{sender} marked {period} as paid: {total} ({items}).{rest} Tap to add a comment.",
+    even: "{sender} marked {period} as settled ({items}) \u2014 the two ways cancel out.{rest} Tap to add a comment."
+  },
+  pl: {
+    received: "{sender} oznacza {period} jako otrzymane: {total} ({items}).{rest} Stuknij, aby doda\u0107 komentarz.",
+    paid: "{sender} oznacza {period} jako zap\u0142acone: {total} ({items}).{rest} Stuknij, aby doda\u0107 komentarz.",
+    even: "{sender} oznacza {period} jako rozliczone ({items}) \u2014 kwoty w obie strony si\u0119 znosz\u0105.{rest} Stuknij, aby doda\u0107 komentarz."
+  }
+};
+function itemsText(n, lang) {
+  const k = Math.max(0, Math.round(Number(n ?? 0)));
+  if (lang !== "pl") return `${k} ${k === 1 ? "item" : "items"}`;
+  const few = k % 10 >= 2 && k % 10 <= 4 && (k % 100 < 12 || k % 100 > 14);
+  return `${k} ${k === 1 ? "pozycja" : few ? "pozycje" : "pozycji"}`;
+}
+function periodText(from, to, lang) {
+  const l = lang === "pl" ? "pl" : "en";
+  const ms = (d) => d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(`${d}T12:00:00Z`) : null;
+  const a = ms(from);
+  const b = ms(to);
+  if (a === null && b === null) return "";
+  if (a === null || b === null || a === b) return dayMonth(a ?? b, l, "UTC");
+  const [x, y] = a <= b ? [a, b] : [b, a];
+  const sameMonth = (from ?? "").slice(0, 7) === (to ?? "").slice(0, 7);
+  return sameMonth ? `${format(x, l, "UTC", { day: "numeric" })}\u2013${dayMonth(y, l, "UTC")}` : `${dayMonth(x, l, "UTC")} \u2013 ${dayMonth(y, l, "UTC")}`;
+}
 var SOMEONE = { en: "Someone", pl: "Kto\u015B" };
 var WITH = { en: (o) => `With ${o}`, pl: (o) => `Z ${o}` };
 var YOUR_OPEN = { en: "Your open request", pl: "Twoja otwarta pro\u015Bba" };
 function pushText(kind, params, lang, tz, id) {
   const l = lang === "pl" ? "pl" : "en";
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || !params.provider && params.role !== "provider");
-  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
   const ms = toMs(params.at);
   const series = !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
   const status = params.status === "waiting" && open ? "open" : params.status;
@@ -296,6 +348,7 @@ function pushText(kind, params, lang, tz, id) {
     client: params.client || SOMEONE[l],
     provider: params.provider || SOMEONE[l],
     who: params.who || SOMEONE[l],
+    family: params.family || SOMEONE[l],
     other: params.other ?? "",
     leg: LEG[l][params.leg ?? ""] ?? params.leg ?? "",
     lead: leadText(params.lead, l),
@@ -316,6 +369,10 @@ function pushText(kind, params, lang, tz, id) {
     count: params.count === void 0 || params.count === null ? "" : String(params.count),
     // 2.11 (FR-323): a dobry Pancio, as its receiver reads it — they paid, they got paid, or both ways
     settled: SETTLED[l][params.status === "received" || params.status === "paid" ? params.status : "even"](moneyText(params.total, params.currency, l)),
+    // 2.16 (FR-368, FR-371): the period settled or asked for, how many items, and what stays open
+    period: periodText(params.periodFrom ?? params.since, params.periodTo, l),
+    items: itemsText(params.count, l),
+    rest: params.rest !== void 0 && params.rest !== null && Number(params.rest) !== 0 ? params.restWeek ? l === "pl" ? ` ${moneyText(params.rest, params.currency, l)} z tego tygodnia jest jeszcze otwarte.` : ` ${moneyText(params.rest, params.currency, l)} from this week is still open.` : l === "pl" ? ` ${moneyText(params.rest, params.currency, l)} po ${periodText(params.periodTo, params.periodTo, l)} jest jeszcze otwarte.` : ` ${moneyText(params.rest, params.currency, l)} after ${periodText(params.periodTo, params.periodTo, l)} is still open.` : "",
     remaining: params.left !== void 0 && params.from !== void 0 ? l === "pl" ? ` Pozosta\u0142e terminy od ${dayMonth(toMs(params.from), l, tz)}: ${params.left}.` : ` From ${dayMonth(toMs(params.from), l, tz)}, ${params.left} left.` : ""
   };
   const tidy = (s) => kind === "chat_message" || kind === "session_update" || kind === "pay_comment" || kind === "reaction" || kind.startsWith("appt_change_") && !!cut ? s : s.replace(/\s+([.,])/g, "$1").replace(/\.\./g, ".").trim().replace(/^[.,·]\s*/, "");
@@ -325,14 +382,16 @@ function pushText(kind, params, lang, tz, id) {
   const tag = kind === "chat_message" ? `chat:${params.room ?? id ?? ""}` : kind === "session_update" ? `update:${id ?? ""}` : kind === "client_coming" ? `coming:${id ?? ""}` : kind === "appt_summary" ? `summary:${id ?? ""}` : kind === "weekly_report" ? `report:${params.week ?? ""}` : kind === "appt_tip" || kind === "ride_tip" ? `tip:${id ?? ""}` : kind.startsWith("appt_change_") ? `change:${id ?? ""}` : kind === "reaction" ? `reaction:${params.messageId ?? params.updateId ?? id ?? ""}` : kind.startsWith("family_") ? "family" : kind.startsWith("contract_") ? "contract" : `${kind}:${id ?? ""}`;
   return { title: fill(title), body: fill(body), tag };
 }
-function pushUrl(kind, params, appointmentId) {
+function pushUrl(kind, params, appointmentId, rideId) {
   if (kind === "chat_message") return params?.room ? `./?chat=${params.room}` : "./";
   if (kind === "session_update" || kind === "client_coming") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   if (kind === "appt_summary" || kind === "appt_tip") return appointmentId ? `./?appointment=${appointmentId}` : "./?open=history";
-  if (kind === "ride_tip") return "./?open=history";
+  if (kind === "ride_tip" || kind === "ride_paid" || kind === "ride_unpaid")
+    return rideId && /^[\w-]{1,64}$/.test(rideId) ? `./?open=history&ride=${rideId}` : "./?open=history";
+  if (kind === "contract_applied" && params?.contract && /^[\w-]{1,64}$/.test(params.contract)) return `./?open=family&contract=${params.contract}`;
   if (kind.startsWith("family_") || kind.startsWith("contract_")) return "./?open=family";
   if (kind === "weekly_report") return params?.week ? `./?open=report&week=${params.week}` : "./?open=report";
-  if (kind.startsWith("pay_")) return "./?open=report";
+  if (kind.startsWith("pay_")) return params?.party ? `./?open=report&settle=${encodeURIComponent(params.party)}` : "./?open=report";
   if (kind.startsWith("appt_change_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   if (kind === "booking_moved") return "./?open=planned";
   if (kind === "sign_in") return "./?open=account";
@@ -354,7 +413,7 @@ async function claimRows(rpc, limit) {
   if (one.error) throw one.error;
   return one.data ?? [];
 }
-var openUrl = (kind, params, appointmentId) => pushUrl(kind, params, appointmentId);
+var openUrl = (kind, params, appointmentId, rideId) => pushUrl(kind, params, appointmentId, rideId);
 var MAX_ATTEMPTS = 5;
 var CHAT_GRACE_MS = 2e3;
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -384,7 +443,7 @@ async function dispatch(deps, limit = 100) {
     const text = pushText(row.kind, params, row.lang, row.tz, row.appointment_id ?? row.ride_id);
     const payload = JSON.stringify({
       ...text,
-      url: openUrl(row.kind, params, row.appointment_id),
+      url: openUrl(row.kind, params, row.appointment_id, row.ride_id),
       kind: row.kind,
       ...row.kind === "chat_message" && params.room ? { room: params.room } : {}
     });

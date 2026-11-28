@@ -10,7 +10,8 @@ import type { Backend, PushMessage } from "../../src/backend/types";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
 import type { MyState, OfferView, Profile, RideView, Vehicle } from "../../src/core/types";
 import { ServerError } from "../../src/core/types";
-import { AppStore, PROFILE_MAX_AGE_MS } from "../../src/state/store";
+import { AppStore, parseSettleArg, PROFILE_MAX_AGE_MS, settleArg } from "../../src/state/store";
+import { pushUrl } from "../../supabase/functions/_shared/push-text";
 
 const PROFILE: Profile = {
   userId: "u",
@@ -824,5 +825,62 @@ describe("2.15: nothing leads nowhere — held screens, standby, the update's re
       Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: sw });
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("2.16 Settle up links (FR-371)", () => {
+  it("a pay_* notification opens Settle up with that side over H1 (an older app reads the report from the same link)", async () => {
+    const url = pushUrl("pay_settled", { party: "pub-roman" });
+    expect(url).toBe("./?open=report&settle=pub-roman");
+    const store = await launch(url.slice(1));
+    expect(store.get().screen).toBe("history");
+    expect(store.get().panel).toBe("settle");
+    expect(store.get().panelArg).toBe("pub-roman");
+    expect(location.search).toBe(""); // opened once
+    expect(pushUrl("pay_remind", {})).toBe("./?open=report");
+  });
+
+  it("./?open=settle[&party=][&week=] inside the app; a bad party or week is dropped", async () => {
+    const store = await launch("/");
+    store.openFromUrl("./?open=settle&party=pub-anna&week=2026-11-09");
+    expect(store.get()).toMatchObject({ screen: "history", panel: "settle", panelArg: "pub-anna@2026-11-09" });
+    store.closePanel();
+    await settle();
+    store.openFromUrl("./?open=settle&party=no%20such&week=soon");
+    expect(store.get()).toMatchObject({ panel: "settle", panelArg: null });
+    expect(settleArg("pub-x", "2026-11-09")).toBe("pub-x@2026-11-09");
+    expect(settleArg("pub-x", "bad")).toBe("pub-x");
+    expect(settleArg(null, "2026-11-09")).toBeNull();
+    expect(parseSettleArg("pub-x@2026-11-09")).toEqual({ party: "pub-x", week: "2026-11-09" });
+    expect(parseSettleArg(null)).toEqual({ party: null, week: null });
+  });
+});
+
+describe("2.16 a ride's and a contract's notifications open them (FR-377, CH-15)", () => {
+  it("a ride's tip opens that ride over History, at launch and inside the app; a bell entry carries its ride", async () => {
+    const url = pushUrl("ride_tip", { sender: "Ewa" }, null, "r-7");
+    expect(url).toBe("./?open=history&ride=r-7");
+    const store = await launch(url.slice(1));
+    expect(store.get()).toMatchObject({ screen: "history", panel: "ride", panelArg: "r-7" });
+    expect(location.search).toBe("");
+    store.closePanel();
+    await settle();
+    store.openNotification({ id: "n1", kind: "ride_paid", params: {}, rideId: "r-8", appointmentId: null, createdAt: 0, read: false });
+    expect(store.get()).toMatchObject({ screen: "history", panel: "ride", panelArg: "r-8" });
+    store.closePanel();
+    await settle();
+    store.openFromUrl("./?open=history&ride=bad%20id");
+    expect(store.get()).toMatchObject({ screen: "history", panel: null });
+  });
+
+  it("a contract applied to the past opens the Family panel on that contract", async () => {
+    const url = pushUrl("contract_applied", { contract: "c-2" });
+    expect(url).toBe("./?open=family&contract=c-2");
+    const store = await launch(url.slice(1));
+    expect(store.get()).toMatchObject({ panel: "family", panelArg: "c-2" });
+    store.closePanel();
+    await settle();
+    store.openFromUrl("./?open=family");
+    expect(store.get()).toMatchObject({ panel: "family", panelArg: null });
   });
 });

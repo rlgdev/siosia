@@ -114,8 +114,14 @@ describe("boot routing (V81)", () => {
   });
 
   it("a merged-away account and an anonymous one that must sign in go to the sign-in screen", async () => {
-    const a = await boot({ who: { mergedInto: "pub-toria", member: false } });
+    const a = await boot({ who: { mergedInto: "pub-toria", member: false, anonymous: true } });
     expect(a.store.get()).toMatchObject({ phase: "signin", signInNotice: "account_merged", signInDetail: "pub-toria" });
+    // 2.16 (FR-380, FAM-3): a signed-in account merged into another is told whose it is now, not "sign in the same way"
+    const m = await boot({ who: { mergedInto: "pub-toria", mergedName: "Toria", member: false } });
+    expect(m.store.get()).toMatchObject({ phase: "signin", signInNotice: "merged_sign_in", signInDetail: "Toria" });
+    expect(m.store.canSkipSignIn()).toBe(false);
+    const old = await boot({ who: { mergedInto: "pub-toria", member: false } });
+    expect(old.store.get()).toMatchObject({ signInNotice: "merged_sign_in", signInDetail: "pub-toria" });
     const b = await boot({ who: { anonymous: true, signInRequired: true, member: false } });
     expect(b.store.get()).toMatchObject({ phase: "signin", signInNotice: "sign_in_required" });
   });

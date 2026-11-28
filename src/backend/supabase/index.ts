@@ -22,11 +22,15 @@ import {
   type ChatEntry,
   type ContractInput,
   type ContractView,
+  type ContractPreview,
+  type FamilyPreview,
   type DeploymentConfig,
   type FamilyView,
   type PublicProvider,
   type WeeklyReport,
   type SettlementView,
+  type DueItem,
+  type SettleResult,
   type NotificationItem,
   type HistoryItem,
   type Kid,
@@ -500,6 +504,9 @@ export class SupabaseBackend implements Backend {
   async markPaid(rideId: string) {
     await this.rpc("siosia_mark_paid", { p_ride: rideId });
   }
+  async unmarkPaid(rideId: string) {
+    await this.rpc("siosia_unmark_paid", { p_ride: rideId });
+  }
   async markCollected(rideId: string) {
     await this.rpc("siosia_mark_collected", { p_ride: rideId });
   }
@@ -688,6 +695,9 @@ export class SupabaseBackend implements Backend {
   leaveFamily() {
     return this.rpc<FamilyView>("siosia_family_leave");
   }
+  familyPreview(inviteId: string | null) {
+    return this.rpc<FamilyPreview>("siosia_family_preview", { p_invite: inviteId });
+  }
   contracts() {
     return this.rpc<ContractView[]>("siosia_contracts");
   }
@@ -708,15 +718,33 @@ export class SupabaseBackend implements Backend {
     return this.rpc<{ count: number }>("siosia_contract_apply_past", { p_id: id, p_from: from });
   }
 
-  remindPayment(party: string) {
+  contractPreview(id: string, from: string) {
+    return this.rpc<ContractPreview>("siosia_contract_preview", { p_id: id, p_from: from });
+  }
+
+  remindPayment(party: string, until?: string | null) {
+    // 2.16 (FR-368): the two-argument form only when a period is asked for (feature settlePeriod).
+    if (until !== undefined) return this.rpc<{ net: number }>("siosia_remind_payment", { p_party: party, p_until: until });
     return this.rpc<{ net: number }>("siosia_remind_payment", { p_party: party });
   }
 
-  settleUp(party: string, expect?: { net: number; count: number }) {
-    // 2.15 (FR-361): the checked form only when asked (feature settleCheck); an older database keeps the one-argument one.
-    if (expect)
-      return this.rpc<{ count: number; net: number }>("siosia_settle_up", { p_party: party, p_expect_net: expect.net, p_expect_count: expect.count });
-    return this.rpc<{ count: number; net: number }>("siosia_settle_up", { p_party: party });
+  settleUp(party: string, expect?: { net: number; count: number } | null, until?: string | null) {
+    // PostgREST picks the overload by the names sent, and each signature has its own set (no
+    // defaults, V109): 2.16 (FR-366, feature settlePeriod) all four when a period is given (null =
+    // everything); 2.15 (FR-361, settleCheck) the checked form; an older database the one-argument one.
+    if (until !== undefined)
+      return this.rpc<SettleResult>("siosia_settle_up", {
+        p_party: party,
+        p_until: until,
+        p_expect_net: expect ? expect.net : null,
+        p_expect_count: expect ? expect.count : null
+      });
+    if (expect) return this.rpc<SettleResult>("siosia_settle_up", { p_party: party, p_expect_net: expect.net, p_expect_count: expect.count });
+    return this.rpc<SettleResult>("siosia_settle_up", { p_party: party });
+  }
+
+  dueItems(party: string) {
+    return this.rpc<DueItem[]>("siosia_due_items", { p_party: party });
   }
 
   commentSettlement(id: string, text: string) {

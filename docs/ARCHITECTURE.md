@@ -359,6 +359,80 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   return to the front, at most every 10 minutes, so features switched on by a migration show up
   without a relaunch.
 
+### 2.16 — settle a chosen period (part 1)
+
+- **One settle body, three signatures** (V107, V109): `siosia_settle_core(uid, party, until, check,
+  net, count)` (never granted) holds the dobry Pancio; `siosia_settle_up(text)` (2.11),
+  `(text, numeric, int)` (2.15) and `(text, date, numeric, int)` (2.16) are thin wrappers, so cached
+  apps keep their answers while every settlement records its period and items. None has defaults on
+  purpose: PostgREST chooses an overload by the names of the arguments sent, and a default would make
+  two match one call. The engine has one `settleUp(uid, party, expect?, until?)`; `until === undefined`
+  is the old answer `{count, net}`.
+- **`settlement_items`** (one row per item and dobry Pancio, the amount signed like the
+  settlement's) has no foreign key to appointments or rides: the retention may remove an old item
+  and its history stays. RLS on, no grants (read through `siosia_report`'s settlements only).
+- **The ledger is computed** (`siosia_due_items`, the report's `weekDue`) from the same
+  `siosia_owing(user, side, until)` the settling uses, so the sheet's numbers are the ones the
+  server compares; the sheet's choices and default are worked out by the app from the items.
+- **Pay marks** (`pay` on the appointment and ride views) are added with `||` only when there is
+  one, so views of unpaid-free items keep their 2.15 shape. They are plpgsql helpers
+  (`siosia_appt_pay`, `siosia_ride_pay`) because the owing rules are defined later in the file.
+- **Money** is rounded in one place (`src/core/money.ts`): `cents`/`round2` as `round(numeric, 2)`,
+  and `priceFor` computes rate × minutes / 60 exactly (BigInt), so the engine, the request form and
+  the change sheet agree with the server to the cent.
+
+### 2.16 — part 2: families, contracts and settling
+
+- **Sides are re-keyed at the change** (V114, PAY-8), not matched on member sets when reading:
+  `siosia_follow_side(before, user)` (engine `followSide`) runs where a side can change —
+  `siosia_new_family`, `siosia_family_answer`, `siosia_leave_family`, `siosia_merge_accounts` — and
+  moves the settlements filed under the old key once nobody stands for it any more. One rule in four
+  places, and every reader (the report, the comment right, the reminder limit) keeps reading
+  `from_party` / `to_party` as before. A family others are still in keeps its own history.
+- **One list of what a join ends** (V115): `siosia_join_ends` (engine `joinEnds`) feeds both the join
+  and its preview, so the question never names other contracts than the join ends. The previews
+  (`siosia_family_preview`, `siosia_contract_preview`) return the same errors as their actions.
+- **Applying a contract to the past** prices from `siosia_contract_pricing` (engine `pastPricing`),
+  shared by the preview and the action; the last application that changed something is kept on the
+  contract (`applied_*`, items as JSON with their cost before and after) for its card.
+- **Kids leave an unanswered request by trigger** (V118): `siosia_appointments_kids` fires on any
+  status change to declined / expired or requested → cancelled, so every path (answer, cancel,
+  sweep, profile deletion) lets go; the engine calls `detachKids` at the same transitions.
+
+### 2.16 deviations, on purpose
+
+- **Retention keeps what is owed** (V110): appointments and rides older than 12 months stay while
+  something of them is still to pay between two sides (PAY-11); the 52-week window of what is due is
+  gone. An unsettled item can thus outlive the 12-month promise of §9 until someone settles it.
+- **The pay_* link** is `./?open=report&settle=<party>` rather than `./?open=settle`: an app from
+  before 2.16 that gets it (cached, or a bell entry) still opens the report. Likewise a ride's tip
+  opens `./?open=history&ride=<id>` and a contract applied `./?open=family&contract=<id>`.
+- **Leaving a family others stay in** leaves that family's settlements with it (V114): the person
+  who left no longer sees the dobry Pancios their family made while they were in it.
+- **Leaving a family of one** now tells the provider `contract_closed` (reason "left"), also for a
+  proposal it withdraws, instead of 2.6's `contract_ended`.
+- **A settlement of a side with itself** (someone joined the family they settled with, or two
+  accounts merged) is kept as history but never listed or answered (`from_party <> to_party` in
+  `siosia_settlements_json` and `siosia_comment_settlement`) — what it covered stays covered, as
+  that is tied to the settlement id, not to the parties.
+- **dobry Pancio reads once** (PAY-12, review): `siosia_settle_core` locks the owing rows, then reads
+  `siosia_owing` once more for those rows only into one JSON set; the totals, the count, the
+  `settlement_items` rows and the settled marks (`settled_amount` = before + what was counted) all
+  come from it, so a commit between statements (READ COMMITTED: each statement its own snapshot)
+  cannot make them disagree. An item that started owing after the first read waits for the next one.
+
+### 2.16 live upgrade — the order and the risks
+
+- **Paste the new push-dispatch `dist-bundle.ts` first, then re-run the SQL.** `siosia_claim_push`
+  hands out only the kinds the running dispatcher lists, and the 2.15 one lists no
+  `contract_closed`, `ride_paid` or `ride_unpaid`. With the SQL first, leaving a family of one —
+  which used to push `contract_ended` — would leave its push waiting in `push_outbox` (dropped by
+  the retention after 2 days); the new dispatcher works against the old SQL too (it only adds
+  `row.ride_id`, which the outbox already has).
+- **Cached 2.15 apps** show `contract_closed`, `ride_paid` and `ride_unpaid` in the bell with the
+  generic "Something new for you" line, and their Family-scope report leaves out work between two
+  members (it moved to `inside`, which they do not render) until they update themselves.
+
 ### 2.15 deviations, on purpose
 
 - **pg_cron's run history** (`cron.job_run_details`, OPS-1, V105) of Siosia's own jobs

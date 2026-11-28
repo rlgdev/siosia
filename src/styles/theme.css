@@ -2785,6 +2785,78 @@ html[data-launch] .mode-card:nth-child(4) {
   color: var(--warn-ink);
 }
 
+/* ---------- 2.16: Settle up — the ledger by week, the period sheet, item marks (FR-372–379) ---------- */
+.ledger-week {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  gap: 12px;
+  cursor: pointer;
+}
+.ledger-items {
+  margin: 0;
+  padding: 0 0 6px 12px;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.ledger-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.settle-options {
+  display: grid;
+  gap: 6px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.settle-option,
+.modal .settle-option {
+  display: flex;
+  gap: 10px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 0;
+}
+/* the radio at its own size, not the global input rule (full width, 48 px tall) */
+.settle-option input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  accent-color: var(--accent-fill);
+}
+.settle-cover {
+  margin: 0;
+  font-weight: 600;
+}
+.week-due {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  gap: 12px;
+  cursor: pointer;
+}
+.pay-mark {
+  font-weight: 600;
+}
+
 /* 2.12 accounts: the sign-in code, the merge form, the "old account not joined" card */
 .center-text {
   text-align: center;

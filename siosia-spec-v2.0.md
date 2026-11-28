@@ -1296,3 +1296,125 @@ every badge, notification and thread must lead to the thing it is about.
   and a generic grey Skoda Octavia; the unit-test fixtures use made-up places too (rewriting git
   history: still the owner's call). The in-app guide (EN, PL) covers accounts and
   sign-in, proposing a change, Payment, settling up, Messages and past rides.
+
+## Amendment 2.16 (2026-11-28): settle a chosen period
+
+Review of 2026-11-27 (`docs/plans/2026-11-27-review-fix-evolution-plan.md` §1.4, §3.2 first
+bullets, §5; findings PAY-1, PAY-3, PAY-5, PAY-11, PAY-12, PAY-13), the owner's point 4: dobry
+Pancio did not mark the period it settled. Part 1 of 2 of the release. Owner decision 4: the
+default period ends with the last full week. All of it is gated by the server's features
+`settlePeriod` and `paidUndo` (V89): without them the app behaves as 2.15.
+
+- **FR-365 — The week, per other side.** The weekly report adds `weekDue`: one line per other side
+  for the week shown — what of that week is still to pay, both ways ("this week: 240 to pay"),
+  opening Settle up with that week; an earlier week's line names its dates ("3–9 Nov: 240 to pay",
+  review). The week's "to pay" marks include the tips, so they add up to what is due (PAY-3); a
+  correction owed back after a dobry Pancio counts against its line (signed, shown only above 0).
+- **FR-366 — dobry Pancio up to a day.** `siosia_settle_up(p_party, p_until, p_expect_net,
+  p_expect_count)` / `Backend.settleUp(party, expect, until)`: only what is dated up to the end of
+  `p_until` in the deployment's timezone (appointments by their start, rides by their end — the
+  report's own rule); null = everything. The item rows are locked before they are summed (PAY-12);
+  with an expectation (both values, or neither = unchecked) a different net or count is `changed`.
+  The balance after is the total minus the period's net, and received / paid / even is the
+  period's. The settlement records its period (`period_from` = the oldest item covered,
+  `period_to` = the chosen day), both ways before netting (`amount_in`, `amount_out`) and one
+  `settlement_items` row per item with the amount settled then — a remainder settled later (a tip
+  after a dobry Pancio) is a row of its own. The answer names the period and what stays open. The
+  one-argument (2.11) and three-argument (2.15) functions stay for cached apps, answer as before
+  and record a period too; none has defaults, so PostgREST's named arguments pick exactly one.
+- **FR-367 — The ledger.** `siosia_due_items(p_party)` / `Backend.dueItems(party)`: every item still
+  to pay with that side, oldest first — date, kind (appointment / ride), service, amount due, tip,
+  direction, week (Monday, local) and *changed after settling*.
+- **FR-368 — A reminder names its period.** `siosia_remind_payment(p_party, p_until)`: the period
+  up to that day, which the push names ("400 to pay for 3–16 Nov"). One per pair of sides and 12
+  hours, whatever the period. Settle up's Ask to pay sends the sheet's default period when that
+  period's net is owed to my side, else everything; the button and the note name the amount and the
+  period ("Ask to pay 222 for 27 Oct – 8 Nov"), so it is never offered for a request the server
+  refuses (review).
+- **FR-369 — Item marks.** An appointment's Payment card and a ride's receipt show **To pay**
+  while something of it is due between two sides, else **Settled 16 Nov** once a dobry Pancio
+  settled it (`pay` {due, settledAt} on the appointment and ride views, parties and families).
+- **FR-370 — Due until settled.** An unpaid item stays due whenever it happened (no 52-week window,
+  PAY-11), and the retention keeps an appointment or ride still to pay between two sides until it
+  is settled; its settled rows stay after it goes.
+- **FR-371 — Settle up, the panel.** Its own panel (`settle`, argument party@week; links
+  `./?open=settle&party=&week=`; every `pay_*` notification carries the presser's public id and
+  opens `./?open=report&settle=<party>` — an older app opens the report from it), opened from the
+  report's To settle and week lines and from the notifications. Not from Home (a decision of the
+  build, narrowing plan §5.1: Home has no money line; History → Weekly report is the way in). A link
+  or week line may name another person of a side than its To settle line does: each due line lists
+  every public id of its side (`members`), and the panel finds the side by any of them (review). For
+  each other side: the net, a
+  ledger by week ("3–9 Nov · 3 items · +240", "this week so far · 1 item · +80"), a week opening to
+  its items (date, service or ride, amount, tip, changed after settling), Ask to pay, and dobry
+  Pancio, which opens a sheet: "Settle with Roman, Anna up to: ◉ Sun 16 Nov ○ Sun 9 Nov ○ today —
+  everything" (the Sundays ending weeks with unpaid items, at most three, plus the default), what it
+  covers ("They pay you 400 for 3–16 Nov (5 items)") and the button "dobry Pancio · 400". The
+  default: the end of the week the user came from (the week in progress: today), else the end of
+  the last full week if anything up to it is unpaid, else today. The other side reads "Roman marked
+  3–16 Nov as paid: 400 (5 items). 80 from this week is still open." (the open part only when
+  something remains). Recent settlements read "3–16 Nov · 5 items · 400 · dobry Pancio from Roman,
+  2 days ago" and open to their items; one from before 2.16 reads as before.
+- **FR-372 — Mark as paid tells the driver.** The rider's Mark as paid on a ride notifies the
+  driver (`ride_paid`, push and bell) once; with `paidUndo` the rider may take it back for 24 h
+  from pressing it (`siosia_unmark_paid`, `Backend.unmarkPaid`; the driver hears `ride_unpaid`), and
+  the fare is due again (PAY-5). Review: only while the ride can be marked paid again (24 h from its
+  end) and once per ride (`rides.unpaid_at`, `RideView.paidUndone`) — no toggling that pushes to
+  the driver each time.
+- **FR-373 — One rounding rule.** The engine, the request form's price and the change sheet's
+  preview round money as Postgres' `round(numeric, 2)` does — decimal digits, half a cent away from
+  zero (10.70/h × 45 min = 8.03, PAY-13).
+
+### Amendment 2.16, part 2 (2026-11-28): money and families around settling a period
+
+The rest of the review's §3.2 (findings PAY-7, PAY-8, PAY-9, PAY-10, SEC-4, CH-15, FAM-2, FAM-3,
+APP-2). The new questions are gated by the server's features `familyPreview` and `contractPreview`
+(V89): without them Join, Leave and Apply to past appointments act at once, as in 2.15.
+
+- **FR-374 — Settlements follow a side (PAY-8).** When a person's side changes — they get a family
+  (also merely by being proposed a contract), join another, or the family of one they leave is gone
+  — the settlements filed under the old side (dobry Pancios and reminders) move to the new one at
+  that moment, so the people they were between keep seeing them, the right to comment and the
+  12-hour reminder limit included. A family others stay in keeps its own history; the person who
+  leaves it no longer sees it. Chosen over matching on member sets when reading: one change in the
+  few places a side changes, and every reader (report, comment, reminder limit) stays as it was.
+  The migration once files what a person had before 2.16 under the family they are in now (a family
+  of one left before 2.16 is gone with its id and cannot be recovered). Review: a settlement between
+  a person and the family they then join (or two accounts merged) ends up filed under that family on
+  both ends — it is kept as history, never listed or answered.
+- **FR-375 — Joining or leaving says first what it means (PAY-7, FAM-2).** `siosia_family_preview`
+  / `Backend.familyPreview(invite | null)`: for an invitation, the family, what is still to settle
+  between my side and it (it becomes work inside the family and leaves To settle) and the
+  contracts my joining ends (my family of one's contract with someone in that family or with a
+  provider it already has one with; that family's contract with me as its provider); with null,
+  leaving: the contracts that end when I am the last one, and (review) what leaving turns into money
+  — the done appointments and completed rides between me and the members who stay, owed between two
+  sides once I am out (net, my view, and count). The last member's question has words of its own
+  (no "the others keep theirs"). The app asks with those words before it
+  joins or leaves; nothing to say — it joins at once. The other side of every contract that ends
+  this way (or proposal withdrawn) is told: `contract_closed` with the reason (`joined`,
+  `joined_you`, `left`), push and bell, EN and PL.
+- **FR-376 — Apply to past appointments asks first (PAY-9).** `siosia_contract_preview(p_id, p_from)`
+  / `Backend.contractPreview(id, from)`: how many done appointments since that day would change,
+  their total difference and how many of them were already settled (their difference becomes due
+  again); the app shows it and asks; nothing to change — it says so without asking. The other side
+  is told, as since 2.10.
+- **FR-377 — Notifications land on what they are about (CH-15).** A ride's tip (and "paid" / "taken
+  back") opens that ride's panel with its receipt, which shows the tip (`./?open=history&ride=<id>`;
+  an older app opens History). "Contract applied to N appointments" opens the Family panel on that
+  contract (`./?open=family&contract=<id>`), whose card lists what its last application changed:
+  each appointment's day, service and cost before → after (`contracts.applied_*`,
+  `ContractView.applied`).
+- **FR-378 — Inside the family (PAY-10).** The Family scope of the weekly report counts work between
+  two people of the family neither as Spent nor as Earned; it shows on a line of its own ("Inside
+  the family: 55", with how many items). Me and the per-person lines are unchanged.
+- **FR-379 — Kids let go of a request that ends unanswered (SEC-4).** A request declined, withdrawn
+  (cancelled before anyone accepted it) or expired detaches its kids at once, whatever path ended it
+  (a trigger in SQL); the provider or a candidate no longer sees them. The migration lets go of
+  such rows left from before, once.
+- **FR-380 — A merged account's own sign-in (FAM-3).** After "Merge another account here", the
+  merged account's sign-in (email or Google) no longer loops on "sign in the same way as before":
+  the sign-in screen says that this sign-in now belongs to that person's account (`whoami.mergedName`)
+  and how to continue there, and offers Sign out on this phone.
+- **FR-381 — The weekly report's latest answer wins (APP-2).** Quick taps on ‹ › or Me / Family
+  show only the answer to the last question; an older one arriving later is dropped.

@@ -28,7 +28,8 @@ import { applyTheme, readThemePref, saveThemePref, type ThemePref } from "../ser
 
 export type Phase = "loading" | "unsupported" | "unavailable" | "signin" | "invite" | "nickname" | "ready";
 /** 2.12: why the sign-in screen shows (said on it), null = a first sign-in. */
-export type SignInNotice = "sign_in_required" | "account_merged" | "session_lost" | "google_failed";
+/** 2.16 (FR-380, FAM-3): "merged_sign_in" — a signed-in account (email or Google) merged into another: its own sign-in now leads there. */
+export type SignInNotice = "sign_in_required" | "account_merged" | "merged_sign_in" | "session_lost" | "google_failed";
 /** Outcome of opening a master-profile link, shown once. */
 export type LinkNotice =
   | "joined"
@@ -48,14 +49,44 @@ export type LinkNotice =
 /** 2.3: "chat" shows one room's thread (panelArg = the room). */
 /** 2.6: "family" = Family & contracts; "report" = the weekly report (panelArg = its Monday, or null). */
 /** 2.15: "messages" = the Messages list (panelArg = a person, or null); "ride" = a past ride (panelArg = its id). */
-export type Panel = "profile" | "history" | "vehicle" | "bookings" | "request" | "appointment" | "chat" | "family" | "report" | "yolo" | "messages" | "ride" | null;
-const PANELS: readonly Exclude<Panel, null>[] = ["profile", "history", "vehicle", "bookings", "request", "appointment", "chat", "family", "report", "yolo", "messages", "ride"];
+/** 2.16: "settle" = Settle up (panelArg = settleArg(party, week): a side and the week the user came from, or null). */
+export type Panel =
+  | "profile"
+  | "history"
+  | "vehicle"
+  | "bookings"
+  | "request"
+  | "appointment"
+  | "chat"
+  | "family"
+  | "report"
+  | "yolo"
+  | "messages"
+  | "ride"
+  | "settle"
+  | null;
+const PANELS: readonly Exclude<Panel, null>[] = ["profile", "history", "vehicle", "bookings", "request", "appointment", "chat", "family", "report", "yolo", "messages", "ride", "settle"];
 /** A chat room as a link or a notification names it: ride:<id> | appt:<id>, nothing else (FR-220). */
 export const chatRoomOf = (s: string | null | undefined): ChatRoom | null => (s && /^(ride|appt):[\w-]+$/.test(s) ? (s as ChatRoom) : null);
 /** 2.5: an appointment id as a link or a notification names it (./?appointment=<id>), nothing else. */
 export const appointmentIdOf = (s: string | null | undefined): string | null => (s && /^[\w-]+$/.test(s) ? s : null);
 /** 2.6: a report's week from a link ("YYYY-MM-DD"), else null (this week). */
 export const reportWeekOf = (s: string | null | undefined): string | null => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);
+/**
+ * 2.16 (FR-371): Settle up's argument — a side (a public id there) and the week the user came from
+ * ("party" or "party@YYYY-MM-DD"); null = every side. Only a well-formed party and Monday pass.
+ */
+export const settleArg = (party: string | null | undefined, week?: string | null): string | null => {
+  const p = party && /^[\w-]{1,64}$/.test(party) ? party : null;
+  if (!p) return null;
+  const w = reportWeekOf(week ?? null);
+  return w ? `${p}@${w}` : p;
+};
+export const parseSettleArg = (arg: string | null | undefined): { party: string | null; week: string | null } => {
+  const [p, w] = String(arg ?? "").split("@");
+  const party = p && /^[\w-]{1,64}$/.test(p) ? p : null;
+  return { party, week: party ? reportWeekOf(w ?? null) : null };
+};
 /** S1 Home, C1 Catalog ("Siosia"), P1 Planned, H1 History, the v1 rider (R) and driver (D) screens. */
 export type Screen = "home" | "catalog" | "planned" | "history" | "ride" | "drive";
 const SCREENS: readonly Screen[] = ["home", "catalog", "planned", "history", "ride", "drive"];
@@ -64,7 +95,7 @@ const modeOf = (s: Screen): Mode | null => (s === "ride" ? "ride" : s === "drive
  * What this app keeps in a history entry: the screen, and the panel open over it with its argument
  * and how many panel entries sit on the screen's (1 = the first panel, 2 = a panel over a panel).
  */
-type NavState = { screen?: Screen; panel?: Panel; arg?: string | null; depth?: number } | null;
+type NavState = { screen?: Screen; panel?: Panel; arg?: string | null; depth?: number; view?: Record<string, string> } | null;
 /** A signed photo URL lives an hour (FR-212): a profile older than this is fetched again (C16). */
 export const PROFILE_MAX_AGE_MS = 50 * 60_000;
 
@@ -488,7 +519,11 @@ export class AppStore {
       this.patch({ who });
       // A merged-away account, or an anonymous one once accounts are required: sign in (V85, V86).
       if (who.mergedInto) {
-        this.toSignIn("account_merged", who.mergedInto);
+        // 2.16 (FR-380, FAM-3): an anonymous old account signs in as before; a signed-in one ("Merge
+        // another account here") would loop on "sign in the same way": say whose account this
+        // sign-in now leads to, and offer to sign out.
+        if (who.anonymous) this.toSignIn("account_merged", who.mergedInto);
+        else this.toSignIn("merged_sign_in", who.mergedName || who.mergedInto);
         return;
       }
       if (who.signInRequired) {
@@ -550,7 +585,7 @@ export class AppStore {
   /** Whether the sign-in screen may step back to the invite code (a session that is not frozen). */
   canSkipSignIn(): boolean {
     const s = this.snap;
-    if (!s.uid || s.who?.mergedInto || s.signInNotice === "account_merged" || s.signInNotice === "sign_in_required") return false;
+    if (!s.uid || s.who?.mergedInto || s.signInNotice === "account_merged" || s.signInNotice === "merged_sign_in" || s.signInNotice === "sign_in_required") return false;
     return s.who?.anonymous === false || s.deployment?.authMode !== "accounts";
   }
 
@@ -930,6 +965,8 @@ export class AppStore {
       const mode = url.searchParams.get("mode");
       const open = url.searchParams.get("open");
       const link = ["mode", "open", "chat", "appointment"].some((k) => url.searchParams.has(k));
+      // 2.16 (FR-377, CH-15): ./?open=history&ride=<id> — that ride over History (its receipt, the tip)
+      const rideTo = open === "history" ? appointmentIdOf(url.searchParams.get("ride")) : null;
       // A driver on standby (app went quiet while online) reopens on D1, which brings them back
       // online — 2.15 (V100): unless a notification's link (or the reload's resume) says where to go.
       if (!pin && !link && !resume && this.snap.my?.standby && this.allowed("drive")) screen = "drive";
@@ -937,22 +974,32 @@ export class AppStore {
         if ((mode === "ride" || mode === "drive") && this.allowed(mode)) screen = mode;
         else if (open === "siosia") screen = "catalog";
         else if (open === "planned" || open === "history") screen = open;
-        // 2.6: the weekly report sits over H1, Family & contracts over S1.
-        else if (open === "report") screen = "history";
+        // 2.6: the weekly report sits over H1, Family & contracts over S1; 2.16: Settle up over H1 too.
+        else if (open === "report" || open === "settle") screen = "history";
         else if (!link && resume && this.allowed(resume.screen)) screen = resume.screen;
       } else if (pin) {
         // 2.15 (V100): a held screen keeps the link — History as its panel, Planned / Siosia after the ride.
-        if (open === "history") held = { panel: "history", arg: null };
+        // 2.16 (FR-377): a ride's tip / paid news (./?open=history&ride=) opens that ride's panel.
+        if (open === "history") held = rideTo ? { panel: "ride", arg: rideTo } : { panel: "history", arg: null };
         else if ((open === "planned" || open === "siosia") && this.heldByRide()) this.patch({ heldNotice: open === "planned" ? "planned" : "catalog" });
       }
+      // 2.16 (FR-371): ./?open=settle[&party=][&week=], and a pay_* notification's ./?open=report&settle=<party>
+      // (an app before 2.16 opens the report from it) — Settle up with that side.
+      const settle = open === "settle" || (open === "report" && url.searchParams.has("settle"));
+      const settleTo = settleArg(url.searchParams.get(open === "settle" ? "party" : "settle"), url.searchParams.get("week"));
       this.launchPanel =
         open === "family"
-          ? { panel: "family", arg: null }
+          ? // 2.16 (FR-377): ./?open=family&contract=<id> — that contract's card, listing what changed
+            { panel: "family", arg: appointmentIdOf(url.searchParams.get("contract")) }
+          : settle
+            ? { panel: "settle", arg: settleTo }
           : open === "report"
             ? { panel: "report", arg: reportWeekOf(url.searchParams.get("week")) }
             : // 2.12.1: the sign-in nudge opens Profile → Account
               open === "account"
               ? { panel: "profile", arg: "account" }
+              : rideTo && !pin
+                ? { panel: "ride", arg: rideTo }
               : !link && resume?.panel
                 ? this.resumePanel(screen, resume.panel, resume.arg)
                 : held;
@@ -962,6 +1009,10 @@ export class AppStore {
       this.launchAppointment = appointmentIdOf(url.searchParams.get("appointment"));
       if (link) {
         url.searchParams.delete("week");
+        url.searchParams.delete("settle");
+        url.searchParams.delete("party");
+        url.searchParams.delete("ride");
+        url.searchParams.delete("contract");
         url.searchParams.delete("mode");
         url.searchParams.delete("open");
         url.searchParams.delete("chat");
@@ -1079,13 +1130,23 @@ export class AppStore {
       }
       // 2.15: History over a held screen is its panel (as D1's Earnings & history link).
       else if (open === "history") {
-        if (this.pinned()) this.openPanel("history");
-        else this.go("history");
+        // 2.16 (FR-377, CH-15): a ride's tip / paid news opens that ride (its receipt) over History.
+        const ride = appointmentIdOf(params.get("ride"));
+        if (this.pinned()) this.openPanel(ride ? "ride" : "history", ride);
+        else {
+          this.go("history");
+          if (ride) this.openPanel("ride", ride);
+        }
       }
       // 2.6: Family & contracts over the current screen; the weekly report over H1.
-      else if (open === "family") this.openPanel("family");
+      // 2.16 (FR-377): ./?open=family&contract=<id> opens that contract's card (what an application changed).
+      else if (open === "family") this.openPanel("family", appointmentIdOf(params.get("contract")));
       else if (open === "account") this.openPanel("profile", "account");
-      else if (open === "report") {
+      // 2.16 (FR-371): Settle up with a side — ./?open=settle&party= and a pay_* ./?open=report&settle=
+      else if (open === "settle" || (open === "report" && params.has("settle"))) {
+        if (this.snap.screen !== "history" && !this.pinned()) this.go("history");
+        this.openPanel("settle", settleArg(params.get(open === "settle" ? "party" : "settle"), params.get("week")));
+      } else if (open === "report") {
         if (this.snap.screen !== "history" && !this.pinned()) this.go("history");
         this.openPanel("report", reportWeekOf(params.get("week")));
       }
@@ -1099,7 +1160,7 @@ export class AppStore {
    * ride ("./") shows the ride in progress, else History, where the past ones are.
    */
   openNotification(n: NotificationItem): void {
-    const url = pushUrl(n.kind, n.params, n.appointmentId);
+    const url = pushUrl(n.kind, n.params, n.appointmentId, n.rideId);
     if (url !== "./") {
       this.openFromUrl(url);
       return;
@@ -1170,6 +1231,26 @@ export class AppStore {
     this.patch({ panel, panelArg: arg });
   }
 
+  /**
+   * Review of 2.16 (FR-381): what the open panel shows beyond its argument (the report's week and
+   * scope), kept in its own history entry — back from a panel opened over it (Settle up) lands on the
+   * same view, not on the one it was opened with. Null when the entry is not this panel's.
+   */
+  panelView(): Record<string, string> | null {
+    if (typeof history === "undefined") return null;
+    const st = history.state as NavState;
+    if (!st?.panel || st.panel !== this.snap.panel || (st.arg ?? null) !== this.snap.panelArg) return null;
+    return st.view && typeof st.view === "object" ? st.view : null;
+  }
+
+  /** Keeps the open panel's view in its history entry (no new entry). */
+  keepPanelView(view: Record<string, string>): void {
+    if (typeof history === "undefined") return;
+    const st = history.state as NavState;
+    if (!st?.panel || st.panel !== this.snap.panel || (st.arg ?? null) !== this.snap.panelArg) return;
+    history.replaceState({ ...st, view }, "");
+  }
+
   closePanel(): void {
     if (this.snap.panel && typeof history !== "undefined" && history.state?.panel) history.back();
     else this.patch({ panel: null, panelArg: null });
@@ -1231,7 +1312,7 @@ export class AppStore {
     if (room && inFront && this.snap.panel === "chat" && this.snap.panelArg === room) return;
     const text = pushText(m.kind, m.params, this.snap.lang, this.snap.deployment?.timezone ?? "Europe/Warsaw", m.appointmentId ?? m.rideId);
     // As push-dispatch opens them (2.9: one pushUrl for the push, the banner and the bell).
-    const target = room ? `./?chat=${encodeURIComponent(room)}` : pushUrl(m.kind, m.params, m.appointmentId);
+    const target = room ? `./?chat=${encodeURIComponent(room)}` : pushUrl(m.kind, m.params, m.appointmentId, m.rideId);
     const url = target === "./" ? null : target;
     if (inFront) this.patch({ pushToast: { title: text.title, body: text.body, url } });
     else await showLocal(text.title, text.body, text.tag);

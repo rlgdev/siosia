@@ -67,6 +67,7 @@ export function SignInScreen() {
   const notice: Record<string, MessageKey> = {
     sign_in_required: "signin.required",
     account_merged: "signin.mergedAway",
+    merged_sign_in: "signin.mergedSignIn",
     session_lost: "signin.sessionLost"
   };
   const demoHref = (() => {
@@ -82,10 +83,16 @@ export function SignInScreen() {
       <p>{t("signin.body")}</p>
       {n && (
         <p className="notice notice-info" role="status" data-testid="signin-notice">
-          {n === "google_failed" ? wordsOf(t, app.signInDetail) : t(notice[n], { publicId: app.signInDetail ?? "" })}
+          {n === "google_failed" ? wordsOf(t, app.signInDetail) : t(notice[n], { publicId: app.signInDetail ?? "", name: app.signInDetail ?? "" })}
         </p>
       )}
       <SignInForm />
+      {/* 2.16 (FR-380, FAM-3): this sign-in now belongs to another account — or leave it on this phone */}
+      {n === "merged_sign_in" && app.uid && !!store.backend?.signOut && (
+        <button type="button" className="btn btn-secondary" onClick={() => void store.signOut().catch(() => {})} data-testid="signin-merged-signout">
+          {t("profile.signOut")}
+        </button>
+      )}
       {store.canSkipSignIn() && (
         <button type="button" className="btn btn-link" onClick={() => store.skipSignIn()} data-testid="signin-skip">
           {app.who?.anonymous === false ? t("signin.backToInvite") : t("signin.useInvite")}

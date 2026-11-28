@@ -17,6 +17,7 @@ import { PlaceInput } from "../components/PlaceInput";
 import { durationText, EntryIcon, localText } from "./Catalog";
 import { Money, Panel, RatingBadge, useBusy } from "../components/ui";
 import { CUSTOM_PRICE_MAX } from "../core/fare";
+import { priceFor } from "../core/money";
 import { hasFeature, type CatalogItem, type Place, type RepeatInput } from "../core/types";
 import { useI18n } from "../i18n";
 import { useApp, useStore } from "../state/store";
@@ -131,10 +132,10 @@ function RequestForm({ entry, locale }: { entry: CatalogItem; locale: string }) 
   const fromBase = !entry.price && !!baseEntry?.price;
   const ratePrice =
     contractRate !== null
-      ? Math.round(((contractRate * duration) / 60) * 100) / 100
+      ? priceFor(contractRate, duration)
       : list
         ? "perHour" in list
-          ? Math.round(((list.perHour * duration) / 60) * 100) / 100
+          ? priceFor(list.perHour, duration)
           : list.fixed
         : null;
   const hourly = contractRate ?? (list && "perHour" in list ? list.perHour : null);

@@ -2,14 +2,19 @@
 // sent, those waiting for me, Invite (a member picked from the list), Leave — and the contracts of
 // my family and mine as a provider: waiting (Accept / Decline or Withdraw), active (rates, End,
 // Propose new rates), earlier ones folded; Propose a contract (as the family or as the provider).
+// 2.16 (FR-375, FR-376, FR-377; features familyPreview, contractPreview): Join and Leave say first what
+// they mean (what is still to settle, the contracts that end); Apply to past appointments shows the
+// count, the total difference and how many were settled before it asks; a contract's card lists what
+// its last application changed (opened by the contract_applied notification: panelArg = its id).
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import { InfoTip } from "../components/InfoTip";
 import { Avatar, Initial } from "../components/ProfileIcon";
 import { Confirm, Money, Panel, useBusy } from "../components/ui";
+import { formatMoney } from "../core/fare";
 import { addDays, localDate } from "../core/time";
-import type { ContractRate, ContractView, FamilyView, PublicProvider } from "../core/types";
+import { hasFeature, type ContractRate, type ContractView, type FamilyPreview, type FamilyView, type PublicProvider } from "../core/types";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { useApp, useListsKey, useStore } from "../state/store";
@@ -18,6 +23,7 @@ import { EntryIcon, localText } from "./Catalog";
 export function FamilyPanel() {
   const { t } = useI18n();
   const store = useStore();
+  const app = useApp();
   const [family, setFamily] = useState<FamilyView | null>(null);
   const [contracts, setContracts] = useState<ContractView[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -55,7 +61,12 @@ export function FamilyPanel() {
       ) : (
         <>
           <FamilySection family={family} reload={reload} />
-          <ContractsSection contracts={contracts} kin={new Set(family.members.map((m) => m.publicId).filter((x): x is string => !!x))} reload={reload} />
+          <ContractsSection
+            contracts={contracts}
+            kin={new Set(family.members.map((m) => m.publicId).filter((x): x is string => !!x))}
+            reload={reload}
+            focus={app.panelArg}
+          />
         </>
       )}
     </Panel>
@@ -74,12 +85,46 @@ function Person({ p, children }: { p: PublicProvider; children?: ReactNode }) {
   );
 }
 
+/**
+ * 2.16 (FR-375, PAY-7, FAM-2): what joining a family means, in words — what is still to settle with
+ * it (it becomes work inside the family) and the contracts that end; "" when nothing changes.
+ */
+function joinText(p: FamilyPreview, t: ReturnType<typeof useI18n>["t"], locale: string): string {
+  const family = p.family.filter(Boolean).join(", ");
+  const parts: string[] = [];
+  if (p.due) {
+    const amount = formatMoney(Math.abs(p.due.net), p.currency, locale);
+    parts.push(t(p.due.net > 0 ? "family.joinDueIn" : p.due.net < 0 ? "family.joinDueOut" : "family.joinDueEven", { family, amount, n: p.due.count }));
+  }
+  for (const e of p.ends) parts.push(t(e.status === "active" ? "family.joinEnds" : "family.joinEndsProposal", { name: e.with }));
+  return parts.join(" ");
+}
+
+/**
+ * 2.16 (FR-375, FAM-2) and its review (PAY-7): the Leave question — the last member's own words, the
+ * contracts that end with the family, and what leaving turns into money (work inside the family
+ * until now, owed between two sides once out).
+ */
+function leaveText(p: FamilyPreview, lone: boolean, t: ReturnType<typeof useI18n>["t"], locale: string): string {
+  const parts = [t(lone || p.ends.length ? "family.leaveLast" : "family.leaveConfirm")];
+  if (p.ends.length) parts.push(t("family.leaveEnds", { n: p.ends.length, names: p.ends.map((e) => e.with).join(", ") }));
+  if (p.due) {
+    const amount = formatMoney(Math.abs(p.due.net), p.currency, locale);
+    parts.push(t(p.due.net > 0 ? "family.leaveDueIn" : p.due.net < 0 ? "family.leaveDueOut" : "family.leaveDueEven", { amount, n: p.due.count }));
+  }
+  return parts.join(" ");
+}
+
 function FamilySection({ family, reload }: { family: FamilyView; reload: () => Promise<void> }) {
   const { t, locale } = useI18n();
+  const app = useApp();
   const store = useStore();
   const [busy, run, error] = useBusy();
   const [inviting, setInviting] = useState(false);
-  const [leaving, setLeaving] = useState(false);
+  // 2.16 (FR-375): the Leave / Join question, with what it means (null: closed)
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const [joining, setJoining] = useState<{ id: string; text: string } | null>(null);
+  const preview = hasFeature(app.deployment, "familyPreview");
   const act = (fn: () => Promise<unknown>) =>
     run(async () => {
       try {
@@ -87,6 +132,31 @@ function FamilySection({ family, reload }: { family: FamilyView; reload: () => P
       } finally {
         await reload();
       }
+    });
+  const join = (id: string) =>
+    run(async () => {
+      if (preview) {
+        const text = joinText(await store.api.familyPreview(id), t, locale);
+        if (text) {
+          setJoining({ id, text });
+          return;
+        }
+      }
+      try {
+        await store.api.answerInvite(id, "join");
+      } finally {
+        await reload();
+      }
+    });
+  // The last member's question has no "the others"; with the preview, what leaving means.
+  const lone = family.members.length <= 1;
+  const askLeave = () =>
+    run(async () => {
+      if (!preview) {
+        setLeaving(t(lone ? "family.leaveLast" : "family.leaveConfirm"));
+        return;
+      }
+      setLeaving(leaveText(await store.api.familyPreview(null), lone, t, locale));
     });
   const inFamily = family.members.length > 0;
   const full = family.members.length >= 6;
@@ -102,7 +172,7 @@ function FamilySection({ family, reload }: { family: FamilyView; reload: () => P
           <Person p={i.from} />
           <p>{t("family.incoming", { name: i.from.nickname })}</p>
           <div className="row">
-            <button type="button" className="btn btn-primary grow" disabled={busy} onClick={() => void act(() => store.api.answerInvite(i.id, "join"))} data-testid="family-join">
+            <button type="button" className="btn btn-primary grow" disabled={busy} onClick={() => void join(i.id)} data-testid="family-join">
               {t("family.join")}
             </button>
             <button type="button" className="btn btn-secondary grow" disabled={busy} onClick={() => void act(() => store.api.answerInvite(i.id, "decline"))} data-testid="family-decline">
@@ -156,7 +226,7 @@ function FamilySection({ family, reload }: { family: FamilyView; reload: () => P
       )}
       <InviteNew />
       {inFamily && (
-        <button type="button" className="btn btn-link btn-small" disabled={busy} onClick={() => setLeaving(true)} data-testid="family-leave">
+        <button type="button" className="btn btn-link btn-small" disabled={busy} onClick={() => void askLeave()} data-testid="family-leave">
           {t("family.leave")}
         </button>
       )}
@@ -166,14 +236,25 @@ function FamilySection({ family, reload }: { family: FamilyView; reload: () => P
         </p>
       )}
       <Confirm
-        open={leaving}
+        open={leaving !== null}
         danger
-        message={t("family.leaveConfirm")}
+        message={leaving ?? ""}
         confirmLabel={t("family.leave")}
-        onCancel={() => setLeaving(false)}
+        onCancel={() => setLeaving(null)}
         onConfirm={() => {
-          setLeaving(false);
+          setLeaving(null);
           void act(() => store.api.leaveFamily());
+        }}
+      />
+      <Confirm
+        open={joining !== null}
+        message={joining?.text ?? ""}
+        confirmLabel={t("family.join")}
+        onCancel={() => setJoining(null)}
+        onConfirm={() => {
+          const id = joining?.id;
+          setJoining(null);
+          if (id) void act(() => store.api.answerInvite(id, "join"));
         }}
       />
     </section>
@@ -292,12 +373,13 @@ function InviteForm({ exclude, onSend, onCancel, busy }: { exclude: Set<string>;
   );
 }
 
-function ContractsSection({ contracts, kin, reload }: { contracts: ContractView[]; kin: Set<string>; reload: () => Promise<void> }) {
+function ContractsSection({ contracts, kin, reload, focus }: { contracts: ContractView[]; kin: Set<string>; reload: () => Promise<void>; focus?: string | null }) {
   const { t } = useI18n();
   const [form, setForm] = useState<ContractView | "new" | null>(null);
-  const [showPast, setShowPast] = useState(false);
   const live = contracts.filter((c) => c.status === "proposed" || c.status === "active");
   const past = contracts.filter((c) => c.status !== "proposed" && c.status !== "active");
+  // 2.16 (FR-377): a contract a notification opened is shown, even an earlier one
+  const [showPast, setShowPast] = useState(() => !!focus && past.some((c) => c.id === focus));
   return (
     <section className="card stack" data-testid="contracts">
       <h3 className="with-info">
@@ -310,7 +392,7 @@ function ContractsSection({ contracts, kin, reload }: { contracts: ContractView[
         </p>
       )}
       {live.map((c) => (
-        <ContractCard key={c.id} c={c} reload={reload} onChange={() => setForm(c)} />
+        <ContractCard key={c.id} c={c} reload={reload} onChange={() => setForm(c)} focus={c.id === focus} />
       ))}
       {form ? (
         <ContractForm
@@ -332,7 +414,7 @@ function ContractsSection({ contracts, kin, reload }: { contracts: ContractView[
           <button type="button" className="btn btn-link btn-small" aria-expanded={showPast} onClick={() => setShowPast((x) => !x)}>
             {t("contract.past")} ({past.length})
           </button>
-          {showPast && past.map((c) => <ContractCard key={c.id} c={c} reload={reload} />)}
+          {showPast && past.map((c) => <ContractCard key={c.id} c={c} reload={reload} focus={c.id === focus} />)}
         </>
       )}
     </section>
@@ -344,7 +426,7 @@ function ContractsSection({ contracts, kin, reload }: { contracts: ContractView[
  * or up to a year back); the result says how many changed.
  */
 function ApplyToPast({ c, reload }: { c: ContractView; reload: () => Promise<void> }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const app = useApp();
   const store = useStore();
   const [busy, run, error] = useBusy();
@@ -353,7 +435,35 @@ function ApplyToPast({ c, reload }: { c: ContractView; reload: () => Promise<voi
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(() => addDays(today, -30));
   const [done, setDone] = useState<number | null>(null);
+  // 2.16 (FR-376, PAY-9): what it would change, asked before it is done (feature contractPreview)
+  const [asking, setAsking] = useState<string | null>(null);
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(from) && from <= today && from >= addDays(today, -365);
+  const apply = () =>
+    run(async () => {
+      const r = await store.api.applyContractToPast(c.id, from);
+      setDone(r.count);
+      await reload();
+    });
+  const ask = () =>
+    run(async () => {
+      if (!hasFeature(app.deployment, "contractPreview")) {
+        const r = await store.api.applyContractToPast(c.id, from);
+        setDone(r.count);
+        await reload();
+        return;
+      }
+      const p = await store.api.contractPreview(c.id, from);
+      if (p.count === 0) {
+        setDone(0);
+        return;
+      }
+      const diff = `${p.diff > 0 ? "+" : p.diff < 0 ? "−" : ""}${formatMoney(Math.abs(p.diff), p.currency, locale)}`;
+      setAsking(
+        [t("contract.pastPreview", { n: p.count, diff }), p.settled > 0 ? t("contract.pastSettled", { n: p.settled }) : "", t("contract.pastTold")]
+          .filter(Boolean)
+          .join(" ")
+      );
+    });
   if (!open)
     return (
       <button type="button" className="btn btn-link btn-small" onClick={() => setOpen(true)} data-testid="contract-past">
@@ -385,13 +495,7 @@ function ApplyToPast({ c, reload }: { c: ContractView; reload: () => Promise<voi
           type="button"
           className="btn btn-primary grow"
           disabled={busy || !valid}
-          onClick={() =>
-            void run(async () => {
-              const r = await store.api.applyContractToPast(c.id, from);
-              setDone(r.count);
-              await reload();
-            })
-          }
+          onClick={() => void ask()}
           data-testid="contract-past-apply"
         >
           {t("contract.pastApply")}
@@ -410,11 +514,63 @@ function ApplyToPast({ c, reload }: { c: ContractView; reload: () => Promise<voi
           {error}
         </p>
       )}
+      <Confirm
+        open={asking !== null}
+        message={asking ?? ""}
+        confirmLabel={t("contract.pastApply")}
+        onCancel={() => setAsking(null)}
+        onConfirm={() => {
+          setAsking(null);
+          void apply();
+        }}
+      />
     </div>
   );
 }
 
-function ContractCard({ c, reload, onChange }: { c: ContractView; reload: () => Promise<void>; onChange?: () => void }) {
+/**
+ * 2.16 (FR-377, CH-15): what the contract's last "Apply to past appointments" changed — each
+ * appointment's day, service, cost before and after; open at once when a notification led here.
+ */
+function AppliedList({ c, focus }: { c: ContractView; focus: boolean }) {
+  const { t, lang, locale } = useI18n();
+  const app = useApp();
+  const [open, setOpen] = useState(focus);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focus) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [focus]);
+  const a = c.applied;
+  if (!a || !a.items.length) return null;
+  const services = app.deployment?.services ?? [];
+  const from = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(Date.parse(`${a.from}T12:00:00Z`));
+  return (
+    <div className="stack contract-applied" ref={ref} data-testid="contract-applied">
+      <button type="button" className="btn btn-link btn-small" aria-expanded={open} onClick={() => setOpen((x) => !x)} data-testid="contract-applied-toggle">
+        {t("contract.applied", { date: dateText(a.at, locale), name: a.by, from, n: a.items.length })}
+      </button>
+      {open && (
+        <ul className="plain-list stack" data-testid="contract-applied-items">
+          {a.items.map((i) => {
+            const e = services.find((x) => x.id === i.serviceId);
+            return (
+              <li key={i.id} className="row spread small" data-testid="contract-applied-item">
+                <span>
+                  {i.startsAt !== null ? dateText(i.startsAt, locale) : "—"} · {localText(e?.name, lang) || i.serviceId || "—"}
+                </span>
+                <span>
+                  <Money amount={i.before} currency={c.currency} /> → <Money amount={i.after} currency={c.currency} />
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ContractCard({ c, reload, onChange, focus = false }: { c: ContractView; reload: () => Promise<void>; onChange?: () => void; focus?: boolean }) {
   const { t, lang, locale } = useI18n();
   const app = useApp();
   const store = useStore();
@@ -486,6 +642,7 @@ function ContractCard({ c, reload, onChange }: { c: ContractView; reload: () => 
         </div>
       )}
       {c.status === "active" && <ApplyToPast c={c} reload={reload} />}
+      <AppliedList c={c} focus={focus} />
       {error && (
         <p className="form-error" role="alert">
           {error}
