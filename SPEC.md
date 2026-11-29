@@ -343,7 +343,7 @@ T99|x|release 2.20: T98, review (1 round: Planned for the family's done one, the
 T100|x|2.21 the provider's ride home booked by the client's side: Engine.bookRideFor + rides.bookedBy, siosia_book_core (siosia_book_for kept as its wrapper) + siosia_book_ride_for + booked_by, attached bookedBy / bookedByMe both twins, feature rideFor, C3 Book a ride home for {name} (AddRide forProvider) + booked-by line; i18n EN/PL; USER-GUIDE + guide.html; tests change, sql-change, v220 e2e|V150
 T101|x|release 2.21: T100, unit ✓ (1169), e2e ✓ (36), main ✓ (97c59e3, CI ✓); LIVE 2026-11-29 ~13:20 UTC: whole 0001_siosia.sql at 97c59e3 (Success; features has rideFor, siosia_book_ride_for granted, siosia_book_core not callable, rides.booked_by present; one cron run cancelled by the re-run, all 9 after succeeded); app 2.21.0 via Pages|V150
 T102|x|2.22 the driver's panel lowers: D1 + D3 Sheet min/onMin, d1-summary, trip summary + sheet-live; USER-GUIDE + guide.html EN/PL; e2e ride-loop lowers D1 and D3|V151
-T103|.|release 2.22: unit, e2e, main, Pages serves 2.22.0 (no SQL)|V151
+T103|x|release 2.22: T102, unit ✓ (1169), e2e ✓ (36), main ✓ (d5b1799, CI ✓); LIVE 2026-11-29: app 2.22.0 via Pages (index-CTIUHsZu.js has d1-summary, guide.html updated); no SQL|V151
 
 ## §B bugs
 
