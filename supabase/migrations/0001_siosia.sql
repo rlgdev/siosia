@@ -671,6 +671,8 @@ create index if not exists reactions_user_created_idx on public.reactions (user_
 -- 2.5 (FR-240–242): the client's heading-home notice — when they said so and when they expect to be there.
 alter table public.appointments add column if not exists coming_at timestamptz;
 alter table public.appointments add column if not exists eta_at timestamptz;
+-- 2.20 (FR-413): who said so — the client or someone in their family (null = the client).
+alter table public.appointments add column if not exists coming_by uuid;
 
 -- 2.6 (FR-250–252): a family — the people who share kids and see each other's appointments. A
 -- member is in at most one (user_id is the key); at most 6 (siosia_family_answer).
@@ -1181,6 +1183,18 @@ returns boolean language sql stable security definer set search_path = public as
                   or siosia_same_family(p_user, a.client_id) or siosia_same_family(p_user, a.provider_id), false);
 $$;
 
+-- 2.20 (FR-412, V148): whose side someone is on — the party themselves, or someone in the family of
+-- exactly one of the two ('client' / 'provider'); null = neither (or both). Twin of Engine.sideOf.
+create or replace function public.siosia_appt_side(a public.appointments, p_user uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select case when p_user is null then null
+              when a.client_id = p_user then 'client'
+              when a.provider_id = p_user then 'provider'
+              when siosia_same_family(p_user, a.client_id) and not siosia_same_family(p_user, a.provider_id) then 'client'
+              when siosia_same_family(p_user, a.provider_id) and not siosia_same_family(p_user, a.client_id) then 'provider'
+         end;
+$$;
+
 -- 2.6 (FR-270): what a done appointment cost — rate × the time counted (the provider's correction,
 -- else the booked duration), or its fixed price; null before it is done.
 create or replace function public.siosia_cost_json(a public.appointments)
@@ -1495,9 +1509,13 @@ $$;
 create or replace function public.siosia_change_json(a public.appointments, p_viewer uuid)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare ch appointment_changes; v_eff jsonb; v_len int; v_start timestamptz; v_rides jsonb := '[]'::jsonb; e jsonb;
+        v_side text := siosia_appt_side(a, p_viewer); v_their text;
 begin
+  -- 2.20 (FR-412, V148): the two sides — each party and their family
+  if v_side is null then return null; end if;
   select * into ch from appointment_changes where appointment_id = a.id and status = 'proposed';
   if ch.id is null then return null; end if;
+  v_their := siosia_appt_side(a, ch.proposed_by);
   begin
     v_eff := siosia_change_effects(a, ch, false);
     if jsonb_typeof(v_eff) <> 'array' then v_eff := '[]'::jsonb; end if;
@@ -1522,8 +1540,9 @@ begin
   v_start := case when ch.kind = 'length' then a.starts_at else ch.starts_at end;
   return jsonb_build_object(
     'id', ch.id, 'kind', ch.kind,
-    'by', case when ch.proposed_by = a.client_id then 'client' else 'provider' end,
-    'mine', ch.proposed_by = p_viewer,
+    'by', coalesce(v_their, case when ch.proposed_by = a.client_id then 'client' else 'provider' end),
+    -- 2.20: my side proposed it (one who has left the family since is on neither side)
+    'mine', coalesce(v_their = v_side, false),
     -- as the Engine's changeTarget: a done one keeps its booked length; the end counts the new one
     'startsAt', siosia_ms(v_start),
     'durationMin', case when ch.kind = 'length' then (case when a.status = 'done' then a.duration_min else ch.minutes end)
@@ -1534,7 +1553,10 @@ begin
     -- 2.18 (FR-400): "did not take place" costs nothing
     'price', case when ch.kind = 'not_held' then 0 when a.rate is not null then round(a.rate * v_len / 60.0, 2) else a.price end,
     'note', ch.note, 'createdAt', siosia_ms(ch.created_at), 'expiresAt', siosia_ms(ch.expires_at),
-    'rides', v_rides);
+    'rides', v_rides)
+    -- 2.20 (FR-412): who proposed it, when that was not me
+    || case when ch.proposed_by is distinct from p_viewer then jsonb_build_object('proposer', siosia_nick(ch.proposed_by))
+            else '{}'::jsonb end;
 end $$;
 
 -- 2.16 (FR-369, V111): an item's payment mark — {"pay": {due, settledAt}} while it is still to pay
@@ -1569,17 +1591,18 @@ end $$;
 -- not booked for want of room (the passenger only, while it is accepted).
 create or replace function public.siosia_appt_extra_json(a public.appointments, p_viewer uuid, p_party boolean, p_sees boolean)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare v jsonb := '{}'::jsonb; ch appointment_changes; v_role text; v_legs jsonb;
+declare v jsonb := '{}'::jsonb; ch appointment_changes; v_role text; v_legs jsonb; v_side text := siosia_appt_side(a, p_viewer);
 begin
-  if p_party and a.status in ('accepted', 'done', 'not_held')
+  -- 2.20 (FR-412): the trace for the two sides, as the pending change
+  if v_side is not null and a.status in ('accepted', 'done', 'not_held')
      and not exists (select 1 from appointment_changes x where x.appointment_id = a.id and x.status = 'proposed') then
     select * into ch from appointment_changes x where x.appointment_id = a.id
      order by coalesce(x.answered_at, x.created_at) desc, x.created_at desc limit 1;
     if ch.id is not null and ch.status in ('expired', 'withdrawn') then
       v := v || jsonb_build_object('changeTrace', jsonb_build_object(
         'id', ch.id, 'kind', ch.kind, 'status', ch.status,
-        'by', case when ch.proposed_by = a.client_id then 'client' else 'provider' end,
-        'mine', ch.proposed_by = p_viewer,
+        'by', coalesce(siosia_appt_side(a, ch.proposed_by), case when ch.proposed_by = a.client_id then 'client' else 'provider' end),
+        'mine', coalesce(siosia_appt_side(a, ch.proposed_by) = v_side, false),
         'startsAt', siosia_ms(ch.starts_at), 'durationMin', ch.duration_min, 'minutes', ch.minutes,
         'at', siosia_ms(coalesce(ch.answered_at, ch.created_at))));
     end if;
@@ -1632,7 +1655,11 @@ returns jsonb language sql stable security definer set search_path = public as $
     'feedOpen', v.sees and siosia_feed_open(a),
     'coming', case when v.sees and a.coming_at is not null and a.status in ('accepted', 'done')
                     and now() <= a.starts_at + make_interval(mins => a.duration_min) + interval '2 hours'
-                   then jsonb_build_object('at', siosia_ms(a.coming_at), 'etaAt', siosia_ms(a.eta_at)) end,
+                   then jsonb_build_object('at', siosia_ms(a.coming_at), 'etaAt', siosia_ms(a.eta_at),
+                                           -- 2.20 (FR-413): who is heading home, and whether it was me
+                                           'by', coalesce((select p.nickname from profiles p
+                                                            where p.user_id = coalesce(a.coming_by, a.client_id)), ''),
+                                           'mine', coalesce(a.coming_by, a.client_id) = p_viewer) end,
     -- 2.6 (FR-262, FR-270–272): where the price came from and, once done, what it cost.
     'rate', a.rate,
     'contractId', case when v.sees then a.contract_id end,
@@ -1649,9 +1676,11 @@ returns jsonb language sql stable security definer set search_path = public as $
     'family', case when v.role = 'family' then jsonb_build_object(
                 'side', case when siosia_same_family(p_viewer, a.client_id) then 'client' else 'provider' end,
                 'member', coalesce((select p.nickname from profiles p
-                                     where p.user_id = case when siosia_same_family(p_viewer, a.client_id) then a.client_id else a.provider_id end), '')) end,
-    -- 2.14 (FR-339, V93): the pending change proposal — the two parties only.
-    'change', case when v.party then siosia_change_json(a, p_viewer) end)
+                                     where p.user_id = case when siosia_same_family(p_viewer, a.client_id) then a.client_id else a.provider_id end), ''))
+                       -- 2.20 (FR-412): in both families — acts for neither side
+                       || case when siosia_appt_side(a, p_viewer) is null then '{"both": true}'::jsonb else '{}'::jsonb end end,
+    -- 2.14 (FR-339, V93): the pending change proposal — 2.20 (FR-412): the two sides (null for neither).
+    'change', case when v.sees then siosia_change_json(a, p_viewer) end)
     -- 2.16 (FR-369): to pay / settled on — the parties and their families
     || case when v.sees then siosia_appt_pay(a) else '{}'::jsonb end
     -- 2.18 (FR-403, FR-406, FR-409): the trace of a lapsed / withdrawn proposal, recordedAt, ridesSkipped
@@ -2445,9 +2474,10 @@ begin
     'toAnswer', (select count(distinct coalesce(series_id, id)) from appointments
                   where provider_id = p_user and status = 'requested' and starts_at > now())
                 -- 2.14 (FR-339, V93): + changes the other party proposed to me
+              -- 2.20 (FR-412): the other side than the proposer's — its party or their family
               + (select count(*) from appointment_changes ch join appointments a on a.id = ch.appointment_id
-                  where ch.status = 'proposed' and ch.proposed_by <> p_user
-                    and (a.client_id = p_user or a.provider_id = p_user)),
+                  where ch.status = 'proposed' and siosia_appt_side(a, p_user) is not null
+                    and siosia_appt_side(a, ch.proposed_by) is distinct from siosia_appt_side(a, p_user)),
     -- 2.1 (FR-161): others' open requests I could take (a series counts once) — the S1 badge.
     'openRequests', (select count(*) from siosia_open_rows(p_user)),
     -- 2.3 (FR-221): unread chat messages across my rooms (the S1 badge).
@@ -2606,7 +2636,9 @@ returns jsonb language sql stable security definer set search_path = public as $
                                 -- 2.18 (FR-395): the rider's End ride (siosia_rider_end)
                                 'riderEnd',
                                 -- 2.18 (FR-400): the change kind not_held; (FR-404) siosia_answer_change with p_change
-                                'notHeld', 'changeId'))
+                                'notHeld', 'changeId',
+                                -- 2.20 (FR-412, FR-413): the family acts for its side (changes, heading home)
+                                'familyActs'))
   from app_config where id = 1;
 $$;
 
@@ -2860,6 +2892,7 @@ begin
   update appointments set client_id = v_uid where client_id = v_old;
   update appointments set provider_id = v_uid where provider_id = v_old;
   update appointments set tip_by = v_uid where tip_by = v_old; -- 2.9
+  update appointments set coming_by = v_uid where coming_by = v_old; -- 2.20
   update appointment_series set client_id = v_uid where client_id = v_old;
   update appointment_series set provider_id = v_uid where provider_id = v_old;
   -- Both accounts may hold a card for the same ride, or have rated the same ride: keep the new one.
@@ -4790,7 +4823,8 @@ begin
                                  and ((a.status in ('requested', 'accepted')
                                        and a.starts_at + make_interval(mins => a.duration_min) > now())
                                       -- 2.14 (FR-339): a finished one with a new length pending between its parties
-                                      or (a.status = 'done' and (a.client_id = v_uid or a.provider_id = v_uid)
+                                      -- (2.20, FR-412: between its two sides — the families too)
+                                      or (a.status = 'done' and siosia_appt_side(a, v_uid) is not null
                                           and exists (select 1 from appointment_changes ch
                                                        where ch.appointment_id = a.id and ch.status = 'proposed')))), '[]'::jsonb),
     'rides', coalesce((select jsonb_agg(siosia_ride_json(x, v_uid) order by coalesce(x.scheduled_for, x.requested_at))
@@ -6116,22 +6150,25 @@ declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointmen
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
-  select * into a from appointments where id = p_appt and client_id = v_uid for update;
-  if a.id is null then return siosia_err('not_found'); end if;
+  select * into a from appointments where id = p_appt for update;
+  -- 2.20 (FR-413, V149): the client, or someone in the client's family (whoever goes home)
+  if a.id is null or siosia_appt_side(a, v_uid) is distinct from 'client' then return siosia_err('not_found'); end if;
   if p_minutes is null or p_minutes not between 0 and 600 then return siosia_err('bad_input'); end if;
   if a.status not in ('accepted', 'done') or a.provider_id is null or now() < a.starts_at - interval '30 minutes'
      or now() > a.starts_at + make_interval(mins => a.duration_min) + interval '2 hours' then
     return siosia_err('illegal_transition');
   end if;
   v_prev := a.coming_at;
-  update appointments set coming_at = now(), eta_at = now() + make_interval(mins => p_minutes)
+  update appointments set coming_at = now(), eta_at = now() + make_interval(mins => p_minutes), coming_by = v_uid
    where id = a.id returning * into a;
-  perform siosia_notify(a.client_id);
-  perform siosia_notify(a.provider_id);
+  perform siosia_notify_household(a.client_id);
+  perform siosia_notify_household(a.provider_id);
   -- A notice repeated within a minute replaces the previous one on screen but rings no second time.
+  -- 2.20: {client} = who is heading home (the push text is unchanged).
   if v_prev is null or v_prev < now() - interval '60 seconds' then
     perform siosia_push_appt(a.provider_id, 'client_coming', a.id,
-                             siosia_appt_params(a) || jsonb_build_object('minutes', p_minutes, 'etaAt', a.eta_at));
+                             siosia_appt_params(a) || jsonb_build_object('minutes', p_minutes, 'etaAt', a.eta_at,
+                                                                         'client', siosia_nick(v_uid)));
   end if;
   return siosia_ok(siosia_appointment_json(a, v_uid));
 end $$;
@@ -7832,6 +7869,7 @@ begin
   update appointments set client_id = p_into where client_id = p_from;
   update appointments set provider_id = p_into where provider_id = p_from;
   update appointments set tip_by = p_into where tip_by = p_from;
+  update appointments set coming_by = p_into where coming_by = p_from; -- 2.20
   update appointment_series set client_id = p_into where client_id = p_from;
   update appointment_series set provider_id = p_into where provider_id = p_from;
   -- Both accounts may hold a card for the same ride, or have rated the same ride: keep p_into's.
@@ -8347,15 +8385,17 @@ create or replace function public.siosia_propose_change(p_id uuid, p_input jsonb
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; ch appointment_changes; o appointment_changes;
-  v_sid uuid; v_in jsonb := coalesce(p_input, '{}'::jsonb); v_code text; v_eff jsonb; v_t text;
+  v_sid uuid; v_in jsonb := coalesce(p_input, '{}'::jsonb); v_code text; v_eff jsonb; v_t text; v_side text;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
   -- Locks in the order of siosia_cancel_appointment: the series row first, then the occurrence.
-  select series_id into v_sid from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid);
+  -- 2.20 (FR-412, V148): a party, or someone in the family of one (their side)
+  select series_id into v_sid from appointments x where x.id = p_id and siosia_appt_side(x, v_uid) is not null;
   if v_sid is not null then perform 1 from appointment_series where id = v_sid for update; end if;
-  select * into a from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid) for update;
-  if a.id is null then return siosia_err('not_found'); end if;
+  select * into a from appointments where id = p_id for update;
+  v_side := case when a.id is null then null else siosia_appt_side(a, v_uid) end;
+  if v_side is null then return siosia_err('not_found'); end if;
   if jsonb_typeof(v_in) <> 'object' or coalesce(v_in ->> 'kind', '') not in ('move', 'length', 'not_held') then
     return siosia_err('bad_input');
   end if;
@@ -8437,11 +8477,13 @@ begin
   if jsonb_typeof(v_eff) = 'object' then return v_eff; end if;
   -- FR-336: one pending per appointment — mine is replaced, theirs declined by this counter-proposal.
   select * into o from appointment_changes where appointment_id = a.id and status = 'proposed' for update;
+  -- 2.20: one of my side's (mine, or my family's) is replaced; the other side's is declined.
   if o.id is not null then
-    update appointment_changes set status = case when o.proposed_by = v_uid then 'replaced' else 'declined' end,
+    update appointment_changes set status = case when siosia_appt_side(a, o.proposed_by) is not distinct from v_side
+                                                 then 'replaced' else 'declined' end,
                                    answered_at = now()
      where id = o.id;
-    if o.proposed_by <> v_uid then
+    if siosia_appt_side(a, o.proposed_by) is distinct from v_side then
       perform siosia_push_appt(o.proposed_by, 'appt_change_declined', a.id, siosia_change_params(a, o, v_uid));
     end if;
   end if;
@@ -8449,7 +8491,7 @@ begin
                                    note, status, created_at, expires_at)
   values (ch.id, ch.appointment_id, ch.proposed_by, ch.kind, ch.starts_at, ch.duration_min, ch.place, ch.minutes, ch.pickups,
           ch.note, 'proposed', ch.created_at, ch.expires_at);
-  perform siosia_push_appt(case when a.client_id = v_uid then a.provider_id else a.client_id end, 'appt_change_proposed', a.id,
+  perform siosia_push_appt(case when v_side = 'client' then a.provider_id else a.client_id end, 'appt_change_proposed', a.id,
                            siosia_change_params(a, ch, v_uid));
   perform siosia_notify_household(a.client_id);
   perform siosia_notify_household(a.provider_id);
@@ -8467,20 +8509,22 @@ create or replace function public.siosia_answer_change(p_id uuid, p_decision tex
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; v_old appointments; ch appointment_changes;
-  c app_config; v_sid uuid; v_code text; v_eff jsonb; v_start timestamptz; v_min int;
+  c app_config; v_sid uuid; v_code text; v_eff jsonb; v_start timestamptz; v_min int; v_side text;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   if coalesce(p_decision, '') not in ('accept', 'decline') then return siosia_err('bad_input'); end if;
   perform siosia_sweep();
-  select series_id into v_sid from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid);
+  -- 2.20 (FR-412, V148): the other side answers — its party or their family
+  select series_id into v_sid from appointments x where x.id = p_id and siosia_appt_side(x, v_uid) is not null;
   if v_sid is not null then perform 1 from appointment_series where id = v_sid for update; end if;
-  select * into a from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid) for update;
-  if a.id is null then return siosia_err('not_found'); end if;
+  select * into a from appointments where id = p_id for update;
+  v_side := case when a.id is null then null else siosia_appt_side(a, v_uid) end;
+  if v_side is null then return siosia_err('not_found'); end if;
   select * into ch from appointment_changes where appointment_id = a.id
    order by (status = 'proposed') desc, created_at desc limit 1 for update;
   if ch.id is null then return siosia_err('not_found'); end if;
   if ch.status <> 'proposed' then return siosia_err('illegal_transition'); end if;
-  if ch.proposed_by = v_uid then return siosia_err('not_found'); end if;
+  if siosia_appt_side(a, ch.proposed_by) is not distinct from v_side then return siosia_err('not_found'); end if;
   if p_change is not null and ch.id <> p_change then return siosia_err('changed'); end if;
   if p_decision = 'decline' then
     update appointment_changes set status = 'declined', answered_at = now() where id = ch.id;
@@ -8573,21 +8617,23 @@ $$;
 -- other party, who was asked, is told (appt_change_withdrawn).
 create or replace function public.siosia_withdraw_change(p_id uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; ch appointment_changes; v_sid uuid;
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; ch appointment_changes; v_sid uuid; v_side text;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
-  select series_id into v_sid from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid);
+  -- 2.20 (FR-412): the proposer's side takes it back (the proposer, or their family)
+  select series_id into v_sid from appointments x where x.id = p_id and siosia_appt_side(x, v_uid) is not null;
   if v_sid is not null then perform 1 from appointment_series where id = v_sid for update; end if;
-  select * into a from appointments where id = p_id and (client_id = v_uid or provider_id = v_uid) for update;
-  if a.id is null then return siosia_err('not_found'); end if;
+  select * into a from appointments where id = p_id for update;
+  v_side := case when a.id is null then null else siosia_appt_side(a, v_uid) end;
+  if v_side is null then return siosia_err('not_found'); end if;
   select * into ch from appointment_changes where appointment_id = a.id
    order by (status = 'proposed') desc, created_at desc limit 1 for update;
   if ch.id is null then return siosia_err('not_found'); end if;
   if ch.status <> 'proposed' then return siosia_err('illegal_transition'); end if;
-  if ch.proposed_by <> v_uid then return siosia_err('not_found'); end if;
+  if siosia_appt_side(a, ch.proposed_by) is distinct from v_side then return siosia_err('not_found'); end if;
   update appointment_changes set status = 'withdrawn', answered_at = now() where id = ch.id;
-  perform siosia_push_appt(case when a.client_id = v_uid then a.provider_id else a.client_id end, 'appt_change_withdrawn', a.id,
+  perform siosia_push_appt(case when v_side = 'client' then a.provider_id else a.client_id end, 'appt_change_withdrawn', a.id,
                            siosia_change_params(a, ch, v_uid));
   perform siosia_notify_household(a.client_id);
   perform siosia_notify_household(a.provider_id);

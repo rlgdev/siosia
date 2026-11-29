@@ -1695,6 +1695,27 @@ describe("2.5 C3: the session feed and heading home (FR-230–233, FR-240–241,
     await userEvent.click(screen.getByTestId("coming-send"));
     await waitFor(() => expect(comingHome).toHaveBeenLastCalledWith("a1", 30));
   });
+
+  // 2.20 (FR-413): whoever of the client's family goes home says so; the client reads who is coming.
+  it("heading home from the client's family (2.20); never the provider's family; the client sees who is coming", async () => {
+    const fam = appt({ role: "family", family: { side: "client", member: "Toria" }, startsAt: Date.now() - 10 * 60_000, feedOpen: true, place: null });
+    const comingHome = vi.fn(async (_id: string, minutes: number) => ({ ...fam, coming: { at: Date.now(), etaAt: Date.now() + minutes * 60_000, by: "Roman", mine: true } }));
+    const updates = feedOf([]);
+    const first = setup("en", <AppointmentPanel />, { getAppointment: async () => fam, updates, comingHome, myState }, { panel: "appointment", panelArg: "a1" });
+    await userEvent.click(await screen.findByTestId("coming-open"));
+    await userEvent.selectOptions(screen.getByTestId("coming-pick"), "30");
+    await userEvent.click(screen.getByTestId("coming-send"));
+    await waitFor(() => expect(comingHome).toHaveBeenCalledWith("a1", 30));
+    first.unmount();
+    const provFam = { ...fam, family: { side: "provider" as const, member: "Siosia" } };
+    const second = setup("en", <AppointmentPanel />, { getAppointment: async () => provFam, updates, myState }, { panel: "appointment", panelArg: "a1" });
+    await screen.findByTestId("appointment");
+    expect(screen.queryByTestId("coming-open")).toBeNull();
+    second.unmount();
+    const told = appt({ startsAt: Date.now() - 10 * 60_000, feedOpen: true, coming: { at: Date.now(), etaAt: Date.now() + 20 * 60_000, by: "Roman", mine: false } });
+    setup("en", <AppointmentPanel />, { getAppointment: async () => told, updates, myState }, { panel: "appointment", panelArg: "a1" });
+    expect(await screen.findByTestId("coming-line")).toHaveTextContent(/Roman is on the way home · about (19|20) min/);
+  });
 });
 
 describe("2.12.2 the price of an appointment: a YOLO event at the Childcare rate, a custom amount, est. in Planned", () => {

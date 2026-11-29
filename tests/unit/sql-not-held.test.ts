@@ -96,7 +96,8 @@ describe("it did not take place (FR-400, PAY-6, V139)", () => {
     const back = await book("client", at(60 + 190), a.id, "back", SCHOOL, HOME);
     expect(await code(propose("client", a.id, { kind: "not_held" }))).toBe("illegal_transition");
     await startedAgo(a.id, 30);
-    expect(await code(propose("fam", a.id, { kind: "not_held" }))).toBe("not_found");
+    // 2.20 (FR-412): a stranger may not (the client's family may: its side — see sql-change.test.ts)
+    expect(await code(propose("driver", a.id, { kind: "not_held" }))).toBe("not_found");
     expect(await code(propose("client", a.id, { kind: "not_held", note: "x".repeat(201) }))).toBe("bad_input");
     await clearOutbox();
     const v = await propose("client", a.id, { kind: "not_held", note: " she was ill " });
@@ -216,7 +217,7 @@ describe("change proposals (FR-401–405)", () => {
     expect(await sent()).toEqual(["appt_change_withdrawn>siosia"]);
     expect((await getAppt("siosia", a.id)).changeTrace).toMatchObject({ kind: "move", status: "withdrawn", by: "client", mine: false, startsAt: start + HOUR, durationMin: 180 });
     expect((await getAppt("client", a.id)).changeTrace).toMatchObject({ mine: true });
-    expect((await getAppt("fam", a.id)).changeTrace).toBeUndefined();
+    expect((await getAppt("fam", a.id)).changeTrace).toBeDefined(); // 2.20: its side's trace
     await propose("siosia", a.id, { kind: "move", durationMin: 240 });
     await h.admin("update public.appointment_changes set expires_at = now() - interval '1 second' where appointment_id = $1 and status = 'proposed'", [a.id]);
     await clearOutbox();

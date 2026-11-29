@@ -119,11 +119,11 @@ beforeEach(async () => {
 });
 
 describe("who and when (FR-334–336, V90)", () => {
-  it("the two parties only: the other one sees it and may answer, family and strangers learn nothing", async () => {
+  it("the two sides only (2.20: a party's family too): the other one sees it and may answer, strangers learn nothing", async () => {
     const a = await appt(2 * 24 * 60);
     const start = Number(a.startsAt);
     await clearOutbox();
-    for (const who of ["other", "fam", "driver"] as Who[])
+    for (const who of ["other", "driver"] as Who[])
       expect(await code(propose(who, a.id, { kind: "move", startsAt: start + 60 * MIN }))).toBe("not_found");
     const mine = await propose("client", a.id, { kind: "move", startsAt: iso(start + 60 * MIN), note: "  later, please " });
     expect(mine.change).toMatchObject({
@@ -134,7 +134,9 @@ describe("who and when (FR-334–336, V90)", () => {
     expect((await getAppt("siosia", a.id)).change).toMatchObject({ by: "client", mine: false });
     const fam = await getAppt("fam", a.id);
     expect(fam.role).toBe("family");
-    expect(fam.change).toBeNull();
+    // 2.20 (FR-412): Toria's family sees it as their side's — not theirs to answer
+    expect(fam.change).toMatchObject({ by: "client", mine: true, proposer: "Toria" });
+    expect((mine.change as Json).proposer).toBeUndefined();
     // one push, to the other party, with the old and the new range
     const out = await outbox();
     expect(out.map((r) => `${r.kind}>${r.who}`)).toEqual(["appt_change_proposed>siosia"]);
@@ -153,6 +155,53 @@ describe("who and when (FR-334–336, V90)", () => {
     expect(await call<Json>("client", "siosia_my_state")).toMatchObject({ toAnswer: 0 });
     // the raw table stays closed
     expect(await code(h.as(U.client, "select count(*) from public.appointment_changes"))).toMatch(/permission denied/);
+  });
+
+  // 2.20 (FR-412, FR-413, V148, V149): home early — Toria's family shortens the live appointment with
+  // Siosia's yes and says she is heading home; the client's side never answers its own proposal.
+  it("the family acts for its side: propose, the other side answers, the own side withdraws; heading home", async () => {
+    const a = await appt(60, { duration: 240 });
+    await shift(a.id, -60);
+    await clearOutbox();
+    const v = await propose("fam", a.id, { kind: "length", minutes: 90, note: "home early" });
+    expect(v.role).toBe("family");
+    expect(v.change).toMatchObject({ kind: "length", by: "client", mine: true });
+    expect((v.change as Json).proposer).toBeUndefined();
+    expect(await sent()).toEqual(["appt_change_proposed>siosia"]);
+    expect((await outbox())[0].params).toMatchObject({ who: "Ań", minutes: 90, text: "home early" });
+    expect((await getAppt("client", a.id)).change).toMatchObject({ by: "client", mine: true, proposer: "Ań" });
+    expect((await getAppt("siosia", a.id)).change).toMatchObject({ by: "client", mine: false, proposer: "Ań" });
+    expect(await code(answerCh("client", a.id, "accept"))).toBe("not_found");
+    expect(await call<Json>("siosia", "siosia_my_state")).toMatchObject({ toAnswer: 1 });
+    expect(await call<Json>("fam", "siosia_my_state")).toMatchObject({ toAnswer: 0 });
+    // the client replaces it (same side: no decline told), then withdraws it for the side
+    await clearOutbox();
+    await propose("client", a.id, { kind: "length", minutes: 120 });
+    expect(await changes(a.id)).toEqual(["replaced:fam", "proposed:client"]);
+    expect(await sent("appt_change_declined")).toEqual([]);
+    await clearOutbox();
+    await withdraw("fam", a.id);
+    expect(await sent()).toEqual(["appt_change_withdrawn>siosia"]);
+    // Ań again; Siosia accepts: 90 minutes, Ań hears
+    await propose("fam", a.id, { kind: "length", minutes: 90 });
+    expect(await code(withdraw("siosia", a.id))).toBe("not_found");
+    await clearOutbox();
+    expect(await answerCh("siosia", a.id, "accept")).toMatchObject({ durationMin: 90 });
+    expect(await sent()).toEqual(["appt_change_accepted>fam"]);
+    // Siosia proposes; Toria's family answers it
+    await propose("siosia", a.id, { kind: "length", minutes: 105 });
+    expect((await getAppt("fam", a.id)).change).toMatchObject({ by: "provider", mine: false, proposer: "Siosia" });
+    expect(await call<Json>("fam", "siosia_my_state")).toMatchObject({ toAnswer: 1 });
+    expect(await answerCh("fam", a.id, "decline")).toMatchObject({ durationMin: 90, change: null });
+    // heading home: Ań says so; Siosia hears who; Siosia's side and strangers may not
+    await clearOutbox();
+    for (const who of ["siosia", "other"] as Who[]) expect(await code(call(who, "siosia_coming_home", [a.id, 15]))).toBe("not_found");
+    const c = await call<Json>("fam", "siosia_coming_home", [a.id, 15]);
+    expect(c.coming).toMatchObject({ by: "Ań", mine: true });
+    expect(await sent()).toEqual(["client_coming>siosia"]);
+    expect((await outbox())[0].params).toMatchObject({ client: "Ań", minutes: 15 });
+    expect((await getAppt("client", a.id)).coming).toMatchObject({ by: "Ań", mine: false });
+    expect((await getAppt("siosia", a.id)).coming).toMatchObject({ by: "Ań", mine: false });
   });
 
   it("a move: accepted and not started; the request rules; something must change", async () => {
@@ -508,8 +557,8 @@ describe("views (FR-339, FR-340, V93, V95)", () => {
     const planned = (await call<Json>("siosia", "siosia_planned")).appointments as Json[];
     expect(planned.map((x) => [x.id, x.status, (x.change as Json).mine])).toEqual([[b.id, "done", false], [a.id, "accepted", false]]);
     expect(((await call<Json>("client", "siosia_planned")).appointments as Json[]).map((x) => x.id)).toEqual([b.id, a.id]);
-    // the family sees the planned one, not the finished one (its parties only)
-    expect(((await call<Json>("fam", "siosia_planned")).appointments as Json[]).map((x) => x.id)).toEqual([a.id]);
+    // 2.20 (FR-412): the family sees the finished one too (its side)
+    expect(((await call<Json>("fam", "siosia_planned")).appointments as Json[]).map((x) => x.id)).toEqual([b.id, a.id]);
     await withdraw("client", b.id);
     expect(((await call<Json>("siosia", "siosia_planned")).appointments as Json[]).map((x) => x.id)).toEqual([a.id]);
     expect(await call<Json>("siosia", "siosia_my_state")).toMatchObject({ toAnswer: 1 });

@@ -94,7 +94,8 @@ describe("it did not take place (FR-400, PAY-6, V139)", () => {
     const back = book("client", 60 + 180 + 10, a.id, "back", HOME, PARK);
     expect(code(() => propose("client", a.id, NOT_HELD))).toBe("illegal_transition"); // not started yet
     now += 90 * MIN; // under way
-    expect(code(() => propose("mum", a.id, NOT_HELD))).toBe("not_found");
+    // 2.20 (FR-412): a stranger may not; the client's family may (its side) — see change.test.ts
+    expect(code(() => propose("driver", a.id, NOT_HELD))).toBe("not_found");
     expect(code(() => propose("client", a.id, { kind: "not_held", note: "x".repeat(201) }))).toBe("bad_input");
     pushes = [];
     const v = propose("client", a.id, { kind: "not_held", note: " she was ill " });
@@ -219,7 +220,7 @@ describe("change proposals (FR-401–405)", () => {
     expect(sent()).toEqual(["appt_change_withdrawn>siosia"]);
     expect(view("siosia", a.id).changeTrace).toMatchObject({ kind: "move", status: "withdrawn", by: "client", mine: false, startsAt: appt(a.id).startsAt + HOUR, durationMin: 180, at: now });
     expect(view("client", a.id).changeTrace).toMatchObject({ mine: true });
-    expect(view("mum", a.id).changeTrace).toBeUndefined(); // the family sees none
+    expect(view("mum", a.id).changeTrace).toBeDefined(); // 2.20: the family sees its side's trace too
     propose("siosia", a.id, { kind: "move", durationMin: 240 });
     pushes = [];
     now = Object.values(db.changes!).find((c) => c.status === "proposed")!.expiresAt;

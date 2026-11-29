@@ -1578,7 +1578,7 @@ describe("session updates and heading home (2.5: FR-230–242, V54–V56)", () =
     expect(code(() => coming("other", a.id, 20))).toBe("not_found");
     for (const bad of [-1, 601, 1.5, Number.NaN]) expect(code(() => coming("client", a.id, bad)), String(bad)).toBe("bad_input");
     const v = coming("client", a.id, 25);
-    expect(v.coming).toEqual({ at: now, etaAt: now + 25 * MIN });
+    expect(v.coming).toEqual({ at: now, etaAt: now + 25 * MIN, by: "Toria", mine: true });
     expect(changed).toEqual(["client", "siosia"]);
     expect(pushes).toEqual([
       expect.objectContaining({
@@ -1588,14 +1588,14 @@ describe("session updates and heading home (2.5: FR-230–242, V54–V56)", () =
         params: expect.objectContaining({ client: "Toria", provider: "Siosia", minutes: 25, etaAt: now + 25 * MIN, service: "Childcare" })
       })
     ]);
-    expect(getAppt("siosia", a.id).coming).toEqual({ at: now, etaAt: now + 25 * MIN });
+    expect(getAppt("siosia", a.id).coming).toEqual({ at: now, etaAt: now + 25 * MIN, by: "Toria", mine: false });
     // Again within a minute: the notice updates, the provider is not rung twice; later it rings again.
     now += 30_000;
     pushes = [];
-    expect(coming("client", a.id, 20).coming).toEqual({ at: now, etaAt: now + 20 * MIN });
+    expect(coming("client", a.id, 20).coming).toMatchObject({ at: now, etaAt: now + 20 * MIN });
     expect(pushes).toEqual([]);
     now += 5 * MIN;
-    expect(coming("client", a.id, 0).coming).toEqual({ at: now, etaAt: now });
+    expect(coming("client", a.id, 0).coming).toMatchObject({ at: now, etaAt: now });
     expect(pushes).toHaveLength(1);
     // Still possible just after the end (marked done), until 2 h after it; then gone.
     now += 25 * MIN + 180 * MIN; // the end
@@ -1618,6 +1618,24 @@ describe("session updates and heading home (2.5: FR-230–242, V54–V56)", () =
     cancel("client", c.id);
     expect(getAppt("siosia", c.id)).toMatchObject({ status: "cancelled", coming: null });
     expect(code(() => coming("client", c.id, 5))).toBe("illegal_transition");
+  });
+
+  // 2.20 (FR-413, V149): whoever of the client's family goes home says so; never the provider's family.
+  it("heading home from the client's family: the provider hears who is coming; the provider's family may not", () => {
+    user("dad", "Roman");
+    user("nanaKin", "Ania");
+    at((e) => e.inviteToFamily("client", pub("dad")));
+    at((e) => e.answerInvite("dad", e.family("dad").incoming[0].id, "join"));
+    at((e) => e.inviteToFamily("siosia", pub("nanaKin")));
+    at((e) => e.answerInvite("nanaKin", e.family("nanaKin").incoming[0].id, "join"));
+    const { a } = session(-30);
+    expect(code(() => coming("nanaKin", a.id, 20))).toBe("not_found");
+    const v = coming("dad", a.id, 20);
+    expect(v.role).toBe("family");
+    expect(v.coming).toEqual({ at: now, etaAt: now + 20 * MIN, by: "Roman", mine: true });
+    expect(pushes).toEqual([expect.objectContaining({ userId: "siosia", kind: "client_coming", params: expect.objectContaining({ client: "Roman", minutes: 20 }) })]);
+    expect(getAppt("siosia", a.id).coming).toMatchObject({ by: "Roman", mine: false });
+    expect(getAppt("client", a.id).coming).toMatchObject({ by: "Roman", mine: false });
   });
 
   it("deleting a profile removes that person's updates and photos; the account move re-keys them (FR-235, V49)", () => {

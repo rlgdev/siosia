@@ -60,10 +60,12 @@ export function comingText(a: AppointmentView, now: number, locale: string, t: T
   if (!a.coming) return null;
   const left = Math.max(0, Math.round((a.coming.etaAt - now) / 60_000));
   const told = Math.max(0, Math.round((a.coming.etaAt - a.coming.at) / 60_000));
-  // 2.6: the family reads the notice as the provider does (who is coming, how soon).
-  return a.role === "provider" || a.role === "family"
-    ? t("coming.line", { name: a.client.nickname, n: left, time: timeText(a.coming.etaAt, locale) })
-    : t("coming.sent", { name: otherName(a, t), time: timeText(a.coming.at, locale), n: told });
+  // 2.20 (FR-413): the one who sent it reads what they told; everyone else (the provider, the families,
+  // the client when a family member sent it) who is coming and how soon. A database before 2.20: the client sent it.
+  const mine = a.coming.mine ?? a.role === "client";
+  return mine
+    ? t("coming.sent", { name: otherName(a, t), time: timeText(a.coming.at, locale), n: told })
+    : t("coming.line", { name: a.coming.by || a.client.nickname, n: left, time: timeText(a.coming.etaAt, locale) });
 }
 
 /** The notice on C3 (both parties, FR-241). */
@@ -513,12 +515,14 @@ export function HistoryFeed({ a }: { a: AppointmentView }) {
 }
 
 /** The client's "I'm heading home" (FR-240): the button, and the sheet that works out the minutes. */
-export function ComingHomeBox({ a, reload }: { a: AppointmentView; reload: () => void }) {
+export function ComingHomeBox({ a, reload, familyActs = false }: { a: AppointmentView; reload: () => void; familyActs?: boolean }) {
   const { t } = useI18n();
   const store = useStore();
   const [open, setOpen] = useState(false);
   const now = store.serverNow();
-  const live = a.role === "client" && (a.status === "accepted" || a.status === "done") && !!a.provider && now >= a.startsAt - COMING_BEFORE_MS && now <= a.endsAt + COMING_AFTER_MS;
+  // 2.20 (FR-413): the client, or someone in the client's family once the database lets them (V89)
+  const clientSide = a.role === "client" || (familyActs && a.role === "family" && a.family?.side === "client" && !a.family.both);
+  const live = clientSide && (a.status === "accepted" || a.status === "done") && !!a.provider && now >= a.startsAt - COMING_BEFORE_MS && now <= a.endsAt + COMING_AFTER_MS;
   if (!live) return null;
   return open ? (
     <ComingSheet

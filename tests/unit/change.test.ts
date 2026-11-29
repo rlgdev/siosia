@@ -1,4 +1,4 @@
-// Siosia 2.14 change proposals in the engine (FR-334–340, V90–V94): who may propose, the move and
+// Siosia 2.14 change proposals in the engine (FR-334â€“340, V90â€“V94): who may propose, the move and
 // length windows, no_change, counter-proposals and replacing, withdraw and lapse, the checks again at
 // acceptance (overlap; 2.14.2: a ride under way stays as booked, never ride_started), reminders, price and cost, rides following (shift, clamp,
 // too soon, pickups and fares, the place followed), drivers kept or dropped, the view per role,
@@ -15,13 +15,13 @@ import { ServerError, type AppointmentView, type ChangeInput, type Leg, type Pla
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const HOME: Place = { lat: 52.2319843, lng: 21.0066459, label: "Plac Defilad 1" };
-const SCHOOL: Place = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie Przedmieście 26" };
+const SCHOOL: Place = { lat: 52.2478135, lng: 20.995617, label: "Krakowskie PrzedmieĹ›cie 26" };
 const PARK: Place = { lat: 52.2297, lng: 21.0122, label: "Plac Zamkowy" };
 /** About 100 m from HOME (a ride there "at the place"). */
 const NEAR_HOME: Place = { lat: 52.2328843, lng: 21.0066459, label: "Plac Defilad 3" };
 /** About 1 km from HOME (does not follow). */
 const AWAY: Place = { lat: 52.2409843, lng: 21.0066459, label: "Plac Zamkowy 4" };
-const KRAKOW: Place = { lat: 50.0614, lng: 19.9366, label: "Rynek Główny" };
+const KRAKOW: Place = { lat: 50.0614, lng: 19.9366, label: "Rynek GĹ‚Ăłwny" };
 // Childcare at 40 an hour (a catalog rate), learning at a fixed 100.
 const SERVICES = DEFAULT_SERVICES.map((s) =>
   s.id === "childcare" ? { ...s, price: { perHour: 40 } } : s.id === "learning" ? { ...s, price: { fixed: 100 } } : s
@@ -102,18 +102,91 @@ beforeEach(() => {
 });
 
 describe("who may propose, and the view per role (FR-334, V90, V93)", () => {
-  it("the two parties only; family, drivers and strangers get not_found and see no change", () => {
+  it("the two sides only (2.20: a party's family too); drivers and strangers get not_found and see no change", () => {
     const a = planned(4 * 60);
-    for (const u of ["mum", "other", "driver"]) expect(code(() => propose(u, a.id, moveBy(a.id, 60)))).toBe("not_found");
+    for (const u of ["other", "driver"]) expect(code(() => propose(u, a.id, moveBy(a.id, 60)))).toBe("not_found");
     expect(code(() => propose("client", "nope", moveBy(a.id, 60)))).toBe("not_found");
     propose("client", a.id, moveBy(a.id, 60, { note: "  later please  " }));
     const mine = view("client", a.id).change!;
     expect(mine).toMatchObject({ kind: "move", by: "client", mine: true, startsAt: appt(a.id).startsAt + HOUR, durationMin: 180, note: "later please", minutes: null });
-    expect(view("siosia", a.id).change).toMatchObject({ by: "client", mine: false });
+    expect(mine.proposer).toBeUndefined();
+    expect(view("siosia", a.id).change).toMatchObject({ by: "client", mine: false, proposer: "Toria" });
+    // 2.20 (FR-412): the client's family sees it as their side's â€” it is not theirs to answer
     expect(view("mum", a.id).role).toBe("family");
-    expect(view("mum", a.id).change).toBeNull();
-    // The family cannot answer either.
+    expect(view("mum", a.id).change).toMatchObject({ by: "client", mine: true, proposer: "Toria" });
     expect(code(() => answerC("mum", a.id))).toBe("not_found");
+  });
+
+  // 2.20 (FR-412, V148): home early â€” someone in the client's family shortens the live appointment
+  // with the provider's yes; the provider's family answers for the provider's side too.
+  it("the family acts for its side: propose, the other side answers, the own side withdraws; toAnswer follows", () => {
+    user("nanaKin", "Ania");
+    at((e) => e.inviteToFamily("siosia", pub("nanaKin")));
+    at((e) => e.answerInvite("nanaKin", e.family("nanaKin").incoming[0].id, "join"));
+    const a = planned(60, { duration: 240 });
+    now += 2 * HOUR; // under way since an hour, 4 h booked
+    pushes = [];
+    propose("mum", a.id, { kind: "length", minutes: 90, note: "home early" });
+    expect(pushesOf("appt_change_proposed")).toHaveLength(1);
+    expect(pushesOf("appt_change_proposed")[0]).toMatchObject({ userId: "siosia", params: { who: "Mama", minutes: 90, text: "home early" } });
+    expect(view("mum", a.id).change).toMatchObject({ kind: "length", by: "client", mine: true });
+    expect(view("mum", a.id).change!.proposer).toBeUndefined();
+    expect(view("client", a.id).change).toMatchObject({ by: "client", mine: true, proposer: "Mama" });
+    expect(view("siosia", a.id).change).toMatchObject({ by: "client", mine: false, proposer: "Mama" });
+    expect(view("nanaKin", a.id).change).toMatchObject({ by: "client", mine: false });
+    // the client's side never answers it; the provider's side does
+    expect(code(() => answerC("client", a.id))).toBe("not_found");
+    expect(at((e) => e.myState("siosia")).toAnswer).toBe(1);
+    expect(at((e) => e.myState("nanaKin")).toAnswer).toBe(1);
+    expect(at((e) => e.myState("client")).toAnswer).toBe(0);
+    expect(at((e) => e.myState("mum")).toAnswer).toBe(0);
+    // a new one from the client replaces Mama's (same side), nobody hears a decline
+    pushes = [];
+    propose("client", a.id, { kind: "length", minutes: 120 });
+    expect(changes().filter((c) => c.status === "replaced")).toHaveLength(1);
+    expect(pushesOf("appt_change_declined")).toHaveLength(0);
+    // Mama withdraws it for her side (the provider hears)
+    pushes = [];
+    withdraw("mum", a.id);
+    expect(pushesOf("appt_change_withdrawn")[0]).toMatchObject({ userId: "siosia", params: { who: "Mama" } });
+    // Mama again; the provider's family accepts it: the appointment is 90 min now
+    propose("mum", a.id, { kind: "length", minutes: 90 });
+    expect(code(() => withdraw("siosia", a.id))).toBe("not_found");
+    pushes = [];
+    answerC("nanaKin", a.id);
+    expect(appt(a.id).durationMin).toBe(90);
+    expect(pushesOf("appt_change_accepted")[0]).toMatchObject({ userId: "mum", params: { who: "Ania" } });
+    // and the other way: the provider proposes, the client's family answers
+    propose("siosia", a.id, { kind: "length", minutes: 105 });
+    expect(view("mum", a.id).change).toMatchObject({ by: "provider", mine: false });
+    expect(at((e) => e.myState("mum")).toAnswer).toBe(1);
+    expect(code(() => answerC("nanaKin", a.id))).toBe("not_found");
+    answerC("mum", a.id, "decline");
+    expect(appt(a.id).durationMin).toBe(90);
+  });
+
+  // Review of 2.20: Planned lists a done one with a pending change for the family too; the trace is per side;
+  // someone in both families acts for neither.
+  it("the family: a done one under To answer, the trace of its side's proposal, both families → neither", () => {
+    const a = planned(60, { duration: 180 });
+    now += 60 * MIN + 3 * HOUR + MIN; // done
+    at((e) => e.sweep());
+    propose("siosia", a.id, { kind: "length", minutes: 120 });
+    expect(at((e) => e.planned("mum")).appointments.map((x) => x.id)).toContain(a.id);
+    answerC("mum", a.id, "decline");
+    now += MIN;
+    propose("mum", a.id, { kind: "length", minutes: 150 });
+    now += MIN;
+    withdraw("mum", a.id);
+    expect(view("mum", a.id).changeTrace).toMatchObject({ status: "withdrawn", by: "client", mine: true });
+    expect(view("client", a.id).changeTrace).toMatchObject({ by: "client", mine: true });
+    expect(view("siosia", a.id).changeTrace).toMatchObject({ by: "client", mine: false });
+    expect(view("mum", a.id).family!.both).toBeUndefined();
+    // Siosia joins the family too: Mama is now in both parties' families
+    at((e) => e.inviteToFamily("client", pub("siosia")));
+    at((e) => e.answerInvite("siosia", e.family("siosia").incoming[0].id, "join"));
+    expect(view("mum", a.id).family).toMatchObject({ both: true });
+    expect(code(() => propose("mum", a.id, { kind: "length", minutes: 150 }))).toBe("not_found");
   });
 
   it("the other party hears once, with the old and the new range (FR-338)", () => {
@@ -163,7 +236,7 @@ describe("move: window and checks (FR-334)", () => {
 });
 
 describe("length: window and checks (FR-335)", () => {
-  it("live or done within 24 h; minutes 15–1440 by 15; the same is no_change", () => {
+  it("live or done within 24 h; minutes 15â€“1440 by 15; the same is no_change", () => {
     const a = planned(60);
     expect(code(() => propose("client", a.id, { kind: "length", minutes: 240 }))).toBe("illegal_transition"); // not started
     now += 90 * MIN;
@@ -218,7 +291,7 @@ describe("one pending change (FR-336)", () => {
     expect(code(() => withdraw("client", a.id))).toBe("illegal_transition");
   });
 
-  it("a move lapses when it could no longer be accepted (the booking lead before the earlier start), a length 24 h after the later end — nobody told", () => {
+  it("a move lapses when it could no longer be accepted (the booking lead before the earlier start), a length 24 h after the later end â€” nobody told", () => {
     const a = planned(4 * 60);
     const start = appt(a.id).startsAt;
     const lead = CFG.booking.minLeadMin * MIN;
@@ -269,7 +342,7 @@ describe("one pending change (FR-336)", () => {
     expect(at((e) => e.myState("siosia")).toAnswer).toBe(base + 1);
   });
 
-  it("P1 lists a finished appointment with a new length pending, to its two parties only", () => {
+  it("P1 lists a finished appointment with a new length pending, to its two sides only (2.20: the families too)", () => {
     const a = planned(2 * 24 * 60);
     const b = planned(60);
     now = appt(b.id).startsAt + 3 * HOUR + 30 * MIN;
@@ -283,7 +356,8 @@ describe("one pending change (FR-336)", () => {
       [a.id, "accepted", false]
     ]);
     expect(at((e) => e.planned("client")).appointments.map((x) => x.id)).toEqual([b.id, a.id]);
-    expect(at((e) => e.planned("mum")).appointments.map((x) => x.id)).toEqual([a.id]);
+    expect(at((e) => e.planned("mum")).appointments.map((x) => x.id)).toEqual([b.id, a.id]);
+    expect(at((e) => e.planned("other")).appointments.map((x) => x.id)).toEqual([]);
     expect(at((e) => e.myState("siosia")).toAnswer).toBe(2);
     withdraw("client", b.id);
     expect(at((e) => e.planned("siosia")).appointments.map((x) => x.id)).toEqual([a.id]);
@@ -366,7 +440,7 @@ describe("accept (FR-337, V91)", () => {
     now = appt(a.id).startsAt - 24 * HOUR;
     at((e) => e.sweep());
     expect(pushesOf("appt_reminder").map((p) => p.userId).sort()).toEqual(["client", "siosia"]);
-    // Earlier, to 90 min ahead: both slots already past — no burst.
+    // Earlier, to 90 min ahead: both slots already past â€” no burst.
     propose("siosia", a.id, { kind: "move", startsAt: now + 90 * MIN });
     answerC("client", a.id);
     expect(appt(a.id).reminded).toEqual([1440, 120]);
@@ -490,7 +564,7 @@ describe("rides follow (FR-337, V92)", () => {
     expect(ride(there.id)).toMatchObject({ pickup: SCHOOL, estKm: Math.round(km * 10) / 10, estMin: 9, fare, fareIsEstimate: true, scheduledFor: there.scheduledFor });
   });
 
-  it("outside the service area at acceptance → outside_area", () => {
+  it("outside the service area at acceptance â†’ outside_area", () => {
     const a = planned(5 * 60);
     book("client", 4 * 60, a.id, "there");
     propose("client", a.id, { kind: "move", pickups: [{ leg: "there", pickup: SCHOOL, estKm: 3, estMin: 9, fareIsEstimate: false }] });
@@ -500,7 +574,7 @@ describe("rides follow (FR-337, V92)", () => {
     expect(code(() => e2.answerChange("siosia", a.id, "accept"))).toBe("outside_area");
   });
 
-  it("a new place: rides at the old place (≤ 150 m) follow it, others stay", () => {
+  it("a new place: rides at the old place (â‰¤ 150 m) follow it, others stay", () => {
     const a = planned(5 * 60);
     const there = book("client", 4 * 60, a.id, "there", PARK, NEAR_HOME);
     const back = book("client", 8 * 60 + 5, a.id, "back", NEAR_HOME, PARK);
@@ -518,7 +592,7 @@ describe("rides follow (FR-337, V92)", () => {
     expect(ride(far.id)).toMatchObject({ pickup: PARK, dropoff: AWAY, estKm: 20, fare: far.fare });
   });
 
-  it("the place followed keeps the old route's ratio to the straight line (clamped 1–3)", () => {
+  it("the place followed keeps the old route's ratio to the straight line (clamped 1â€“3)", () => {
     const a = planned(5 * 60, { place: HOME });
     const there = book("client", 4 * 60, a.id, "there", SCHOOL, NEAR_HOME);
     propose("siosia", a.id, { kind: "move", place: PARK });
@@ -912,7 +986,7 @@ describe("2.14.2 a ride under way warns, never blocks (FR-346, V97)", () => {
     propose("siosia", a.id, moveBy(a.id, 60));
     expect(view("client", a.id).change!.rides[0]).toMatchObject({ rideId: there.id, effect: "move" });
     withdraw("siosia", a.id);
-    // the other trip ends: the booking starts → underway, and a change leaves it as booked
+    // the other trip ends: the booking starts â†’ underway, and a change leaves it as booked
     db.rides.busy.status = "completed";
     at((e) => e.sweep());
     expect(ride(there.id).status).toBe("accepted");
@@ -932,8 +1006,8 @@ describe("2.14.2 a ride under way warns, never blocks (FR-346, V97)", () => {
     now += 3 * 60 * MIN + 31 * MIN; // the there ride's driver sets off; the provider's own is still booked
     at((e) => e.sweep());
     expect([ride(there.id).status, ride(mine.id).status]).toEqual(["accepted", "scheduled"]);
-    // Earlier by 2 h (a start already behind us, 2.14.1): the provider's own ride (at s − 20) would now
-    // be too soon → cancelled; the back ride follows the end.
+    // Earlier by 2 h (a start already behind us, 2.14.1): the provider's own ride (at s â’ 20) would now
+    // be too soon â†’ cancelled; the back ride follows the end.
     propose("client", a.id, { kind: "move", startsAt: s - 2 * HOUR });
     expect(view("siosia", a.id).change!.rides.map((x) => [x.rideId, x.effect])).toEqual([
       [there.id, "underway"],
@@ -960,7 +1034,7 @@ describe("2.14.2 a ride under way warns, never blocks (FR-346, V97)", () => {
   });
 });
 
-describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
+describe("2.14.1 moves into the past (FR-342â€“345, V96)", () => {
   const DAY = 24 * HOUR;
 
   it("a planned appointment moved to yesterday: done at once with the first summary, its rides cancelled (FR-343)", () => {
@@ -998,7 +1072,7 @@ describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
     expect(view("client", a.id).change!.expiresAt).toBe(now + 2 * HOUR - CFG.booking.minLeadMin * MIN);
   });
 
-  it("a done appointment moved within 30 days: new time, correction cleared, price by rate, a corrected summary, no rides, settled → due again", () => {
+  it("a done appointment moved within 30 days: new time, correction cleared, price by rate, a corrected summary, no rides, settled â†’ due again", () => {
     const a = planned(60);
     const start = appt(a.id).startsAt;
     const there = book("client", 30, a.id, "there");
@@ -1091,7 +1165,7 @@ describe("2.14.1 moves into the past (FR-342–345, V96)", () => {
 
   it("the provider's schedule is checked only for a target still ahead or under way (FR-343)", () => {
     const t0 = now;
-    const b = planned(60); // t0+60 … t0+240
+    const b = planned(60); // t0+60 â€¦ t0+240
     const a = planned(6 * 60);
     now = t0 + 200 * MIN;
     propose("client", a.id, { kind: "move", startsAt: t0 + 100 * MIN, durationMin: 120 }); // ends t0+220, ahead

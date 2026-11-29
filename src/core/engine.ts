@@ -273,6 +273,8 @@ export interface ApptRow {
   /** 2.5 (FR-240): the client's heading-home notice — when they said so and when they expect to be there. */
   comingAt?: number | null;
   etaAt?: number | null;
+  /** 2.20 (FR-413): who said so — the client or someone in their family; absent = the client. */
+  comingBy?: string | null;
   /** 2.6 (FR-262, FR-270–272): the rate per hour the price came from, its contract, the provider's
    *  correction of the time, and whether the summary was announced. */
   rate?: number | null;
@@ -1015,6 +1017,7 @@ export class Engine {
       if (a.clientId === old) a.clientId = uid;
       if (a.providerId === old) a.providerId = uid;
       if ("tipBy" in a && a.tipBy === old) a.tipBy = uid; // 2.9
+      if ("comingBy" in a && a.comingBy === old) a.comingBy = uid; // 2.20
     }
     for (const c of Object.values(this.db.changes ?? {})) if (c.proposedBy === old) c.proposedBy = uid; // 2.14
     // Both accounts may hold a card for the same ride, or have rated the same ride: keep the new one.
@@ -1270,6 +1273,7 @@ export class Engine {
       if (a.clientId === from) a.clientId = into;
       if (a.providerId === from) a.providerId = into;
       if ("tipBy" in a && a.tipBy === from) a.tipBy = into;
+      if ("comingBy" in a && a.comingBy === from) a.comingBy = into; // 2.20
     }
     for (const c of Object.values(this.db.changes ?? {})) if (c.proposedBy === from) c.proposedBy = into; // 2.14
     for (const [k, o] of Object.entries(this.db.offers))
@@ -2867,7 +2871,8 @@ export class Engine {
             this.sees(uid, a) &&
             (((a.status === "requested" || a.status === "accepted") && this.endOf(a) > this.now) ||
               // 2.14 (FR-339): a finished one with a new length pending between its parties
-              (a.status === "done" && this.isParty(uid, a) && this.pendingChange(a.id) !== null))
+              // (2.20, FR-412: between its two sides — the families too)
+              (a.status === "done" && this.sideOf(uid, a) !== null && this.pendingChange(a.id) !== null))
         )
         .sort((x, y) => x.startsAt - y.startsAt)
         .map((a) => this.apptView(a, uid)),
@@ -3755,16 +3760,19 @@ export class Engine {
     this.requireUser(uid);
     this.sweep();
     const a = this.db.appointments?.[appointmentId];
-    if (!a || a.clientId !== uid) throw new ServerError("not_found");
+    // 2.20 (FR-413, V149): the client, or someone in the client's family (whoever goes home)
+    if (!a || this.sideOf(uid, a) !== "client") throw new ServerError("not_found");
     if (!Number.isInteger(minutes) || minutes < 0 || minutes > COMING_MAX_MIN) throw new ServerError("bad_input");
     if ((a.status !== "accepted" && a.status !== "done") || !a.providerId || this.now < a.startsAt - FEED_BEFORE_MS || this.now > this.endOf(a) + COMING_AFTER_MS)
       throw new ServerError("illegal_transition");
     const prev = a.comingAt ?? null;
     a.comingAt = this.now;
     a.etaAt = this.now + minutes * 60_000;
+    a.comingBy = uid;
     this.notifyAppt(a);
     // A notice repeated within a minute replaces the previous one on screen but rings no second time.
-    if (prev === null || prev < this.now - COMING_PUSH_GAP_MS) this.pushAppt(a.providerId, "client_coming", a, { minutes, etaAt: a.etaAt });
+    // 2.20: {client} = who is heading home (the push text is unchanged).
+    if (prev === null || prev < this.now - COMING_PUSH_GAP_MS) this.pushAppt(a.providerId, "client_coming", a, { minutes, etaAt: a.etaAt, client: this.nick(uid) });
     return this.apptView(a, uid);
   }
 
@@ -4344,7 +4352,7 @@ export class Engine {
       feedOpen: !candidate && this.feedOpen(a),
       coming:
         !candidate && a.comingAt != null && (a.status === "accepted" || a.status === "done") && this.now <= this.endOf(a) + COMING_AFTER_MS
-          ? { at: a.comingAt, etaAt: a.etaAt ?? a.comingAt }
+          ? { at: a.comingAt, etaAt: a.etaAt ?? a.comingAt, by: this.nick(a.comingBy ?? a.clientId), mine: (a.comingBy ?? a.clientId) === viewer }
           : null,
       // 2.6 (FR-262, FR-270–272): where the price came from and, once done, what it cost.
       rate: a.rate ?? null,
@@ -4354,11 +4362,18 @@ export class Engine {
       cost: candidate ? null : this.costOf(a),
       // 2.9 (FR-314): the tip — the parties and their families see it.
       tip: !candidate && a.tip != null ? { amount: a.tip, by: this.nick(a.tipBy ?? null), at: a.tipAt ?? a.endedAt ?? a.startsAt, mine: a.tipBy === viewer } : null,
-      family: family ? { side: kinSide, member: this.nick(kinSide === "client" ? a.clientId : a.providerId) } : null,
+      family: family
+        ? {
+            side: kinSide,
+            member: this.nick(kinSide === "client" ? a.clientId : a.providerId),
+            // 2.20 (FR-412): in both families — acts for neither side
+            ...(this.sideOf(viewer, a) === null ? { both: true } : {})
+          }
+        : null,
       // 2.16 (FR-369): to pay / settled on — for the parties and their families, when there is one
       ...(!candidate && (a.status === "done" || a.status === "not_held") && this.payMark(a) ? { pay: this.payMark(a) } : {}),
       // 2.18 (FR-403, CH-12): the trace of a proposal that lapsed or was withdrawn (the two parties only)
-      ...(this.isParty(viewer, a) && this.changeTrace(a, viewer) ? { changeTrace: this.changeTrace(a, viewer) } : {}),
+      ...(this.changeTrace(a, viewer) ? { changeTrace: this.changeTrace(a, viewer) } : {}),
       // 2.18 (FR-406, APT-9): when a move put it in the past
       ...(!candidate && a.recordedAt != null ? { recordedAt: a.recordedAt } : {}),
       // 2.18 (FR-409, APT-12): my series rides not booked for want of room
@@ -5162,7 +5177,9 @@ export class Engine {
     this.requireUser(uid);
     this.sweep();
     const a = this.db.appointments?.[id];
-    if (!a || !this.isParty(uid, a)) throw new ServerError("not_found");
+    // 2.20 (FR-412, V148): a party, or someone in the family of one (their side)
+    const side = a ? this.sideOf(uid, a) : null;
+    if (!a || !side) throw new ServerError("not_found");
     if (!input || typeof input !== "object") throw new ServerError("bad_input");
     const draft = this.checkChange(uid, a, input);
     // V92: new places must pass the booking rules; 2.14.2 (V97): a ride under way stays as booked.
@@ -5170,7 +5187,8 @@ export class Engine {
     const pending = this.pendingChange(a.id);
     if (pending) {
       pending.answeredAt = this.now;
-      if (pending.proposedBy === uid) pending.status = "replaced";
+      // 2.20: one of my side's (mine, or my family's) is replaced; the other side's is declined.
+      if (this.sideOf(pending.proposedBy, a) === side) pending.status = "replaced";
       else {
         // A counter-proposal: theirs is declined, and its proposer hears it.
         pending.status = "declined";
@@ -5207,9 +5225,11 @@ export class Engine {
     if (changeId != null && typeof changeId !== "string") throw new ServerError("bad_input");
     this.sweep();
     const a = this.db.appointments?.[id];
-    if (!a || !this.isParty(uid, a)) throw new ServerError("not_found");
+    const side = a ? this.sideOf(uid, a) : null;
+    if (!a || !side) throw new ServerError("not_found");
     const c = this.changeFor(a);
-    if (c.proposedBy === uid) throw new ServerError("not_found");
+    // 2.20 (FR-412, V148): the other side answers — its party or their family, never the proposer's side
+    if (this.sideOf(c.proposedBy, a) === side) throw new ServerError("not_found");
     if (changeId != null && c.id !== changeId) throw new ServerError("changed");
     if (decision === "decline") {
       c.status = "declined";
@@ -5293,9 +5313,11 @@ export class Engine {
     this.requireUser(uid);
     this.sweep();
     const a = this.db.appointments?.[id];
-    if (!a || !this.isParty(uid, a)) throw new ServerError("not_found");
+    const side = a ? this.sideOf(uid, a) : null;
+    if (!a || !side) throw new ServerError("not_found");
     const c = this.changeFor(a);
-    if (c.proposedBy !== uid) throw new ServerError("not_found");
+    // 2.20 (FR-412): the proposer's side takes it back (the proposer, or their family)
+    if (this.sideOf(c.proposedBy, a) !== side) throw new ServerError("not_found");
     c.status = "withdrawn";
     c.answeredAt = this.now;
     this.pushAppt(this.counterpart(a, uid), "appt_change_withdrawn", a, this.changeParams(a, c, uid));
@@ -5303,13 +5325,21 @@ export class Engine {
     return this.apptView(a, uid);
   }
 
-  /** Strictly the client or the provider themselves (V60: not their families). */
-  private isParty(uid: string, a: ApptRow): boolean {
-    return a.clientId === uid || a.providerId === uid;
+  /**
+   * 2.20 (FR-412, V148): whose side someone is on — the party themselves, or someone in the family of
+   * exactly one of the two; null = neither (or both: a family on both sides acts as neither).
+   */
+  private sideOf(uid: string, a: ApptRow): PartyRole | null {
+    if (a.clientId === uid) return "client";
+    if (a.providerId === uid) return "provider";
+    const c = this.sameFamily(uid, a.clientId);
+    const p = this.sameFamily(uid, a.providerId);
+    return c && !p ? "client" : p && !c ? "provider" : null;
   }
 
+  /** The party of the other side than `uid`'s (2.20: a family member's counterpart is the other party). */
   private counterpart(a: ApptRow, uid: string): string | null {
-    return a.clientId === uid ? a.providerId : a.clientId;
+    return this.sideOf(uid, a) === "client" ? a.providerId : a.clientId;
   }
 
   private pendingChange(apptId: string): ChangeRow | null {
@@ -5339,7 +5369,10 @@ export class Engine {
     return Object.values(this.db.changes ?? {})
       .filter((c) => {
         const a = all[c.appointmentId];
-        return c.status === "proposed" && !!a && this.isParty(uid, a) && c.proposedBy !== uid;
+        if (c.status !== "proposed" || !a) return false;
+        // 2.20 (FR-412): the other side than the proposer's — its party or their family
+        const side = this.sideOf(uid, a);
+        return !!side && this.sideOf(c.proposedBy, a) !== side;
       })
       .map((c) => c.appointmentId);
   }
@@ -5639,7 +5672,9 @@ export class Engine {
    * about it opens to. Never on a cancelled one (the cancel says it all).
    */
   private changeTrace(a: ApptRow, viewer: string): ChangeTrace | null {
-    if (!this.isParty(viewer, a) || this.pendingChange(a.id)) return null;
+    // 2.20 (FR-412): the two sides, as the pending change
+    const side = this.sideOf(viewer, a);
+    if (!side || this.pendingChange(a.id)) return null;
     if (a.status !== "accepted" && a.status !== "done" && a.status !== "not_held") return null;
     const last = Object.values(this.db.changes ?? {})
       .filter((c) => c.appointmentId === a.id)
@@ -5649,8 +5684,8 @@ export class Engine {
       id: last.id,
       kind: last.kind,
       status: last.status,
-      by: last.proposedBy === a.clientId ? "client" : "provider",
-      mine: last.proposedBy === viewer,
+      by: this.sideOf(last.proposedBy, a) ?? (last.proposedBy === a.clientId ? "client" : "provider"),
+      mine: this.sideOf(last.proposedBy, a) === side,
       startsAt: last.startsAt ?? a.startsAt,
       durationMin: last.durationMin ?? a.durationMin,
       minutes: last.minutes ?? null,
@@ -5669,9 +5704,14 @@ export class Engine {
 
   /** The pending change as one of the two parties sees it (V93); others see none. */
   private changeView(a: ApptRow, viewer: string): ChangeView | null {
-    if (!this.isParty(viewer, a)) return null;
+    // 2.20 (FR-412, V148): the two sides — each party and their family
+    const side = this.sideOf(viewer, a);
+    if (!side) return null;
     const c = this.pendingChange(a.id);
     if (!c) return null;
+    // One who has left the family since is on neither side: the proposal is not "mine" for anyone (either side may answer it).
+    const theirSide = this.sideOf(c.proposedBy, a);
+    const by = theirSide ?? (c.proposedBy === a.clientId ? "client" : "provider");
     const t = this.changeTarget(a, c);
     // Never fails the view: a ride that would refuse shows "keep".
     let effects: RideEffect[] = [];
@@ -5683,8 +5723,9 @@ export class Engine {
     return {
       id: c.id,
       kind: c.kind,
-      by: c.proposedBy === a.clientId ? "client" : "provider",
-      mine: c.proposedBy === viewer,
+      by,
+      mine: theirSide === side,
+      ...(c.proposedBy !== viewer ? { proposer: this.nick(c.proposedBy) } : {}),
       startsAt: t.start,
       durationMin: t.durationMin,
       endsAt: t.end,

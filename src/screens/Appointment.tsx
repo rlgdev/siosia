@@ -115,11 +115,13 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
   // 2.14.1 (FR-345): a move and/or a new length, whichever the appointment allows now — moves into
   // the past only once the database does them too ("pastMoves", V89), else the 2.14 rules.
   const pastMoves = hasFeature(dep, "pastMoves");
-  const kinds = proposeKind(a, now, pastMoves);
+  // 2.20 (FR-412, FR-413): someone in a party's family acts for that side — once the database does (V89)
+  const familyActs = hasFeature(dep, "familyActs");
+  const kinds = proposeKind(a, now, pastMoves, familyActs);
   const canPropose = changes && kinds.length > 0 && !a.change?.mine;
   // 2.18 (FR-400, PAY-6): "It did not take place", once the database does it (V89) — from the start
-  // until 30 days after the end, the two parties only; a pending one of theirs is countered by it.
-  const canNotHeld = changes && hasFeature(dep, "notHeld") && notHeldAllowed(a, now) && !a.change?.mine;
+  // until 30 days after the end, the two sides only; a pending one of theirs is countered by it.
+  const canNotHeld = changes && hasFeature(dep, "notHeld") && notHeldAllowed(a, now, familyActs) && !a.change?.mine;
   // 2.18 (FR-404, APT-6): Accept / Decline name the proposal on screen
   const withId = hasFeature(dep, "changeId");
   const [mode, setMode] = useState<"view" | "accept" | "take" | "cancel" | "kids" | "change" | "notHeld" | Leg>(
@@ -254,7 +256,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
         )}
         {family && a.family && (
           <p className="muted small" data-testid="appt-family">
-            {t("family.readOnly", { member: a.family.member })}
+            {t(actsForSide(a, familyActs) ? (a.family.side === "client" ? "family.actsClient" : "family.actsProvider") : "family.readOnly", { member: a.family.member })}
           </p>
         )}
         {a.status === "cancelled" && a.cancelledBy && (
@@ -440,7 +442,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
                 ))}
             </div>
           )}
-          {room && <ComingHomeBox a={a} reload={reload} />}
+          {(room || (familyActs && a.role === "family")) && <ComingHomeBox a={a} reload={reload} familyActs={familyActs} />}
           {a.status === "accepted" && <AddToCalendar appointment={a} />}
           {a.status === "accepted" && a.series && a.series.remaining > 0 && <AddToCalendar appointment={a} wholeSeries />}
           {canRate && <RateBox a={a} onRated={reload} />}
@@ -999,8 +1001,13 @@ const BACK_MS = 30 * DAY_MS;
  * A database before 2.14.1 (no "pastMoves", V89) keeps the 2.14 rules: a move before the start,
  * a new length while it runs or within 24 h after the end.
  */
-export function proposeKind(a: AppointmentView, now: number, pastMoves = true): ChangeKind[] {
-  if (a.role !== "client" && a.role !== "provider") return [];
+/** 2.20 (FR-412): a party, or — once the database lets the family act (feature familyActs, V89) — someone in the family of one. */
+export function actsForSide(a: AppointmentView, familyActs: boolean): boolean {
+  return a.role === "client" || a.role === "provider" || (familyActs && a.role === "family" && !!a.family && !a.family.both);
+}
+
+export function proposeKind(a: AppointmentView, now: number, pastMoves = true, familyActs = false): ChangeKind[] {
+  if (!actsForSide(a, familyActs)) return [];
   const end = a.endedAt ?? a.endsAt;
   // 2.18 (FR-406, APT-9): a new length counts its 24 h from a move into the past too
   const lengthEnd = windowFrom(a);
@@ -1021,8 +1028,8 @@ export function windowFrom(a: Pick<AppointmentView, "endedAt" | "endsAt" | "reco
 }
 
 /** 2.18 (FR-400): "It did not take place" may be proposed from the start until 30 days after the end (the two parties). */
-export function notHeldAllowed(a: AppointmentView, now: number): boolean {
-  if (a.role !== "client" && a.role !== "provider") return false;
+export function notHeldAllowed(a: AppointmentView, now: number, familyActs = false): boolean {
+  if (!actsForSide(a, familyActs)) return false;
   if (a.status === "accepted") return now >= a.startsAt;
   return a.status === "done" && now <= (a.endedAt ?? a.endsAt) + BACK_MS;
 }
@@ -1148,7 +1155,13 @@ function ChangeCard({
   if (c.kind === "not_held")
     return (
       <section className={inline ? "notice notice-info stack" : "card stack"} data-testid="change-card" data-kind="not_held">
-        <strong>{c.mine ? t("notHeld.cardMine", { name }) : t("notHeld.cardTheirs", { name })}</strong>
+        <strong>
+          {c.mine
+            ? c.proposer
+              ? t("notHeld.cardOurs", { who: c.proposer, name })
+              : t("notHeld.cardMine", { name })
+            : t("notHeld.cardTheirs", { name: c.proposer || name })}
+        </strong>
         <p className="small">{t("notHeld.effect")}</p>
         <p className="muted small">{t("notHeld.rides")}</p>
         {c.note && (
@@ -1186,7 +1199,10 @@ function ChangeCard({
   const rideTime = (ms: number | null) => (ms !== null ? timeText(ms, locale) : "—");
   return (
     <section className={inline ? "notice notice-info stack" : "card stack"} data-testid="change-card">
-      <strong>{c.mine ? t("change.cardMine", { name }) : t("change.cardTheirs", { name })}</strong>
+      {/* 2.20 (FR-412): a proposal of my family's names who sent it; theirs, whoever of their side did */}
+      <strong>
+        {c.mine ? (c.proposer ? t("change.cardOurs", { who: c.proposer, name }) : t("change.cardMine", { name })) : t("change.cardTheirs", { name: c.proposer || name })}
+      </strong>
       {(move || !done) && timeChanged && (
         <p data-testid="change-when">
           {t("change.when")}: {whenText(c.startsAt, now, locale, t)} · {rangeTimes(c.startsAt, c.endsAt, locale)}

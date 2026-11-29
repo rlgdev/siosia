@@ -13,6 +13,8 @@ import { toLocalInput } from "../../src/components/datetime";
 import { DEFAULT_CONFIG, DEFAULT_SERVICES } from "../../src/core/defaults";
 /** 2.17 (V89): History here is the one list of 2.16 (tests/unit/conversation-ui.test.tsx has the pages). */
 const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
+/** A database before 2.20 (no "familyActs", V89): the family sees, never acts. */
+const BEFORE_220 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "familyActs") };
 import type { AppointmentView, CatalogItem, ChangeInput, ChangeView, Lang, Profile } from "../../src/core/types";
 import { ServerError } from "../../src/core/types";
 import { I18nProvider } from "../../src/i18n";
@@ -262,11 +264,31 @@ describe("C3 the pending change card (FR-336, FR-339, V93)", () => {
     await waitFor(() => expect(withdrawChange).toHaveBeenCalledWith("a1"));
   });
 
-  it("the family sees no Propose a change", async () => {
+  it("on a database before 2.20 the family sees no Propose a change", async () => {
     const a = appt({ role: "family", family: { side: "client", member: "Roman" } });
-    setup("en", <AppointmentPanel />, { getAppointment: async () => a }, { panel: "appointment", panelArg: "a1" });
+    setup("en", <AppointmentPanel />, { getAppointment: async () => a }, { panel: "appointment", panelArg: "a1", deployment: BEFORE_220 });
     await screen.findByTestId("appointment");
     expect(screen.queryByTestId("appt-change")).not.toBeInTheDocument();
+    expect(screen.getByTestId("appt-family")).toHaveTextContent("Roman's appointment — you see it as family.");
+  });
+
+  // 2.20 (FR-412): home early — the client's family shortens it; the card names who sent it
+  it("2.20: the family proposes for its side; its own side's proposal waits for the other party, named", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 3, 15, 0));
+    const a = appt({ role: "family", family: { side: "client", member: "Roman" }, startsAt: at(14), durationMin: 180, endsAt: at(17), rate: 40, price: 120 });
+    expect(proposeKind(a, Date.now(), true, true)).toEqual(["move", "length"]);
+    const proposeChange = vi.fn(async () => a);
+    const { unmount } = setup("en", <AppointmentPanel />, { getAppointment: async () => a, proposeChange }, { panel: "appointment", panelArg: "a1" });
+    expect(await screen.findByTestId("appt-family")).toHaveTextContent("as family you can propose a change, answer one and say you're heading home");
+    await userEvent.click(await screen.findByTestId("appt-change"));
+    await userEvent.click(screen.getByTestId("change-mode-length"));
+    expect(screen.getByTestId("change-sheet")).toHaveTextContent("Propose a new length");
+    unmount();
+    const ours = { ...a, change: { ...change(a, { by: "client" }), mine: true, proposer: "Ań" } };
+    setup("en", <AppointmentPanel />, { getAppointment: async () => ours }, { panel: "appointment", panelArg: "a1" });
+    expect(await screen.findByTestId("change-card")).toHaveTextContent("Ań's proposal — waiting for");
+    expect(screen.queryByTestId("change-accept")).not.toBeInTheDocument();
   });
 });
 
@@ -869,11 +891,11 @@ describe("2.14.2 Payment on a done appointment (FR-347, V98)", () => {
     expect(p.queryByTestId("tip-given")).not.toBeInTheDocument();
   });
 
-  it("the family sees the Payment read-only: no propose, no answer, no correction", async () => {
+  it("on a database before 2.20 the family sees the Payment read-only: no propose, no answer, no correction", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 10, 3, 18, 0));
     const fam = doneAt({ role: "family", family: { side: "provider", member: "Siosia" }, tip: { amount: 20, by: "Toria", at: at(17, 30), mine: false } });
-    setup("en", <AppointmentPanel />, { getAppointment: async () => fam }, { panel: "appointment", panelArg: "a1" });
+    setup("en", <AppointmentPanel />, { getAppointment: async () => fam }, { panel: "appointment", panelArg: "a1", deployment: BEFORE_220 });
     const p = within(await screen.findByTestId("appt-payment"));
     expect(p.getByTestId("cost-total")).toHaveTextContent("PLN 100.00");
     expect(p.getByTestId("appt-tip")).toHaveTextContent("Toria left a tip: PLN 20.00");

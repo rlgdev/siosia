@@ -259,7 +259,14 @@ export interface AppointmentView {
   /** 2.5: posting to the feed is allowed right now (30 min before the start … 7 days after the end). */
   feedOpen: boolean;
   /** 2.5 (FR-240–241): the client said they are heading home — when, and when they expect to be there. */
-  coming: { at: number; etaAt: number } | null;
+  coming: {
+    at: number;
+    etaAt: number;
+    /** 2.20 (FR-413): who is heading home — the client or someone in their family (absent: a database before 2.20, the client). */
+    by?: string;
+    /** 2.20: the viewer sent it. */
+    mine?: boolean;
+  } | null;
   /** 2.6 (FR-270): the rate per hour the price came from (contract or price list); null = fixed or none. */
   rate: number | null;
   /** 2.6 (FR-262): the contract that set the price, if any. */
@@ -274,7 +281,12 @@ export interface AppointmentView {
   /** 2.14.2: mine = the viewer gave it (a family member may tip for the client, FR-314). */
   tip: { amount: number; by: string; at: number; mine: boolean } | null;
   /** 2.6 (FR-254): role "family" — whose appointment this is (that member's side and nickname). */
-  family: { side: PartyRole; member: string } | null;
+  family: {
+    side: PartyRole;
+    member: string;
+    /** 2.20 (FR-412): the viewer is in both parties' families — acts for neither side. */
+    both?: boolean;
+  } | null;
   /** 2.14 (FR-334–339): the pending change proposal (the two parties only; others null). */
   change: ChangeView | null;
   /** 2.16 (FR-369): still to pay, or settled by a dobry Pancio on that day (parties and families; absent: neither). */
@@ -334,10 +346,12 @@ export interface ChangeRide {
 export interface ChangeView {
   id: string;
   kind: ChangeKind;
-  /** Who proposed it. */
+  /** Which side proposed it (2.20: its party or someone in their family). */
   by: PartyRole;
-  /** I proposed it (I may withdraw); otherwise I may answer it. */
+  /** My side proposed it (I may withdraw); otherwise I may answer it. 2.20 (FR-412): "my side" = me or my family. */
   mine: boolean;
+  /** 2.20 (FR-412): who proposed it, when that was not me (the other party, or someone in either family). */
+  proposer?: string;
   /** The appointment as it would be: start, length, end, place. */
   startsAt: number;
   durationMin: number;
@@ -784,7 +798,9 @@ export type ServerFeature =
   // 2.18 (FR-400, PAY-6): the change kind "not_held" (It did not take place)
   | "notHeld"
   // 2.18 (FR-404, APT-6): Accept / Decline name the proposal on screen (siosia_answer_change with p_change)
-  | "changeId";
+  | "changeId"
+  // 2.20 (FR-412, FR-413): someone in a party's family proposes / answers changes and says "heading home"
+  | "familyActs";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);

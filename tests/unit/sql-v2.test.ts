@@ -2283,7 +2283,8 @@ describe("session updates and heading home (2.5: FR-230–242, V54–V56)", () =
       })
     ]);
     expect(typeof (await pushes())[0].params.etaAt).toBe("string"); // a timestamp, as Postgres sends it
-    expect((await getAppt(U.siosia, a.id)).coming).toEqual(c);
+    expect((await getAppt(U.siosia, a.id)).coming).toEqual({ ...c, mine: false });
+    expect(c).toMatchObject({ by: "Toria", mine: true });
     // Again within a minute: the notice updates, the provider is not rung twice; a minute later it rings again.
     await quiet();
     const again = (await coming(U.client, a.id, 0)).coming as { at: number; etaAt: number };

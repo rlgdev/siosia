@@ -1679,3 +1679,25 @@ panel, now the map is 90% covered".
   searching and the time, or the status, arrival time, driver and plate — and the map refits to the
   whole screen; a tap on the line or the handle raises it. A new status raises it by itself. The ride
   form, a receipt and an expired search are unchanged.
+
+## Amendment 2.20 (2026-11-29): the family acts for its side
+
+The owner, after a childcare session booked by someone else in the family: "when I returned earlier
+home I was unable to edit the event to make it shorter with other party agreement and ride Toria
+home. I should be able to do that from current event, even if its not mine but from family. Also
+when returning home from family event I was unable to send notification that I am on my way."
+
+- **FR-412 — A party's family proposes and answers changes for that side (supersedes FR-254's "none
+  of the actions" and V60 for change proposals).** Someone in the client's family, or in the
+  provider's, may — from the appointment itself — propose a change (a new length, a move, "it did not
+  take place"), answer one the other side proposed, and withdraw one their own side proposed. Nothing
+  changes until the other side agrees: the client's side answers the provider's side and the other
+  way round, never its own. A new proposal replaces one of its own side (no one is told) and declines
+  the other side's (its proposer is told). The other party hears who proposed ("Roman proposes a
+  change"); the card says whose it is ("Roman's proposal — waiting for Ewa"); To answer counts it for
+  the other side's party and family. Someone in both families acts for neither. Rides, kids, ratings,
+  cancelling and the series stay the parties' own. The app turns this on only once the database does
+  (`familyActs`, V89).
+- **FR-413 — Heading home from the family.** Whoever of the client's family goes home may say so
+  (FR-240): the provider hears that person's name ("Roman is heading home"), and everyone else on the
+  appointment reads who is coming; the sender reads what they told. The provider's family may not.

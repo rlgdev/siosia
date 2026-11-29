@@ -672,7 +672,7 @@ describe("2.5 demo round trip (FR-230–241)", () => {
       expect(await client.getAppointment(a.id)).toMatchObject({ updateCount: 1, feedOpen: true, coming: null });
       const told = new Promise<PushMessage>((resolve) => siosia.onPush((m) => resolve(m)));
       const v = await client.comingHome(a.id, 25);
-      expect(v.coming).toEqual({ at: base + 2 * 60_000, etaAt: base + 27 * 60_000 });
+      expect(v.coming).toEqual({ at: base + 2 * 60_000, etaAt: base + 27 * 60_000, by: "Toria", mine: true });
       expect(await told).toMatchObject({ kind: "client_coming", appointmentId: a.id, params: { client: "Toria", minutes: 25 } });
       expect((await siosia.planned()).appointments[0]).toMatchObject({ updateCount: 1, coming: { at: base + 2 * 60_000 } });
       await siosia.deleteUpdate(u.id);

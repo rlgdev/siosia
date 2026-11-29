@@ -360,7 +360,8 @@ downloaded and shows up in the gallery (in *Downloads*).
 On the way back, tap **I'm heading home** on the appointment: Siosia takes your phone's location,
 works out the driving time to the place and tells the other person "about N min — around HH:MM".
 Only the minutes are sent, never where you are. With location off, search for where you are or pick
-the minutes yourself. Repeating it updates the estimate.
+the minutes yourself. Repeating it updates the estimate. Anyone in the client's family can do this on
+the family's appointment too — the other person is told who is coming ("Roman is heading home").
 
 ## Family, contracts and what it costs
 
@@ -368,8 +369,11 @@ the minutes yourself. Repeating it updates the estimate.
 Siosia (your partner, say). They get a notification and a line on the start screen and tap *Join*.
 From then on you share the kids (either of you edits them and attaches them to a request) and you
 see each other's appointments in Planned and History, marked with whose they are ("Marek with
-Lena"). You can read and add to the session updates of each other's childcare, but cancelling,
-answering, rating and the chat stay with whoever made the appointment. Anyone may *Leave the family*;
+Lena"). You can read and add to the session updates of each other's childcare, and act for your
+side on the appointment itself: *Propose a change* (home early? propose a shorter length — nothing
+changes until the other side agrees), answer a change the other side proposed, and say *I'm heading
+home*. The card says whose proposal it is ("Roman's proposal — waiting for Ewa"). Cancelling,
+answering a new request, rides, rating and the chat stay with whoever made the appointment. Anyone may *Leave the family*;
 their own kids go with them. A family has at most 6 people.
 
 **Contracts.** In the same place, *Propose a contract*: the person who looks after your kids and a
@@ -884,7 +888,8 @@ Zdjęć; na Androidzie zostanie pobrane i pojawi się w galerii (w *Pobranych*).
 W drodze powrotnej dotknij **Wracam do domu** w terminie: Siosia bierze położenie telefonu, liczy
 czas jazdy autem na miejsce i mówi drugiej osobie „około N min — około HH:MM”. Wysyłane są tylko
 minuty, nigdy Twoje położenie. Przy wyłączonej lokalizacji wyszukaj, gdzie jesteś, albo wybierz
-minuty. Powtórzenie aktualizuje szacunek.
+minuty. Powtórzenie aktualizuje szacunek. W terminie rodziny może to zrobić każdy z rodziny klienta —
+druga osoba wie, kto wraca („Roman wraca do domu”).
 
 ## Rodzina, umowy i ile to kosztuje
 
@@ -892,8 +897,11 @@ minuty. Powtórzenie aktualizuje szacunek.
 (np. partnera). Dostaje powiadomienie i wiersz na ekranie startowym i dotyka *Dołącz*. Od tej chwili
 macie wspólne dzieci (każde z was je edytuje i dołącza do prośby) i widzicie nawzajem swoje terminy w
 Zaplanowanych i Historii, z oznaczeniem czyje są („Marek z: Lena”). Możecie czytać i uzupełniać
-relację z opieki drugiej osoby, ale odwołanie, odpowiedź, ocena i czat zostają przy tym, kto termin
-umówił. Każdy może *Opuścić rodzinę*; jego dzieci odchodzą z nim. Rodzina ma najwyżej 6 osób.
+relację z opieki drugiej osoby i działać za swoją stronę w samym terminie: *Zaproponuj zmianę*
+(wcześniej w domu? zaproponuj krótszy czas — nic się nie zmieni bez zgody drugiej strony), odpowiedz
+na zmianę zaproponowaną przez drugą stronę i daj znać *Wracam do domu*. Karta mówi, czyja to
+propozycja („Propozycja: Roman — czeka na odpowiedź: Ewa”). Odwołanie, odpowiedź na nową prośbę,
+przejazdy, ocena i czat zostają przy tym, kto termin umówił. Każdy może *Opuścić rodzinę*; jego dzieci odchodzą z nim. Rodzina ma najwyżej 6 osób.
 
 **Umowy.** W tym samym miejscu *Zaproponuj umowę*: osoba, która zajmuje się Twoimi dziećmi, i stawka
 za godzinę dla każdej usługi (np. opieka 40 zł/godz.), albo — jeśli oferujesz usługi — rodzina, dla

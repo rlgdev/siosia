@@ -663,3 +663,22 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   status (a new status raises it) and passes a 96 px map inset with a refit key while lowered.
 - **Live upgrade:** the app first (V89: no `seriesId` → each date labelled), then the whole
   `0001_siosia.sql` (only `siosia_conversation` changed). No Edge Function changed.
+
+## 2.20: the family acts for its side
+
+- **Sides** (FR-412, V148): `Engine.sideOf(uid, a)` and its twin `siosia_appt_side(a, uid)` say whose
+  side someone is on — the party, or someone in the family of exactly one of the two; `null` for
+  neither (or both). `proposeChange` / `answerChange` / `withdrawChange`, `toAnswer` and the
+  `ChangeView` (`by`, `mine` = my side proposed it, `proposer` = who, when not me) work by side instead
+  of by party; pushes go to the other side's party with `{who}` = the sender. `isParty` still guards
+  everything else (rides, kids, ratings, the change trace, cancelling).
+- **Heading home** (FR-413, V149): `comingHome` / `siosia_coming_home` take the client's side; the new
+  `appointments.coming_by` names the sender — the view's `coming.by` / `coming.mine`, and the
+  `client_coming` push's `{client}` param (the push text is unchanged, so no Edge Function changed).
+- **App** (`src/screens/Appointment.tsx`, `src/components/SessionFeed.tsx`): `actsForSide` lets
+  `proposeKind` / `notHeldAllowed` / `ComingHomeBox` include role `family`, only with the database
+  feature `familyActs` (V89).
+- **Live upgrade:** the app first (no `familyActs` → the family stays read-only), then the whole
+  `0001_siosia.sql` (adds `coming_by`, `siosia_appt_side`; changes the change functions,
+  `siosia_coming_home`, `siosia_change_json`, `siosia_appointment_json`, `siosia_my_state`,
+  `siosia_config`).
