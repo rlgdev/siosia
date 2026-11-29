@@ -1714,3 +1714,14 @@ The same request's other half: "… and ride Toria home".
   may remove it, pays the driver as for her own rides and chats with them — and she is told who booked
   it ("Roman added a ride"); the appointment shows "Roman booked this ride for Ewa". Not offered while
   she already has a ride back. The app turns this on only once the database does (`rideFor`, V89).
+
+## Amendment 2.22 (2026-11-29): the driver sees the whole map
+
+Owner: "when going online as a driver I can't minimize the panel with options and rides to view the map".
+
+- **FR-415 — The driver's panel lowers.** Like the rider's (FR-411), the driving screen's panel (D1:
+  online / offline, requests, bookings, earnings) and the trip panel (D3) lower to one line with the
+  handle — D1: online or offline and the requests nearby; D3: the next step, distance and time — so
+  the whole map shows; the line or the handle raises it. The offer card still comes up over it. A trip,
+  each new trip step and the summary come back raised; so does the panel when a notice or an error
+  shows. App only — no database change.

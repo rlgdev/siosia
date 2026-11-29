@@ -97,6 +97,19 @@ function DriverMain() {
   }, [ride, ended, pending]);
   const summary = !ride && ended?.status === "completed" ? ended : null;
 
+  // 2.22 (FR-415): D1 and the trip sheet lower to one line so the whole map shows — for this screen
+  // only: a trip, its next step or a summary comes back raised (what changed is seen), and so does a
+  // notice or an error (it is in the body).
+  const sheetKey = summary ? "" : ride ? `trip:${ride.id}:${ride.status}` : "d1";
+  const [loweredFor, setLoweredFor] = useState("");
+  const [keySeen, setKeySeen] = useState(sheetKey);
+  if (keySeen !== sheetKey) {
+    setKeySeen(sheetKey);
+    if (loweredFor) setLoweredFor("");
+  }
+  const lowered = !!sheetKey && loweredFor === sheetKey && !error && !notice;
+  const setLowered = (m: boolean) => setLoweredFor(m ? sheetKey : "");
+
   // 2.18 (RIDE-4, FR-398): a new offer no longer closes the open panels — the card is on the page
   // itself, over every panel (below), so a draft or a half-filled sheet under it is kept. Accepting it
   // closes them (decide): the trip it starts is the screen under them.
@@ -231,10 +244,22 @@ function DriverMain() {
   let sheet;
   if (summary) sheet = <AfterRide key={summary.id} ride={summary} onDone={doneSummary} />;
   else if (ride)
-    sheet = <DriverTrip ride={ride} rt={rt} route={live} timers={dep.timers} busy={busy} error={error} onAdvance={(to) => void advance(to)} onCancel={(r) => void cancel(r)} />;
+    sheet = <DriverTrip ride={ride} rt={rt} route={live} timers={dep.timers} busy={busy} error={error} onAdvance={(to) => void advance(to)} onCancel={(r) => void cancel(r)} min={lowered} onMin={setLowered} />;
   else
     sheet = (
-      <Sheet>
+      <Sheet
+        min={lowered}
+        onMin={setLowered}
+        summary={
+          <>
+            <span className={`dot ${rt.online ? "dot-on" : "dot-off"}`} aria-hidden="true" />
+            <span className="grow" data-testid="d1-summary">
+              <strong>{t(rt.online ? "driver.online" : "driver.offline")}</strong>
+              {rt.online && rt.fix && rt.nearbyRequests !== null && rt.nearbyRequests > 0 && <> · {t("driver.pendingNearby", { n: rt.nearbyRequests })}</>}
+            </span>
+          </>
+        }
+      >
         {notice && (
           <Notice kind="warn">
             {notice}{" "}
@@ -353,9 +378,9 @@ function DriverMain() {
         accuracy={accuracy}
         route={ride ? live.line : null}
         routeEstimate={live.estimate}
-        fitKey={fitKey}
+        fitKey={lowered && fitKey ? `${fitKey}:min` : fitKey}
         fitPoints={fitPoints}
-        bottomInset={300}
+        bottomInset={lowered ? 96 : 300}
         label={t("home.drive")}
       />
       {sheet}

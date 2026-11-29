@@ -23,11 +23,14 @@ interface Props {
   error: string | null;
   onAdvance: (to: "arrived" | "in_progress" | "completed") => void;
   onCancel: (reason: DriverCancelReason) => void;
+  /** 2.22 (FR-415): the sheet lowered to one line, so the whole map shows. */
+  min?: boolean;
+  onMin?: (min: boolean) => void;
 }
 
 const REASONS: DriverCancelReason[] = ["no_show", "wrong_pickup", "vehicle_problem", "other"];
 
-export function DriverTrip({ ride, rt, route, timers, busy, error, onAdvance, onCancel }: Props) {
+export function DriverTrip({ ride, rt, route, timers, busy, error, onAdvance, onCancel, min, onMin }: Props) {
   const { t } = useI18n();
   const [farWarn, setFarWarn] = useState<number | null>(null);
   const [reasons, setReasons] = useState(false);
@@ -50,18 +53,25 @@ export function DriverTrip({ ride, rt, route, timers, busy, error, onAdvance, on
     else onAdvance("arrived");
   };
 
+  const statusText = s === "accepted" ? t("trip.toPickup") : s === "arrived" ? t("trip.atPickup", { name: ride.rider.nickname }) : s === "in_progress" ? t("trip.toDropoff") : "";
+  const routeText = route.km !== null && s !== "arrived" ? ` · ${t("common.km", { n: fmtKm(route.km) })} · ${t("common.min", { n: fmtMin(route.min) })}` : "";
+
   return (
-    <Sheet>
-      <p className="status-line" role="status" aria-live="polite" data-testid="trip-status">
-        {s === "accepted" && t("trip.toPickup")}
-        {s === "arrived" && t("trip.atPickup", { name: ride.rider.nickname })}
-        {s === "in_progress" && t("trip.toDropoff")}
-        {route.km !== null && s !== "arrived" && (
-          <strong>
-            {" "}
-            · {t("common.km", { n: fmtKm(route.km) })} · {t("common.min", { n: fmtMin(route.min) })}
-          </strong>
-        )}
+    <Sheet
+      min={min}
+      onMin={onMin}
+      live={onMin ? statusText : undefined}
+      summary={
+        <span className="grow">
+          <strong>{statusText}</strong>
+          {routeText}
+        </span>
+      }
+    >
+      {/* the status is read out by the sheet (outside its body) when it can be lowered */}
+      <p className="status-line" role={onMin ? undefined : "status"} aria-live={onMin ? undefined : "polite"} data-testid="trip-status">
+        {statusText}
+        {routeText && <strong>{routeText}</strong>}
       </p>
       <div className="row spread">
         <p>

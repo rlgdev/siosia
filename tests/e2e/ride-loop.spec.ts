@@ -48,6 +48,14 @@ test("rider and driver complete a ride end to end", async ({ context }) => {
   await driver.getByTestId("toggle-online").click();
   await expect(driver.getByTestId("driver-state")).toHaveText("Online");
   await expect(driver.getByTestId("sharing-banner")).toContainText("online as a driver");
+  // 2.22 (FR-415): online, the driver's panel lowers to one line so the whole map shows, and comes back up
+  await driver.getByTestId("sheet-toggle").click();
+  await expect(driver.getByTestId("d1-summary")).toContainText("Online");
+  await expect(driver.getByTestId("toggle-online")).toBeHidden();
+  expect((await driver.getByTestId("ride-sheet").boundingBox())!.height).toBeLessThan(140);
+  await driver.getByTestId("sheet-summary").click();
+  await expect(driver.getByTestId("toggle-online")).toBeVisible();
+  await driver.getByTestId("sheet-toggle").click(); // lowered again: the offer card still comes up over it
 
   // --- rider: nickname → Ride → pickup from GPS, dropoff by long-press → fare ---
   await onboard(rider, "Ola");
@@ -68,6 +76,11 @@ test("rider and driver complete a ride end to end", async ({ context }) => {
   await expect(card).toContainText(fare.match(/\d+[.,]\d{2}/)![0]); // same frozen fare on the offer
   await driver.getByTestId("accept-offer").click();
   await expect(driver.getByTestId("trip-status")).toContainText("Head to the pickup");
+  // the trip starts raised; its sheet lowers too
+  await driver.getByTestId("sheet-toggle").click();
+  await expect(driver.getByTestId("sheet-summary")).toContainText("Head to the pickup");
+  await expect(driver.getByTestId("arrived")).toBeHidden();
+  await driver.getByTestId("sheet-summary").click();
 
   // --- rider sees driver, vehicle and plate (FR-015/044) and shares location (S4) ---
   await expect(rider.getByTestId("driver-card")).toContainText("Adam");

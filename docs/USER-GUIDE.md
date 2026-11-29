@@ -99,6 +99,9 @@ it on that phone.
    the driving screen) to pick the car's colour: the icon riders see is drawn in it.
 2. Tap **Go online**. Allow location. While you're online Siosia **keeps the screen on** (mount
    the phone) — keep it in front: phones pause location when the screen locks or another app opens. A green bar shows you are sharing your location.
+   To see the whole map, the **handle** at the top of the panel lowers it to one line (online or
+   offline, and the requests nearby; on a trip: the next step and the distance); tap the line or the
+   handle to raise it. A request still pops up over it, and a new trip step brings the panel back up.
 3. A request appears with a **chime**: rider, distance to pickup, trip and fare, and a **20-second
    countdown**. **Accept** or **Decline**. If another driver was faster you'll see *Taken by another
    driver*. Missed it? While the rider is still waiting it comes back after about 2 minutes;
@@ -627,6 +630,9 @@ potwierdzenie zastępuje go na tym telefonie.
    ekranu** (uchwyt na telefon) — trzymaj ją na wierzchu: telefon wstrzymuje lokalizację po
    zablokowaniu ekranu lub przejściu do innej aplikacji.
    Zielony pasek oznacza udostępnianie lokalizacji.
+   Żeby widzieć całą mapę, **uchwyt** u góry panelu opuszcza go do jednego wiersza (online albo
+   offline i prośby w pobliżu; w kursie: następny krok i odległość); stuknij wiersz albo uchwyt, żeby
+   go podnieść. Prośba o kurs i tak pojawia się na wierzchu, a nowy etap kursu podnosi panel.
 3. Zamówienie pojawia się z **dźwiękiem**: pasażer, odległość do odbioru, kurs i cena oraz
    **20 sekund** na decyzję. **Przyjmij** lub **Odrzuć**. Jeśli ktoś był szybszy, zobaczysz
    *Przyjęte przez innego kierowcę*. Przegapione? Póki pasażer czeka, wróci po około 2 minutach;
