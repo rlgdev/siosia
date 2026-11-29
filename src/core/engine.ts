@@ -234,6 +234,8 @@ export interface RideRow {
   leg?: Leg | null;
   autoBooked?: boolean;
   apptSummary?: AttachedStatus | null;
+  /** 2.21 (FR-414): booked for its passenger (the provider) by someone of the client's side; absent = by the passenger. */
+  bookedBy?: string | null;
   /** 2.9 (FR-315): the rider's tip to the driver, and when. */
   tip?: number | null;
   tipAt?: number | null;
@@ -1010,6 +1012,7 @@ export class Engine {
     this.goOffline(uid);
     for (const r of Object.values(this.db.rides)) {
       if (r.riderId === old) r.riderId = uid;
+      if (r.bookedBy === old) r.bookedBy = uid; // 2.21
       if (r.driverId === old) r.driverId = uid;
       r.excluded = r.excluded.map((x) => (x === old ? uid : x));
     }
@@ -1266,6 +1269,7 @@ export class Engine {
     this.goOffline(into);
     for (const r of rides) {
       if (r.riderId === from) r.riderId = into;
+      if (r.bookedBy === from) r.bookedBy = into; // 2.21
       if (r.driverId === from) r.driverId = into;
       r.excluded = r.excluded.map((x) => (x === from ? into : x));
     }
@@ -1831,11 +1835,26 @@ export class Engine {
   }
 
   /**
+   * 2.21 (FR-414, V150): someone of the client's side (the client or their family) books the provider's
+   * ride home from an accepted appointment — leg "back", the provider the passenger (her ride: hers to
+   * cancel, pay and chat with the driver), with all the rules of her own booking. She hears who booked it.
+   */
+  bookRideFor(uid: string, input: BookingInput): AppointmentView {
+    this.requireUser(uid);
+    this.sweep();
+    const a = input.appointmentId ? this.db.appointments?.[input.appointmentId] ?? null : null;
+    if (!a || this.sideOf(uid, a) !== "client") throw new ServerError("not_found");
+    if (!a.providerId || a.providerId === uid) throw new ServerError("not_found");
+    this.bookFor(a.providerId, input, a.id, "back", false, uid);
+    return this.apptView(a, uid);
+  }
+
+  /**
    * A booked ride, optionally as part of an appointment (V9): the passenger is a party, the
    * appointment accepted, the leg free, "there" before the start and "back" at or after it. A
    * series template's bookings do not count against the daily limit. (SQL: siosia_book_for.)
    */
-  private bookFor(uid: string, input: BookingInput, appointmentId: string | null, leg: Leg | null, template: boolean): RideView {
+  private bookFor(uid: string, input: BookingInput, appointmentId: string | null, leg: Leg | null, template: boolean, bookedBy: string | null = null): RideView {
     if (this.linkedRole(uid) === "driver") throw new ServerError("driver_only");
     const ride = this.newRide(uid, input);
     const { minLeadMin, maxDays, maxOpen } = this.cfg.booking;
@@ -1866,13 +1885,16 @@ export class Engine {
     ride.leg = a ? leg : null;
     ride.autoBooked = template;
     ride.apptSummary = a ? "pending" : null;
+    if (bookedBy) ride.bookedBy = bookedBy;
     this.db.rides[ride.id] = ride;
     this.effects.notify.add(uid);
     this.offerBooking(ride);
     if (a) {
       this.notifyAppt(a);
-      // The other party hears that a ride was added (a series template tells once, when it is set).
-      if (!template)
+      // The other party hears that a ride was added (a series template tells once, when it is set);
+      // 2.21 (FR-414): one booked for the passenger — the passenger hears who booked it.
+      if (bookedBy) this.pushAppt(uid, "appt_ride_added", a, { leg: leg ?? undefined, time: t, who: this.nick(bookedBy) });
+      else if (!template)
         this.pushAppt(a.clientId === uid ? a.providerId : a.clientId, "appt_ride_added", a, { leg: leg ?? undefined, time: t, who: this.db.users[uid]?.nickname ?? "" });
     }
     return this.rideView(ride, uid);
@@ -4298,6 +4320,8 @@ export class Engine {
         status: rideSummary(r)!,
         underway: r.status === "requested" || r.status === "accepted" || r.status === "arrived" || r.status === "in_progress",
         driver: r.driverId ? { nickname: this.db.users[r.driverId]?.nickname ?? "Deleted user", icon: this.masterOf(r.driverId)?.icon ?? null } : null,
+        // 2.21 (FR-414): booked for its passenger by someone of the client's side — who, and whether it was me
+        ...(r.bookedBy ? { bookedBy: this.nick(r.bookedBy), bookedByMe: r.bookedBy === viewer } : {}),
         ...(r.riderId === viewer
           ? // 2.15 (FR-350): the passenger's own thread with the driver, from the moment one took it
             { pickup: { ...r.pickup }, dropoff: { ...r.dropoff }, fare: r.fare, currency: r.currency, unread: r.driverId ? this.unreadIn(`ride:${r.id}`, viewer) : 0 }

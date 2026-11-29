@@ -165,6 +165,26 @@ describe("who may propose, and the view per role (FR-334, V90, V93)", () => {
     expect(appt(a.id).durationMin).toBe(90);
   });
 
+  // 2.21 (FR-414, V150): home early — the client's family books the provider's ride home
+  it("the client's side books the provider's ride home: her ride, she hears who; nobody else may", () => {
+    const a = planned(60, { duration: 240 });
+    now += 2 * HOUR; // under way
+    const input = { pickup: HOME, dropoff: PARK, estKm: 5, estMin: 12, fareIsEstimate: true, scheduledFor: now + 40 * MIN, appointmentId: a.id, leg: "back" as const };
+    for (const u of ["siosia", "other", "driver"]) expect(code(() => at((e) => e.bookRideFor(u, input))), u).toBe("not_found");
+    pushes = [];
+    const v = at((e) => e.bookRideFor("mum", input));
+    const r = Object.values(db.rides).find((x) => x.appointmentId === a.id)!;
+    expect(r).toMatchObject({ riderId: "siosia", bookedBy: "mum", leg: "back", status: "scheduled", scheduledFor: now + 40 * MIN });
+    expect(v.rides).toEqual([expect.objectContaining({ passenger: "provider", leg: "back", mine: false, bookedBy: "Mama", bookedByMe: true })]);
+    expect(pushesOf("appt_ride_added")).toEqual([expect.objectContaining({ userId: "siosia", params: expect.objectContaining({ who: "Mama", leg: "back" }) })]);
+    expect(view("siosia", a.id).rides[0]).toMatchObject({ mine: true, bookedBy: "Mama", bookedByMe: false, dropoff: expect.objectContaining({ label: PARK.label }) });
+    // her ride: one back ride at most; she may cancel it
+    expect(code(() => at((e) => e.bookRideFor("client", input)))).toBe("ride_exists");
+    expect(code(() => at((e) => e.cancelRide("siosia", r.id)))).toBe("ok");
+    // too soon, or before the start, as her own booking
+    expect(code(() => at((e) => e.bookRideFor("client", { ...input, scheduledFor: now + 5 * MIN })))).toBe("bad_time");
+  });
+
   // Review of 2.20: Planned lists a done one with a pending change for the family too; the trace is per side;
   // someone in both families acts for neither.
   it("the family: a done one under To answer, the trace of its side's proposal, both families → neither", () => {

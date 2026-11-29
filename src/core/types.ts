@@ -168,6 +168,10 @@ export interface AttachedRide {
   currency?: string;
   /** 2.15 (FR-350): the passenger's unread messages in this ride's room (once it has a driver; mine only). */
   unread?: number;
+  /** 2.21 (FR-414): booked for the passenger (the provider) by someone of the client's side — their nickname. */
+  bookedBy?: string;
+  /** 2.21: the viewer booked it. */
+  bookedByMe?: boolean;
 }
 
 export interface RideTemplate {
@@ -800,7 +804,9 @@ export type ServerFeature =
   // 2.18 (FR-404, APT-6): Accept / Decline name the proposal on screen (siosia_answer_change with p_change)
   | "changeId"
   // 2.20 (FR-412, FR-413): someone in a party's family proposes / answers changes and says "heading home"
-  | "familyActs";
+  | "familyActs"
+  // 2.21 (FR-414): the client's side books the provider's ride home (siosia_book_ride_for)
+  | "rideFor";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);

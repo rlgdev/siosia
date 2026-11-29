@@ -1701,3 +1701,16 @@ when returning home from family event I was unable to send notification that I a
 - **FR-413 — Heading home from the family.** Whoever of the client's family goes home may say so
   (FR-240): the provider hears that person's name ("Roman is heading home"), and everyone else on the
   appointment reads who is coming; the sender reads what they told. The provider's family may not.
+
+## Amendment 2.21 (2026-11-29): a ride home for the carer
+
+The same request's other half: "… and ride Toria home".
+
+- **FR-414 — The client's side books the provider's ride home.** On an accepted appointment that is
+  not over, the client — or someone in the client's family — may tap *Book a ride home for {name}*:
+  the ride back from the appointment's place to where the provider goes (picked), at a chosen time
+  (by default at the end), with every rule of a booking (at least the booking lead ahead, one ride
+  back per passenger). The provider is the passenger: the ride is hers — she sees its places and fare,
+  may remove it, pays the driver as for her own rides and chats with them — and she is told who booked
+  it ("Roman added a ride"); the appointment shows "Roman booked this ride for Ewa". Not offered while
+  she already has a ride back. The app turns this on only once the database does (`rideFor`, V89).

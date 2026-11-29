@@ -18,8 +18,12 @@ async function onboard(page: Page, nick: string) {
 
 const back = (page: Page) => page.getByRole("dialog").getByRole("button", { name: "Back", exact: true }).first().click();
 
-test("2.20: the family shortens a session under way (the provider agrees) and says it is heading home (FR-412, FR-413)", async ({ context }) => {
+test("2.20/2.21: the family shortens a session under way (the provider agrees), books her ride home and says it is heading home (FR-412–414)", async ({ context }) => {
   await isolate(context);
+  // 2.21: the address search answers with one place (registered after isolate's abort: it wins).
+  await context.route(/nominatim\.openstreetmap\.org\/search/, (r) =>
+    r.fulfill({ json: [{ lat: "52.2496", lon: "20.9538", display_name: "Wola Park, Warszawa" }], headers: { "access-control-allow-origin": "*" } })
+  );
   const t0 = Date.now();
   const ewa = await context.newPage();
   await context.clock.install({ time: t0 });
@@ -99,6 +103,25 @@ test("2.20: the family shortens a session under way (the provider agrees) and sa
   const end = await roman.evaluate((s) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(new Date(new Date(s).getTime() + 90 * 60_000)), start);
   await expect(roman.getByTestId("change-card")).toHaveCount(0, { timeout: 8000 });
   await expect(roman.getByTestId("appt-when")).toContainText(`Now until ${end}`);
+
+  // 2.21 (FR-414): Roman books Ewa's ride home at the new end, from the appointment to Wola Park.
+  await roman.getByTestId("ride-for-open").click();
+  const sheet = roman.getByTestId("ride-for-sheet");
+  await expect(sheet).toContainText("A ride home for Ewa");
+  await roman.getByTestId("ride-back-dropoff-search").click();
+  await roman.getByTestId("ride-back-dropoff-query").fill("Wola Park");
+  await roman.getByTestId("ride-back-dropoff-go").click();
+  await roman.getByRole("button", { name: /Wola Park/ }).click();
+  await expect(roman.getByTestId("ride-back-dropoff-value")).toContainText("Wola Park");
+  await expect(roman.getByTestId("ride-for-book")).toBeEnabled({ timeout: 8000 });
+  await roman.getByTestId("ride-for-book").click();
+  await expect(roman.getByTestId("ride-booked-by")).toHaveText("You booked this ride for Ewa", { timeout: 8000 });
+  await expect(roman.getByTestId("ride-for-open")).toHaveCount(0);
+  // Ewa: the ride is hers (she may remove it), and she sees who booked it.
+  await ewa.getByTestId("planned-appointment").getByTestId("open-appointment").click();
+  await expect(ewa.getByTestId("ride-booked-by")).toHaveText("Roman booked this ride for Ewa", { timeout: 8000 });
+  await expect(ewa.getByTestId("remove-ride-back")).toBeVisible();
+  await back(ewa);
 
   // Roman is heading home (no location in this browser: the minutes are picked); Ewa sees who.
   await roman.getByTestId("coming-open").click();

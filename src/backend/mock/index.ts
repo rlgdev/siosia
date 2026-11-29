@@ -144,6 +144,9 @@ export class MockBackend implements Backend {
   bookRide(input: BookingInput) {
     return this.call((e) => e.bookRide(this.uid, input));
   }
+  bookRideFor(input: BookingInput) {
+    return this.call((e) => e.bookRideFor(this.uid, input));
+  }
   bookings() {
     return this.call((e) => e.bookings(this.uid));
   }

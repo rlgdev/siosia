@@ -682,3 +682,12 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   `0001_siosia.sql` (adds `coming_by`, `siosia_appt_side`; changes the change functions,
   `siosia_coming_home`, `siosia_change_json`, `siosia_appointment_json`, `siosia_my_state`,
   `siosia_config`).
+
+## 2.21: the carer's ride home
+
+- `Engine.bookRideFor` / `siosia_book_ride_for` (FR-414, V150): the client's side books leg "back" with
+  the provider as the rider — through the provider's own booking path (`bookFor` with a `bookedBy`;
+  SQL `siosia_book_core`, `siosia_book_for` stays as its 10-argument wrapper for the existing callers),
+  so every booking rule applies to her. `rides.booked_by` names the booker; the attached ride view
+  carries `bookedBy` / `bookedByMe`. The `appt_ride_added` push goes to the provider with `{who}` =
+  the booker (no Edge Function change). App: `AddRide forProvider`, feature `rideFor` (V89).

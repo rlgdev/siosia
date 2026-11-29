@@ -157,6 +157,8 @@ export interface Backend {
   requestRide(input: RideRequestInput): Promise<RideView>;
   /** Rides booked in advance. */
   bookRide(input: BookingInput): Promise<RideView>;
+  /** 2.21 (FR-414, feature rideFor): someone of the client's side books the provider's ride home (leg back of input.appointmentId). */
+  bookRideFor(input: BookingInput): Promise<AppointmentView>;
   bookings(): Promise<RideView[]>;
   openBookings(pos: LatLng | null): Promise<OpenBooking[]>;
   claimBooking(rideId: string): Promise<"won">;

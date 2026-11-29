@@ -395,6 +395,20 @@ export class SupabaseBackend implements Backend {
     if (input.appointmentId) Object.assign(args, { p_appointment: input.appointmentId, p_leg: input.leg ?? null });
     return this.rpc<RideView>("siosia_book_ride", args);
   }
+  // 2.21 (FR-414): the client's side books the provider's ride home (feature rideFor)
+  async bookRideFor(input: BookingInput) {
+    return withOpen(
+      await this.rpc<AppointmentView>("siosia_book_ride_for", {
+        p_appointment: input.appointmentId,
+        p_pickup: input.pickup,
+        p_dropoff: input.dropoff,
+        p_est_km: input.estKm,
+        p_est_min: input.estMin,
+        p_fare_is_estimate: input.fareIsEstimate,
+        p_scheduled_for: new Date(input.scheduledFor).toISOString()
+      })
+    );
+  }
   bookings() {
     return this.rpc<RideView[]>("siosia_bookings");
   }

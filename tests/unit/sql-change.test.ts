@@ -157,6 +157,27 @@ describe("who and when (FR-334–336, V90)", () => {
     expect(await code(h.as(U.client, "select count(*) from public.appointment_changes"))).toMatch(/permission denied/);
   });
 
+  // 2.21 (FR-414, V150): the client's family books Siosia's ride home
+  it("the client's side books the provider's ride home: her ride, she hears who; nobody else may", async () => {
+    const a = await appt(60, { duration: 240 });
+    await shift(a.id, -60);
+    const args = (who: Who, minAhead = 40) =>
+      call<Json>(who, "siosia_book_ride_for", [a.id, HOME, PARK, 5, 12, true, at(minAhead)]);
+    for (const who of ["siosia", "other", "driver"] as Who[]) expect(await code(args(who)), who).toBe("not_found");
+    await clearOutbox();
+    const v = await args("fam");
+    expect(v.rides).toEqual([expect.objectContaining({ passenger: "provider", leg: "back", mine: false, bookedBy: "Ań", bookedByMe: true })]);
+    expect(await sent("appt_ride_added")).toEqual(["appt_ride_added>siosia"]);
+    expect((await outbox()).find((x) => x.kind === "appt_ride_added")!.params).toMatchObject({ who: "Ań", leg: "back" });
+    const hers = ((await getAppt("siosia", a.id)).rides as Json[])[0];
+    expect(hers).toMatchObject({ mine: true, bookedBy: "Ań", bookedByMe: false, dropoff: { label: "Park" } });
+    const row = await ride(hers.rideId);
+    expect([row.rider_id, row.booked_by, row.leg, row.status]).toEqual([U.siosia, U.fam, "back", "scheduled"]);
+    expect(await code(args("client"))).toBe("ride_exists");
+    expect(await code(args("client", 5))).toBe("bad_time");
+    expect(await code(call("siosia", "siosia_cancel_ride", [hers.rideId, null]))).toBe("no error");
+  });
+
   // 2.20 (FR-412, FR-413, V148, V149): home early — Toria's family shortens the live appointment with
   // Siosia's yes and says she is heading home; the client's side never answers its own proposal.
   it("the family acts for its side: propose, the other side answers, the own side withdraws; heading home", async () => {

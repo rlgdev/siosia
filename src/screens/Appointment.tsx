@@ -124,7 +124,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
   const canNotHeld = changes && hasFeature(dep, "notHeld") && notHeldAllowed(a, now, familyActs) && !a.change?.mine;
   // 2.18 (FR-404, APT-6): Accept / Decline name the proposal on screen
   const withId = hasFeature(dep, "changeId");
-  const [mode, setMode] = useState<"view" | "accept" | "take" | "cancel" | "kids" | "change" | "notHeld" | Leg>(
+  const [mode, setMode] = useState<"view" | "accept" | "take" | "cancel" | "kids" | "change" | "notHeld" | "rideFor" | Leg>(
     accepting && a.status === "requested" && a.role === "provider"
       ? "accept"
       : taking && a.status === "requested" && a.role === "candidate"
@@ -149,6 +149,11 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
   const family = a.role === "family";
   const canCancel = !family && (a.status === "accepted" || (a.status === "requested" && a.role === "client")) && now < a.startsAt;
   const canAddRide = !family && a.status === "accepted" && now < a.endsAt && !!a.place;
+  // 2.21 (FR-414): the client's side books the provider's ride home — once the database does (V89),
+  // while it is accepted and not over, when she has no ride back of her own
+  const clientSide = a.role === "client" || (familyActs && a.role === "family" && a.family?.side === "client" && !a.family.both);
+  const providerBack = a.rides.some((r) => r.passenger === "provider" && r.leg === "back" && r.status !== "failed" && r.status !== "done");
+  const canRideFor = hasFeature(dep, "rideFor") && clientSide && a.status === "accepted" && now < a.endsAt && !!a.place && !!a.provider && !providerBack;
   // 2.18 (FR-406, APT-9): one moved into the past counts its 24 h from the move
   const rateUntil = windowFrom(a) + 24 * 3600_000;
   const canRate = !family && a.status === "done" && a.myRating === null && now < rateUntil;
@@ -322,6 +327,14 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
             </p>
           ))}
           {/* 2.18 (FR-409, APT-12): my series ride not booked — I already had the most open bookings */}
+          {/* 2.21 (FR-414): a ride booked for its passenger by the client's side — who booked it */}
+          {a.rides
+            .filter((r) => r.bookedBy)
+            .map((r) => (
+              <p key={`by-${r.rideId}`} className="muted small" data-testid="ride-booked-by">
+                {r.bookedByMe ? t("rideFor.bookedByMe", { name: a.provider?.nickname ?? "" }) : t("rideFor.bookedBy", { who: r.bookedBy!, name: a.provider?.nickname ?? "" })}
+              </p>
+            ))}
           {(a.ridesSkipped ?? []).map((leg) => (
             <p key={`skipped-${leg}`} className="notice notice-warn small" data-testid={`ride-skipped-${leg}`}>
               {t("appt.rideSkipped", { leg: t(`appt.leg.${leg}` as MessageKey), n: dep.booking.maxOpen })}
@@ -382,6 +395,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
       {mode === "accept" && <AcceptSheet a={a} onDone={() => setMode("view")} reload={reload} />}
       {mode === "take" && <AcceptSheet a={a} take onDone={() => setMode("view")} reload={reload} />}
       {(mode === "there" || mode === "back") && <AddRide a={a} leg={mode} onDone={() => setMode("view")} reload={reload} />}
+      {mode === "rideFor" && <AddRide a={a} leg="back" forProvider onDone={() => setMode("view")} reload={reload} />}
       {!done && sheet}
       {mode === "notHeld" && <NotHeldSheet a={a} onDone={() => setMode("view")} reload={reload} />}
 
@@ -441,6 +455,11 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
                   </button>
                 ))}
             </div>
+          )}
+          {canRideFor && (
+            <button type="button" className="btn btn-secondary" onClick={() => setMode("rideFor")} data-testid="ride-for-open">
+              <Icon name="car" className="ico-inline" /> {t("rideFor.button", { name: a.provider!.nickname })}
+            </button>
           )}
           {(room || (familyActs && a.role === "family")) && <ComingHomeBox a={a} reload={reload} familyActs={familyActs} />}
           {a.status === "accepted" && <AddToCalendar appointment={a} />}
@@ -916,18 +935,22 @@ function AcceptSheet({ a, take, onDone, reload }: { a: AppointmentView; take?: b
 }
 
 /** Add ride there / back to an accepted appointment (C3); on a series optionally for all remaining. */
-function AddRide({ a, leg, onDone, reload }: { a: AppointmentView; leg: Leg; onDone: () => void; reload: () => void }) {
+/** 2.21 (FR-414): `forProvider` — the client's side books the provider's ride home (she is the passenger; her home unknown here). */
+function AddRide({ a, leg, forProvider, onDone, reload }: { a: AppointmentView; leg: Leg; forProvider?: boolean; onDone: () => void; reload: () => void }) {
   const { t } = useI18n();
   const app = useApp();
   const store = useStore();
-  const [draft, setDraft] = useState(() => initialDraft(a, leg, app.profile?.home ?? null));
+  const [draft, setDraft] = useState(() => initialDraft(a, leg, forProvider ? null : (app.profile?.home ?? null)));
   const [all, setAll] = useState(!!a.series);
   const [busy, run, error] = useBusy();
   const problem = draftProblem(a, leg, draft, app.deployment!.booking.minLeadMin);
   const book = () =>
     run(async () => {
       try {
-        await bookDraft(store, a, leg, draft, all);
+        if (forProvider) {
+          const at = fromInput(draft.at);
+          await store.api.bookRideFor({ pickup: draft.pickup!, dropoff: draft.dropoff!, estKm: draft.estKm!, estMin: draft.estMin!, fareIsEstimate: draft.fareIsEstimate, scheduledFor: at, appointmentId: a.id, leg: "back" });
+        } else await bookDraft(store, a, leg, draft, all);
         onDone();
       } finally {
         reload();
@@ -935,10 +958,11 @@ function AddRide({ a, leg, onDone, reload }: { a: AppointmentView; leg: Leg; onD
       }
     });
   return (
-    <section className="card stack" data-testid={`add-ride-sheet-${leg}`}>
-      <h3>{t("appt.addRide", { leg: t(`appt.leg.${leg}` as MessageKey) })}</h3>
+    <section className="card stack" data-testid={forProvider ? "ride-for-sheet" : `add-ride-sheet-${leg}`}>
+      <h3>{forProvider ? t("rideFor.title", { name: a.provider?.nickname ?? "" }) : t("appt.addRide", { leg: t(`appt.leg.${leg}` as MessageKey) })}</h3>
+      {forProvider && <p className="muted small">{t("rideFor.hint", { name: a.provider?.nickname ?? "" })}</p>}
       <RideFields a={a} leg={leg} value={draft} onChange={setDraft} />
-      {a.series && (
+      {a.series && !forProvider && (
         <label className="switch-row">
           <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} data-testid="ride-all-remaining" />
           <span>{t("appt.forAllRemaining")}</span>
@@ -950,7 +974,7 @@ function AddRide({ a, leg, onDone, reload }: { a: AppointmentView; leg: Leg; onD
         </p>
       )}
       <div className="row">
-        <button type="button" className="btn btn-primary grow" disabled={busy || problem !== null} onClick={() => void book()} data-testid={`book-ride-${leg}`}>
+        <button type="button" className="btn btn-primary grow" disabled={busy || problem !== null} onClick={() => void book()} data-testid={forProvider ? "ride-for-book" : `book-ride-${leg}`}>
           {t("appt.bookRide")}
         </button>
         <button type="button" className="btn btn-secondary" onClick={onDone}>

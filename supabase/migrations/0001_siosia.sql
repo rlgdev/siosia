@@ -824,6 +824,8 @@ create index if not exists settlement_items_ride_idx on public.settlement_items 
 alter table public.rides add column if not exists paid_at timestamptz;
 -- Review of 2.16 (FR-372): when the rider took "paid" back — once per ride.
 alter table public.rides add column if not exists unpaid_at timestamptz;
+-- 2.21 (FR-414): booked for its passenger (the provider) by someone of the client's side (null = by the passenger)
+alter table public.rides add column if not exists booked_by uuid;
 -- 2.16 (FR-377, CH-15): the last "Apply to past appointments" that changed something — when, from
 -- which day, by whom, and each appointment's cost before and after ([{id, before, after}]); its card
 -- lists them and the contract_applied notification opens it.
@@ -1422,6 +1424,10 @@ returns jsonb language sql stable security definer set search_path = public as $
              'driver', case when x.driver_id is null then null else jsonb_build_object(
                          'nickname', coalesce((select nickname from profiles where user_id = x.driver_id), 'Deleted user'),
                          'icon', (siosia_master_of(x.driver_id)).icon) end)
+           -- 2.21 (FR-414): booked for its passenger by someone of the client's side — who, and whether me
+           || case when x.booked_by is not null then jsonb_build_object(
+                'bookedBy', coalesce((select nickname from profiles where user_id = x.booked_by), ''),
+                'bookedByMe', x.booked_by = p_viewer) else '{}'::jsonb end
            || case when x.rider_id = p_viewer then jsonb_build_object(
                 'pickup',  jsonb_build_object('lat', x.pickup_lat,  'lng', x.pickup_lng,  'label', x.pickup_label),
                 'dropoff', jsonb_build_object('lat', x.dropoff_lat, 'lng', x.dropoff_lng, 'label', x.dropoff_label),
@@ -2638,7 +2644,9 @@ returns jsonb language sql stable security definer set search_path = public as $
                                 -- 2.18 (FR-400): the change kind not_held; (FR-404) siosia_answer_change with p_change
                                 'notHeld', 'changeId',
                                 -- 2.20 (FR-412, FR-413): the family acts for its side (changes, heading home)
-                                'familyActs'))
+                                'familyActs',
+                                -- 2.21 (FR-414): the client's side books the provider's ride home (siosia_book_ride_for)
+                                'rideFor'))
   from app_config where id = 1;
 $$;
 
@@ -2887,6 +2895,7 @@ begin
   perform siosia_go_offline(v_old);
   perform siosia_go_offline(v_uid);
   update rides set rider_id = v_uid where rider_id = v_old;
+  update rides set booked_by = v_uid where booked_by = v_old; -- 2.21
   update rides set driver_id = v_uid where driver_id = v_old;
   update rides set excluded = array_replace(excluded, v_old, v_uid) where v_old = any (excluded);
   update appointments set client_id = v_uid where client_id = v_old;
@@ -4018,9 +4027,11 @@ end $$;
 -- part of an appointment (V9): the passenger is a party, the appointment is accepted, the leg is
 -- free, "there" before the start and "back" at or after it. Template bookings (series) do not
 -- count against the daily limit. No caller checks here: the API wrappers and the sweep call it.
-create or replace function public.siosia_book_for(p_uid uuid, p_pickup jsonb, p_dropoff jsonb, p_est_km float8, p_est_min float8,
-                                                  p_fare_is_estimate boolean, p_scheduled_for timestamptz,
-                                                  p_appointment uuid, p_leg text, p_template boolean)
+-- 2.21 (FR-414): siosia_book_core — p_booked_by = who booked it for the passenger p_uid (someone of the
+-- client's side booking the provider's ride home): stored, and the passenger hears who; null = as before.
+create or replace function public.siosia_book_core(p_uid uuid, p_pickup jsonb, p_dropoff jsonb, p_est_km float8, p_est_min float8,
+                                                   p_fare_is_estimate boolean, p_scheduled_for timestamptz,
+                                                   p_appointment uuid, p_leg text, p_template boolean, p_booked_by uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   c app_config; r rides; a appointments;
@@ -4078,24 +4089,61 @@ begin
   v_fixed := case when (siosia_master_of(p_uid)).role = 'rider' then (siosia_master_of(p_uid)).fixed_fare end;
   insert into rides (rider_id, status, scheduled_for, dispatch_started_at, pickup_lat, pickup_lng, pickup_label,
                      dropoff_lat, dropoff_lng, dropoff_label, est_km, est_min, fare, currency, fare_is_estimate,
-                     appointment_id, leg, auto_booked)
+                     appointment_id, leg, auto_booked, booked_by)
   values (p_uid, 'scheduled', p_scheduled_for, p_scheduled_for,
           plat, plng, left(btrim(coalesce(p_pickup ->> 'label', '')), 120),
           dlat, dlng, left(btrim(coalesce(p_dropoff ->> 'label', '')), 120),
           round(v_km::numeric, 1), round(v_min)::int,
           coalesce(v_fixed, siosia_fare(v_km::numeric, v_min::numeric)), c.currency,
           v_fixed is null and coalesce(p_fare_is_estimate, false),
-          p_appointment, case when p_appointment is null then null else p_leg end, coalesce(p_template, false))
+          p_appointment, case when p_appointment is null then null else p_leg end, coalesce(p_template, false), p_booked_by)
   returning * into r;
   perform siosia_announce_booking(r);
-  -- The other party hears that a ride was added (a series template tells once, when it is set).
-  if a.id is not null and not coalesce(p_template, false) then
+  -- The other party hears that a ride was added (a series template tells once, when it is set);
+  -- 2.21 (FR-414): one booked for the passenger — the passenger hears who booked it.
+  if a.id is not null and p_booked_by is not null then
+    perform siosia_push_appt(p_uid, 'appt_ride_added', a.id,
+                             siosia_appt_params(a) || jsonb_build_object('leg', p_leg, 'time', r.scheduled_for, 'who', siosia_nick(p_booked_by)));
+  elsif a.id is not null and not coalesce(p_template, false) then
     perform siosia_push_appt(case when a.client_id = p_uid then a.provider_id else a.client_id end, 'appt_ride_added', a.id,
                              siosia_appt_params(a) || jsonb_build_object('leg', p_leg, 'time', r.scheduled_for, 'who', siosia_nick(p_uid)));
   end if;
   return siosia_ok(siosia_ride_json(r, p_uid));
 exception when unique_violation then
   return siosia_err('ride_exists');
+end $$;
+
+-- The v1 helper: a booking by its passenger (no one else booked it).
+create or replace function public.siosia_book_for(p_uid uuid, p_pickup jsonb, p_dropoff jsonb, p_est_km float8, p_est_min float8,
+                                                  p_fare_is_estimate boolean, p_scheduled_for timestamptz,
+                                                  p_appointment uuid, p_leg text, p_template boolean)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  return siosia_book_core(p_uid, p_pickup, p_dropoff, p_est_km, p_est_min, p_fare_is_estimate, p_scheduled_for,
+                          p_appointment, p_leg, p_template, null);
+end $$;
+
+-- 2.21 (FR-414, V150): someone of the client's side (the client or their family) books the provider's
+-- ride home — leg back of an accepted appointment, the provider the passenger (her ride, her rules:
+-- lead, horizon, open bookings, ride_exists), booked_by = the caller. Returns the appointment.
+create or replace function public.siosia_book_ride_for(p_appointment uuid, p_pickup jsonb, p_dropoff jsonb, p_est_km float8,
+                                                       p_est_min float8, p_fare_is_estimate boolean, p_scheduled_for timestamptz)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; v_res jsonb;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  select * into a from appointments where id = p_appointment;
+  if a.id is null or siosia_appt_side(a, v_uid) is distinct from 'client' or a.provider_id is null or a.provider_id = v_uid then
+    return siosia_err('not_found');
+  end if;
+  -- the passenger's lock, as her own booking takes it
+  perform pg_advisory_xact_lock(hashtextextended(a.provider_id::text, 7));
+  perform siosia_sweep();
+  v_res := siosia_book_core(a.provider_id, p_pickup, p_dropoff, p_est_km, p_est_min, p_fare_is_estimate, p_scheduled_for,
+                            a.id, 'back', false, v_uid);
+  if v_res ? 'error' then return v_res; end if;
+  select * into a from appointments where id = p_appointment;
+  return siosia_ok(siosia_appointment_json(a, v_uid));
 end $$;
 
 -- Bookings from a series' ride templates (V26): every accepted future occurrence whose pickup time
@@ -7864,6 +7912,7 @@ begin
   perform siosia_go_offline(p_from);
   perform siosia_go_offline(p_into);
   update rides set rider_id = p_into where rider_id = p_from;
+  update rides set booked_by = p_into where booked_by = p_from; -- 2.21
   update rides set driver_id = p_into where driver_id = p_from;
   update rides set excluded = array_replace(excluded, p_from, p_into) where p_from = any (excluded);
   update appointments set client_id = p_into where client_id = p_from;
@@ -8728,6 +8777,8 @@ grant execute on function public.siosia_request_service(text, text, timestamptz,
 grant execute on function public.siosia_answer_appointment(uuid, text) to authenticated;
 grant execute on function public.siosia_cancel_appointment(uuid, text, text) to authenticated;
 grant execute on function public.siosia_book_ride(jsonb, jsonb, float8, float8, boolean, timestamptz, uuid, text) to authenticated;
+-- 2.21 (FR-414): the client's side books the provider's ride home
+grant execute on function public.siosia_book_ride_for(uuid, jsonb, jsonb, float8, float8, boolean, timestamptz) to authenticated;
 grant execute on function public.siosia_set_ride_template(uuid, jsonb) to authenticated;
 grant execute on function public.siosia_drop_ride_template(uuid, text) to authenticated;
 grant execute on function public.siosia_planned() to authenticated;

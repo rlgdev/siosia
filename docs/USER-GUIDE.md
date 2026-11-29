@@ -372,7 +372,10 @@ see each other's appointments in Planned and History, marked with whose they are
 Lena"). You can read and add to the session updates of each other's childcare, and act for your
 side on the appointment itself: *Propose a change* (home early? propose a shorter length — nothing
 changes until the other side agrees), answer a change the other side proposed, and say *I'm heading
-home*. The card says whose proposal it is ("Roman's proposal — waiting for Ewa"). Cancelling,
+home*. The card says whose proposal it is ("Roman's proposal — waiting for Ewa"). On the client's
+side you can also *Book a ride home for* the carer: pick where they go, the time (the end by
+default) and book — the ride is theirs (they see it, can remove it and pay the driver as usual), and
+they are told who booked it. Cancelling,
 answering a new request, rides, rating and the chat stay with whoever made the appointment. Anyone may *Leave the family*;
 their own kids go with them. A family has at most 6 people.
 
@@ -900,7 +903,9 @@ Zaplanowanych i Historii, z oznaczeniem czyje są („Marek z: Lena”). Możeci
 relację z opieki drugiej osoby i działać za swoją stronę w samym terminie: *Zaproponuj zmianę*
 (wcześniej w domu? zaproponuj krótszy czas — nic się nie zmieni bez zgody drugiej strony), odpowiedz
 na zmianę zaproponowaną przez drugą stronę i daj znać *Wracam do domu*. Karta mówi, czyja to
-propozycja („Propozycja: Roman — czeka na odpowiedź: Ewa”). Odwołanie, odpowiedź na nową prośbę,
+propozycja („Propozycja: Roman — czeka na odpowiedź: Ewa”). Po stronie klienta możesz też
+*Zamówić przejazd do domu* dla opiekunki: wybierz, dokąd wraca, i godzinę (domyślnie koniec) — przejazd
+jest jej (widzi go, może go usunąć i płaci kierowcy jak zwykle) i dostaje wiadomość, kto go zamówił. Odwołanie, odpowiedź na nową prośbę,
 przejazdy, ocena i czat zostają przy tym, kto termin umówił. Każdy może *Opuścić rodzinę*; jego dzieci odchodzą z nim. Rodzina ma najwyżej 6 osób.
 
 **Umowy.** W tym samym miejscu *Zaproponuj umowę*: osoba, która zajmuje się Twoimi dziećmi, i stawka
