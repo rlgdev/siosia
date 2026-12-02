@@ -6007,10 +6007,13 @@ export class Engine {
     return out;
   }
 
-  /** The net as the To settle line sums it: per way and kind, each to the cent (V104). */
+  /**
+   * The net as the To settle line sums it: per way, each to the cent (V104). 2.23 (FR-416, V152): ride
+   * prices count 0 — dobry Pancio clears them, it never nets them against services.
+   */
   private shownNet(items: Owing[]): number {
-    const sum = (they: boolean, rides: boolean) => round2(items.filter((i) => i.theyOwe === they && i.rides === rides).reduce((s, i) => s + i.amount, 0));
-    return round2(sum(true, false) + sum(true, true) - sum(false, false) - sum(false, true));
+    const sum = (they: boolean) => round2(items.filter((i) => i.theyOwe === they && !i.rides).reduce((s, i) => s + i.amount, 0));
+    return round2(sum(true) - sum(false));
   }
 
   /**
@@ -6035,7 +6038,8 @@ export class Engine {
         who: this.partyName(rep),
         theyOwe,
         weOwe,
-        net: round2(theyOwe.services + theyOwe.rides - weOwe.services - weOwe.rides),
+        // 2.23 (FR-416): services only — the rides are listed, a dobry Pancio clears them
+        net: round2(theyOwe.services - weOwe.services),
         count: items.length,
         since: Math.min(...items.map((i) => i.at)),
         remindedAt: reminded.length ? Math.max(...reminded) : null,
@@ -6104,7 +6108,7 @@ export class Engine {
     const me = this.partyOf(uid);
     const them = this.partyOf(other);
     const items = this.owingWith(uid, them, cut);
-    const net = round2(items.reduce((s, i) => s + (i.theyOwe ? i.amount : -i.amount), 0));
+    const net = this.shownNet(items);
     if (net <= 0) throw new ServerError("illegal_transition");
     if ((this.db.settlements ?? []).some((s) => s.kind === "remind" && s.fromParty === me && s.toParty === them && this.now < s.createdAt + REMIND_MS))
       throw new ServerError("rate_limited");
@@ -6143,17 +6147,18 @@ export class Engine {
     // round(x, 2) compares them: half a cent rounds away from zero, on the number's decimal digits.
     if (expect != null && (cents(this.shownNet(items)) !== cents(expect.net) || items.length !== expect.count)) throw new ServerError("changed");
     const tz = this.cfg.timezone;
-    const net = round2(items.reduce((s, i) => s + (i.theyOwe ? i.amount : -i.amount), 0));
+    const net = this.shownNet(items);
     const s = this.newSettlement("settle", uid, other, net, items.length);
     s.periodFrom = localDate(Math.min(...items.map((i) => i.at)), tz);
     s.periodTo = cut;
-    s.amountIn = round2(items.filter((i) => i.theyOwe).reduce((x, i) => x + i.amount, 0));
-    s.amountOut = round2(items.filter((i) => !i.theyOwe).reduce((x, i) => x + i.amount, 0));
+    s.amountIn = round2(items.filter((i) => i.theyOwe && !i.rides).reduce((x, i) => x + i.amount, 0));
+    s.amountOut = round2(items.filter((i) => !i.theyOwe && !i.rides).reduce((x, i) => x + i.amount, 0));
     const rows = (this.db.settlementItems ??= []);
     for (const { item, amount, theyOwe } of items) {
-      // The amount settled now, signed as the settlement's (above 0: the other side owed the presser's)
+      // The amount settled now, signed as the settlement's (above 0: the other side owed the presser's);
+      // 2.23 (FR-416): a ride's price is cleared — its row 0, the ride no longer owing
       const ride = "riderId" in item;
-      rows.push({ settlementId: s.id, appointmentId: ride ? null : item.id, rideId: ride ? item.id : null, amount: theyOwe ? amount : -amount });
+      rows.push({ settlementId: s.id, appointmentId: ride ? null : item.id, rideId: ride ? item.id : null, amount: ride ? 0 : theyOwe ? amount : -amount });
       item.settledAt = this.now;
       item.settlementId = s.id;
       if ("riderId" in item) {
@@ -6166,7 +6171,7 @@ export class Engine {
     }
     // What stays open between the two sides after this period (above 0: they still owe us)
     const left = this.owingWith(uid, them);
-    const rest = round2(left.reduce((x, i) => x + (i.theyOwe ? i.amount : -i.amount), 0));
+    const rest = this.shownNet(left);
     const status = net > 0 ? "received" : net < 0 ? "paid" : "even";
     const monday = localMidnight(weekOf(this.now, tz), tz);
     const params: PushParams = {

@@ -1725,3 +1725,17 @@ Owner: "when going online as a driver I can't minimize the panel with options an
   the whole map shows; the line or the handle raises it. The offer card still comes up over it. A trip,
   each new trip step and the summary come back raised; so does the panel when a notice or an error
   shows. App only — no database change.
+
+## Amendment 2.23 (2026-12-02): dobry Pancio clears ride prices; History says when it was paid
+
+Owner, after a 28 Nov settlement netted three rides against the lessons: "the settle was at 280, dobry
+pancio needs to cancel the ride prices. history should also confirm when the payment was done."
+
+- **FR-416 — Ride prices are cleared, not netted.** What dobry Pancio settles, asks for (*Ask to pay*)
+  and shows as the amount to pay is the services only (their costs and tips, both ways). Open ride
+  prices between the two sides are still listed, and a dobry Pancio over their dates clears them: they
+  stop being due and nothing is paid for them (the settlement lists them at 0). A period with rides
+  only is even. The app turns this on only once the database does (`ridesCleared`, V89).
+- **FR-417 — History says when it was paid.** Each finished appointment and ride in History shows
+  *Paid 28 Nov* once a dobry Pancio settled it (or the rider marked the ride paid), *To pay* while it
+  is still owed, and nothing when there is nothing to pay between the two.

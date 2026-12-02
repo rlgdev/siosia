@@ -129,15 +129,15 @@ describe("the sheet's choices, default and cover (FR-366)", () => {
 
 describe("the Settle up panel (FR-366–377)", () => {
   it("the ledger by week opens to its items; dobry Pancio's sheet settles the chosen period and says what stays open", async () => {
-    const settleUp = vi.fn(async () => ({ count: 3, net: 222, from: addDays(W, -13), to: addDays(W, -1), rest: 80, restCount: 1 }));
+    const settleUp = vi.fn(async () => ({ count: 3, net: 240, from: addDays(W, -13), to: addDays(W, -1), rest: 80, restCount: 1 }));
     const dueItems = vi.fn(async () => ITEMS);
-    const remindPayment = vi.fn(async () => ({ net: 222 }));
+    const remindPayment = vi.fn(async () => ({ net: 240 }));
     const reportFn = vi.fn(async () => report([LINE], [PERIOD, OLD]));
     setup("en", <SettlePanel />, { report: reportFn, dueItems, settleUp, remindPayment }, { arg: "pub-roman" });
     await waitFor(() => expect(screen.getAllByTestId("ledger-week")).toHaveLength(3));
     expect(dueItems).toHaveBeenCalledWith("pub-roman");
     const weeks = screen.getAllByTestId("ledger-week");
-    expect(weeks[0]).toHaveTextContent(`${periodText(addDays(W, -14), addDays(W, -8), "en")} · 2 items · +PLN 102.00`);
+    expect(weeks[0]).toHaveTextContent(`${periodText(addDays(W, -14), addDays(W, -8), "en")} · 2 items · +PLN 120.00`);
     expect(weeks[2]).toHaveTextContent("this week so far · 1 item · +PLN 80.00");
     await userEvent.click(within(weeks[1]).getByRole("button"));
     const item = within(weeks[1]).getByTestId("ledger-item");
@@ -146,14 +146,14 @@ describe("the Settle up panel (FR-366–377)", () => {
     expect(item).toHaveTextContent("+PLN 120.00");
     await userEvent.click(within(weeks[0]).getByRole("button"));
     expect(within(weeks[0]).getAllByTestId("ledger-item")[0]).toHaveTextContent("Ride");
-    expect(within(weeks[0]).getAllByTestId("ledger-item")[0]).toHaveTextContent("−PLN 18.00");
+    expect(within(weeks[0]).getAllByTestId("ledger-item")[0]).toHaveTextContent("cleared by dobry Pancio, not paid−PLN 18.00"); // 2.23 (FR-416)
 
     // Ask to pay names the default period — and says so (review of 2.16)
-    expect(screen.getByTestId("due-remind")).toHaveTextContent(`Ask to pay PLN 222.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")}`);
+    expect(screen.getByTestId("due-remind")).toHaveTextContent(`Ask to pay PLN 240.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")}`);
     await userEvent.click(screen.getByTestId("due-remind"));
     await waitFor(() => expect(remindPayment).toHaveBeenCalledWith("pub-roman", addDays(W, -1)));
     await waitFor(() =>
-      expect(screen.getByTestId("settle-note")).toHaveTextContent(`Reminder sent to Roman, Anna: PLN 222.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")}.`)
+      expect(screen.getByTestId("settle-note")).toHaveTextContent(`Reminder sent to Roman, Anna: PLN 240.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")}.`)
     );
 
     await userEvent.click(screen.getByTestId("due-settle"));
@@ -161,19 +161,19 @@ describe("the Settle up panel (FR-366–377)", () => {
     expect(sheet).toHaveTextContent("Settle with Roman, Anna up to:");
     expect(within(sheet).getByTestId(`settle-option-${addDays(W, -1)}`)).toBeChecked();
     expect(within(sheet).getByTestId("settle-option-all").parentElement).toHaveTextContent("today — everything");
-    expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent(`They pay you PLN 222.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")} (3 items)`);
-    expect(within(sheet).getByTestId("settle-confirm")).toHaveTextContent("dobry Pancio · PLN 222.00");
+    expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent(`They pay you PLN 240.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")} (3 items)`);
+    expect(within(sheet).getByTestId("settle-confirm")).toHaveTextContent("dobry Pancio · PLN 240.00");
     await userEvent.click(within(sheet).getByTestId(`settle-option-${addDays(W, -8)}`));
-    expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent("PLN 102.00");
+    expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent("PLN 120.00");
     expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent("(2 items)");
     await userEvent.click(within(sheet).getByTestId("settle-option-all"));
-    expect(within(sheet).getByTestId("settle-confirm")).toHaveTextContent("dobry Pancio · PLN 302.00");
+    expect(within(sheet).getByTestId("settle-confirm")).toHaveTextContent("dobry Pancio · PLN 320.00");
     await userEvent.click(within(sheet).getByTestId(`settle-option-${addDays(W, -1)}`));
     await userEvent.click(within(sheet).getByTestId("settle-confirm"));
-    await waitFor(() => expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 222, count: 3 }, addDays(W, -1)));
+    await waitFor(() => expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 240, count: 3 }, addDays(W, -1)));
     await waitFor(() =>
       expect(screen.getByTestId("settle-note")).toHaveTextContent(
-        `Settled PLN 222.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")} · 3 items. Roman, Anna got a notification. Still open: PLN 80.00.`
+        `Settled PLN 240.00 for ${periodText(addDays(W, -13), addDays(W, -1), "en")} · 3 items. Roman, Anna got a notification. Still open: PLN 80.00.`
       )
     );
     expect(reportFn.mock.calls.length).toBeGreaterThan(1); // reloaded
@@ -189,10 +189,10 @@ describe("the Settle up panel (FR-366–377)", () => {
     const sheet = screen.getByTestId("settle-sheet");
     expect(sheet).toHaveTextContent("Rozlicz się z: Roman, Anna, do dnia:");
     expect(within(sheet).getByTestId(`settle-option-${addDays(W, -8)}`)).toBeChecked();
-    expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent(/^Płacą Ci 102,00.+za .+ \(2 pozycje\)$/);
+    expect(within(sheet).getByTestId("settle-cover")).toHaveTextContent(/^Płacą Ci 120,00.+za .+ \(2 pozycje\)$/);
     await userEvent.click(within(sheet).getByTestId("settle-confirm"));
     await waitFor(() => expect(screen.getByTestId("settle-changed")).toHaveTextContent("Kwoty w międzyczasie się zmieniły — nic nie rozliczono."));
-    expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 102, count: 2 }, addDays(W, -8));
+    expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 120, count: 2 }, addDays(W, -8));
   });
 
   it("recent settlements name their period and open to their items; one from before 2.16 reads as before", async () => {
@@ -206,7 +206,7 @@ describe("the Settle up panel (FR-366–377)", () => {
     const list = within(withPeriod).getByTestId("settlement-items");
     expect(within(list).getAllByTestId("ledger-item")).toHaveLength(2);
     expect(list).toHaveTextContent("+PLN 240.00");
-    expect(list).toHaveTextContent("Ride−PLN 18.00");
+    expect(list).toHaveTextContent("Ride · cleared by dobry Pancio, not paid−PLN 18.00");
     expect(old).toHaveTextContent("dobry Pancio from Anna");
     expect(within(old).queryByTestId("settlement-period")).toBeNull();
     expect(screen.getByTestId("due-none")).toHaveTextContent("Nothing to settle.");
@@ -326,12 +326,12 @@ describe("review of 2.16: Ask to pay, the side a link names, week lines, keys", 
     expect(reminderOf(MIXED, addDays(W, -1), NOW, TZ)).toMatchObject({ until: null, cover: { net: 102, count: 2 } });
     expect(reminderOf(ITEMS, addDays(W, -1), NOW, TZ)).toMatchObject({ until: addDays(W, -1), cover: { net: 222 } });
     expect(reminderOf(MIXED.slice(0, 1), null, NOW, TZ)).toBeNull(); // nothing owed to me: no reminder
-    const remindPayment = vi.fn(async () => ({ net: 102 }));
+    const remindPayment = vi.fn(async () => ({ net: 120 }));
     setup("en", <SettlePanel />, { report: async () => report([MIXED_LINE], []), dueItems: async () => MIXED, remindPayment }, { arg: "pub-roman" });
-    const button = await screen.findByText("Ask to pay PLN 102.00");
+    const button = await screen.findByText("Ask to pay PLN 120.00");
     await userEvent.click(button);
     await waitFor(() => expect(remindPayment).toHaveBeenCalledWith("pub-roman", null));
-    await waitFor(() => expect(screen.getByTestId("settle-note")).toHaveTextContent("Reminder sent to Roman, Anna: PLN 102.00."));
+    await waitFor(() => expect(screen.getByTestId("settle-note")).toHaveTextContent("Reminder sent to Roman, Anna: PLN 120.00."));
   });
 
   it("a link naming another person of the side finds it: that side first, the week it came from as the default (FR-371)", async () => {

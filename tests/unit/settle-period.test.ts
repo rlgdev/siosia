@@ -114,11 +114,11 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
   });
 
   it("a cut-off in the middle: only the period is settled; its items, period and both ways are recorded; the rest stays due", () => {
-    const total = round2(360 - r0.fare);
+    const total = 360;
     const party = report("nanny").due[0].party;
     expect(report("nanny").due[0]).toMatchObject({ net: total, count: 4 });
     // up to Sun 8 Nov: the ride, a0 and a1 — a2 (Tue 10 Nov) stays
-    const net = round2(240 - r0.fare);
+    const net = 240;
     expect(code(() => at((e) => e.settleUp("nanny", party, { net: net + 1, count: 3 }, "2026-11-08")))).toBe("changed");
     expect(code(() => at((e) => e.settleUp("nanny", party, { net, count: 4 }, "2026-11-08")))).toBe("changed");
     expect(pushes).toEqual([]);
@@ -142,17 +142,17 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     expect(report("dad").due).toEqual([expect.objectContaining({ net: -120, count: 1 })]);
     // recorded: the period, both ways, one row per item
     const s = db.settlements!.find((x) => x.kind === "settle")!;
-    expect(s).toMatchObject({ periodFrom: "2026-10-27", periodTo: "2026-11-08", amountIn: 240, amountOut: r0.fare, amount: net, itemCount: 3 });
-    expect(db.settlementItems!.filter((x) => x.settlementId === s.id).map((x) => x.amount).sort((x, y) => x - y)).toEqual([-r0.fare, 120, 120]);
+    expect(s).toMatchObject({ periodFrom: "2026-10-27", periodTo: "2026-11-08", amountIn: 240, amountOut: 0, amount: net, itemCount: 3 });
+    expect(db.settlementItems!.filter((x) => x.settlementId === s.id).map((x) => x.amount).sort((x, y) => x - y)).toEqual([0, 120, 120]); // 2.23 (FR-416): the ride is cleared, its row 0
     // both sides see the period and the items, each their own way
     const theirs = report("dad").settlements[0];
     expect(theirs).toMatchObject({ mine: false, direction: "out", amount: net, count: 3, periodFrom: "2026-10-27", periodTo: "2026-11-08" });
     expect(theirs.items).toEqual([
-      { kind: "ride", id: r0.id, at: r0.endedAt, serviceId: null, amount: r0.fare, direction: "in" },
+      { kind: "ride", id: r0.id, at: r0.endedAt, serviceId: null, amount: 0, direction: "in" },
       { kind: "appointment", id: a0.id, at: a0.startsAt, serviceId: "childcare", amount: 120, direction: "out" },
       { kind: "appointment", id: a1.id, at: a1.startsAt, serviceId: "childcare", amount: 120, direction: "out" }
     ]);
-    expect(report("nanny").settlements[0].items!.map((i) => i.direction)).toEqual(["out", "in", "in"]);
+    expect(report("nanny").settlements[0].items!.map((i) => i.direction)).toEqual(["in", "in", "in"]);
     // the item marks: a1 settled that day, a2 still to pay — for the parties and the family
     expect(at((e) => e.getAppointment("mum", a1.id)).pay).toEqual({ due: false, settledAt: NOW });
     expect(at((e) => e.getAppointment("nanny", a2.id)).pay).toEqual({ due: true, settledAt: null });
@@ -182,14 +182,12 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
 
   it("the period's net may point the other way from the total: received / paid / even is the period's", () => {
     const party = report("nanny").due[0].party;
-    // up to Tue 27 Oct: only the ride — the nanny pays the family, though overall they owe her
-    expect(at((e) => e.settleUp("nanny", party, null, "2026-10-27"))).toEqual({ count: 1, net: -r0.fare, from: "2026-10-27", to: "2026-10-27", rest: 360, restCount: 3 });
+    // up to Tue 27 Oct: only the ride — 2.23 (FR-416): its price is cleared, so the period is even
+    expect(at((e) => e.settleUp("nanny", party, null, "2026-10-27"))).toEqual({ count: 1, net: 0, from: "2026-10-27", to: "2026-10-27", rest: 360, restCount: 3 });
     const params = pushes[0].params;
-    expect(params).toMatchObject({ status: "paid", total: r0.fare, rest: 360, restCount: 3, restWeek: false });
-    expect(pushText("pay_settled", params, "en", "Europe/Warsaw").body).toBe(
-      `Toria marked 27 Oct as paid: ${r0.fare.toFixed(2)} PLN (1 item). 360.00 PLN after 27 Oct is still open. Tap to add a comment.`
-    );
-    expect(report("dad").settlements[0]).toMatchObject({ direction: "in", amount: r0.fare });
+    expect(params).toMatchObject({ status: "even", total: 0, rest: 360, restCount: 3, restWeek: false });
+    expect(report("dad").settlements[0]).toMatchObject({ direction: "even", amount: 0 });
+    expect(at((e) => e.getRide("dad", r0.id)).pay).toEqual({ due: false, settledAt: NOW });
     expect(report("nanny").due[0]).toMatchObject({ net: 360, count: 3 });
   });
 
@@ -197,7 +195,7 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     const party = report("nanny").due[0].party;
     // a1 (Thu 5 Nov) is now Tue 10 Nov: up to Sun 8 Nov it is no longer included
     db.appointments![a1.id].startsAt = Date.UTC(2026, 10, 10, 8, 0);
-    expect(at((e) => e.settleUp("nanny", party, { net: round2(120 - r0.fare), count: 2 }, "2026-11-08"))).toMatchObject({ count: 2, rest: 240, restCount: 2 });
+    expect(at((e) => e.settleUp("nanny", party, { net: 120, count: 2 }, "2026-11-08"))).toMatchObject({ count: 2, rest: 240, restCount: 2 });
     expect(at((e) => e.dueItems("nanny", party)).map((i) => [i.id, i.week])).toEqual([
       [a1.id, "2026-11-09"],
       [a2.id, "2026-11-09"]
@@ -206,7 +204,7 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
 
   it("the one- and three-argument calls answer as before 2.16 and settle everything; the period is still recorded", () => {
     const party = report("nanny").due[0].party;
-    const total = round2(360 - r0.fare);
+    const total = 360;
     expect(at((e) => e.settleUp("nanny", party, { net: total, count: 4 }))).toEqual({ count: 4, net: total });
     const s = db.settlements!.find((x) => x.kind === "settle")!;
     expect(s).toMatchObject({ periodFrom: "2026-10-27", periodTo: null });
@@ -225,17 +223,17 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     const party = report("nanny").due[0].party;
     expect(code(() => at((e) => e.remindPayment("nanny", party, "2026-10-27")))).toBe("illegal_transition"); // the nanny owes for that
     expect(code(() => at((e) => e.remindPayment("nanny", party, "27 Oct")))).toBe("bad_input");
-    expect(at((e) => e.remindPayment("nanny", party, "2026-11-08"))).toEqual({ net: round2(240 - r0.fare) });
+    expect(at((e) => e.remindPayment("nanny", party, "2026-11-08"))).toEqual({ net: 240 });
     expect(sent()).toEqual(["pay_remind>dad", "pay_remind>mum"]);
     const params = pushes[0].params;
     expect(params).toMatchObject({ since: "2026-10-27", periodFrom: "2026-10-27", periodTo: "2026-11-08", party: pub("nanny") });
-    expect(pushText("pay_remind", params, "en", "Europe/Warsaw").body).toBe(`${round2(240 - r0.fare).toFixed(2)} PLN to pay for 27 Oct – 8 Nov. Once paid, tap “dobry Pancio” in Settle up.`);
+    expect(pushText("pay_remind", params, "en", "Europe/Warsaw").body).toBe(`240.00 PLN to pay for 27 Oct – 8 Nov. Once paid, tap “dobry Pancio” in Settle up.`);
     expect(pushText("pay_remind", params, "pl", "Europe/Warsaw").body).toMatch(/^Do zapłaty .+ PLN za 27 paź – 8 lis\. Po zapłacie stuknij „dobry Pancio” w Rozliczeniach\.$/);
     expect(pushUrl("pay_remind", params)).toBe(`./?open=report&settle=${pub("nanny")}`);
     expect(db.settlements!.find((x) => x.kind === "remind")).toMatchObject({ periodFrom: "2026-10-27", periodTo: "2026-11-08" });
     expect(code(() => at((e) => e.remindPayment("nanny", party)))).toBe("rate_limited");
     now += 12 * HOUR;
-    expect(at((e) => e.remindPayment("nanny", party))).toEqual({ net: round2(360 - r0.fare) });
+    expect(at((e) => e.remindPayment("nanny", party))).toEqual({ net: 360 });
     expect(pushes.at(-1)!.params.periodTo).toBeUndefined();
   });
 
@@ -245,7 +243,7 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     expect(week.weekDue).toEqual([expect.objectContaining({ who: "Roman, Anna", theyOwe: { services: 135, rides: 0 }, weOwe: { services: 0, rides: 0 }, net: 135, count: 1 })]);
     expect(week.earned.services[0]).toMatchObject({ total: 120, due: 135 });
     const old = report("nanny", "2026-10-26");
-    expect(old.weekDue).toEqual([expect.objectContaining({ net: round2(120 - r0.fare), count: 2 })]);
+    expect(old.weekDue).toEqual([expect.objectContaining({ net: 120, count: 2 })]);
     expect(old.spent.rides.due).toBe(r0.fare);
   });
 

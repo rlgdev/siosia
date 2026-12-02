@@ -806,7 +806,9 @@ export type ServerFeature =
   // 2.20 (FR-412, FR-413): someone in a party's family proposes / answers changes and says "heading home"
   | "familyActs"
   // 2.21 (FR-414): the client's side books the provider's ride home (siosia_book_ride_for)
-  | "rideFor";
+  | "rideFor"
+  /** 2.23 (FR-416): dobry Pancio clears ride prices at 0, its net is services only */
+  | "ridesCleared";
 
 /** Whether the database behind this app does `f` (V89). */
 export const hasFeature = (dep: { features?: ServerFeature[] } | null | undefined, f: ServerFeature): boolean => !!dep?.features?.includes(f);

@@ -813,7 +813,7 @@ export const en = {
   "due.weOweLine": "{what} — you owe",
   "due.since": "Since {date} · {count} unpaid",
   // review of 2.16: the same (i) with Settle up (feature settlePeriod)
-  "due.hintPeriod": "Everything not paid yet between your side and each other person or family. Your side is your family (or just you). Ask them to pay what they owe you; once you've paid or got paid, dobry Pancio opens Settle up, where you choose up to which day it is settled — what comes after stays open.",
+  "due.hintPeriod": "Everything not paid yet between your side and each other person or family. Your side is your family (or just you). Ask them to pay what they owe you; once you've paid or got paid, dobry Pancio opens Settle up, where you choose up to which day it is settled — what comes after stays open. Ride prices between you are cleared by dobry Pancio: never paid or subtracted.",
   "due.remind": "Ask to pay",
   "due.reminded": "Asked {ago}",
   "due.remindSent": "Reminder sent to {who}.",
@@ -1126,6 +1126,9 @@ export const en = {
   "settle.open": "Settle up",
   "settle.week": "{range} · {items} · {amount}",
   "settle.thisWeek": "this week so far · {items} · {amount}",
+  "settle.rideCleared": "cleared by dobry Pancio, not paid",
+  "due.ridesCleared": "{what} — cleared by dobry Pancio",
+  "history.paidOn": "Paid {date}",
   "settle.ride": "Ride",
   "settle.tip": "tip {amount}",
   "settle.changed": "changed after settling",

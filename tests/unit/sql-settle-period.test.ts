@@ -106,32 +106,32 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     expect(await items("other", pub.nanny)).toEqual([]);
 
     const sunday = addDays(M, -1);
-    expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, 223, 3]))).toBe("changed");
-    expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, 222, 4]))).toBe("changed");
+    expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, 241, 3]))).toBe("changed");
+    expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, 240, 4]))).toBe("changed");
     expect(await sent()).toEqual([]);
-    expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, 222, null]))).toBe("bad_input");
+    expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, 240, null]))).toBe("bad_input");
     expect(await errorOf(call("nanny", "siosia_settle_up", [party, sunday, "NaN", 3]))).toBe("bad_input");
     expect(await errorOf(call("nanny", "siosia_settle_up", [party, addDays(M, -30), null, null]))).toBe("illegal_transition");
-    expect(await call("nanny", "siosia_settle_up", [party, sunday, 222, 3])).toEqual({ count: 3, net: 222, from: addDays(M, -13), to: sunday, rest: 120, restCount: 1 });
+    expect(await call("nanny", "siosia_settle_up", [party, sunday, 240, 3])).toEqual({ count: 3, net: 240, from: addDays(M, -13), to: sunday, rest: 120, restCount: 1 });
     expect(await sent()).toEqual(["pay_settled>dad", "pay_settled>mum"]);
     const params = (await outbox())[0].params;
-    expect(params).toMatchObject({ sender: "Toria", total: 222, count: 3, status: "received", party: pub.nanny, periodFrom: addDays(M, -13), periodTo: sunday, rest: 120, restCount: 1, restWeek: true });
-    expect(pushText("pay_settled", params as never, "en", TZ).body).toMatch(/^Toria marked .+ as received: 222\.00 PLN \(3 items\)\. 120\.00 PLN from this week is still open\. Tap to add a comment\.$/);
+    expect(params).toMatchObject({ sender: "Toria", total: 240, count: 3, status: "received", party: pub.nanny, periodFrom: addDays(M, -13), periodTo: sunday, rest: 120, restCount: 1, restWeek: true });
+    expect(pushText("pay_settled", params as never, "en", TZ).body).toMatch(/^Toria marked .+ as received: 240\.00 PLN \(3 items\)\. 120\.00 PLN from this week is still open\. Tap to add a comment\.$/);
     expect(pushUrl("pay_settled", params as never)).toBe(`./?open=report&settle=${pub.nanny}`);
     expect(await due("nanny")).toEqual([expect.objectContaining({ net: 120, count: 1 })]);
     expect(await due("dad")).toEqual([expect.objectContaining({ net: -120, count: 1 })]);
     const s = (await rows("select id, period_from::text pf, period_to::text pt, amount_in, amount_out, amount, item_count from public.settlements where kind = 'settle' order by created_at desc limit 1"))[0];
     expect(s).toMatchObject({ pf: addDays(M, -13), pt: sunday, item_count: 3 });
-    expect([Number(s.amount_in), Number(s.amount_out), Number(s.amount)]).toEqual([240, 18, 222]);
-    expect((await rows("select amount from public.settlement_items where settlement_id = $1 order by amount", [s.id])).map((r) => Number(r.amount))).toEqual([-18, 120, 120]);
+    expect([Number(s.amount_in), Number(s.amount_out), Number(s.amount)]).toEqual([240, 0, 240]);
+    expect((await rows("select amount from public.settlement_items where settlement_id = $1 order by amount", [s.id])).map((r) => Number(r.amount))).toEqual([0, 120, 120]);
     const theirs = ((await report("dad")).settlements as Json[])[0];
-    expect(theirs).toMatchObject({ mine: false, direction: "out", amount: 222, count: 3, periodFrom: addDays(M, -13), periodTo: sunday });
+    expect(theirs).toMatchObject({ mine: false, direction: "out", amount: 240, count: 3, periodFrom: addDays(M, -13), periodTo: sunday });
     expect(theirs.items).toEqual([
-      { kind: "ride", id: r0, at: expect.any(Number), serviceId: null, amount: 18, direction: "in" },
+      { kind: "ride", id: r0, at: expect.any(Number), serviceId: null, amount: 0, direction: "in" },
       { kind: "appointment", id: a0, at: expect.any(Number), serviceId: "childcare", amount: 120, direction: "out" },
       { kind: "appointment", id: a1, at: expect.any(Number), serviceId: "childcare", amount: 120, direction: "out" }
     ]);
-    expect((((await report("nanny")).settlements as Json[])[0].items as Json[]).map((i) => i.direction)).toEqual(["out", "in", "in"]);
+    expect((((await report("nanny")).settlements as Json[])[0].items as Json[]).map((i) => i.direction)).toEqual(["in", "in", "in"]);
     expect((await call<Json>("mum", "siosia_get_appointment", [a1])).pay).toEqual({ due: false, settledAt: expect.any(Number) });
     expect((await call<Json>("nanny", "siosia_get_appointment", [a2])).pay).toEqual({ due: true, settledAt: null });
     expect((await call<Json>("dad", "siosia_get_ride", [r0])).pay).toEqual({ due: false, settledAt: expect.any(Number) });
@@ -158,18 +158,18 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
   it("the period's net may point the other way from the total: received / paid / even is the period's", async () => {
     const { party } = await scene();
     const day = addDays(M, -13);
-    expect(await call("nanny", "siosia_settle_up", [party, day, null, null])).toEqual({ count: 1, net: -18, from: day, to: day, rest: 360, restCount: 3 });
+    expect(await call("nanny", "siosia_settle_up", [party, day, null, null])).toEqual({ count: 1, net: 0, from: day, to: day, rest: 360, restCount: 3 });
     const params = (await outbox())[0].params;
-    expect(params).toMatchObject({ status: "paid", total: 18, rest: 360, restCount: 3, restWeek: false });
-    expect(pushText("pay_settled", params as never, "en", TZ).body).toMatch(/^Toria marked \d+ \w+ as paid: 18\.00 PLN \(1 item\)\. 360\.00 PLN after \d+ \w+ is still open\. Tap to add a comment\.$/);
-    expect(((await report("dad")).settlements as Json[])[0]).toMatchObject({ direction: "in", amount: 18 });
+    expect(params).toMatchObject({ status: "even", total: 0, rest: 360, restCount: 3, restWeek: false });
+    // 2.23 (FR-416): a period of the ride alone is even — its price cleared, not paid
+    expect(((await report("dad")).settlements as Json[])[0]).toMatchObject({ direction: "even", amount: 0 });
     expect((await due("nanny"))[0]).toMatchObject({ net: 360, count: 3 });
   }, 60_000);
 
   it("an unsettled appointment moved across the date falls on the side its new date says", async () => {
     const { a1, a2, party } = await scene();
     await h.admin(`update public.appointments set starts_at = ${local(0, 0)} + interval '2 minutes' where id = $1`, [a1]);
-    expect(await call("nanny", "siosia_settle_up", [party, addDays(M, -1), 102, 2])).toMatchObject({ count: 2, rest: 240, restCount: 2 });
+    expect(await call("nanny", "siosia_settle_up", [party, addDays(M, -1), 120, 2])).toMatchObject({ count: 2, rest: 240, restCount: 2 });
     expect((await items("nanny", party)).map((i) => [i.id, i.week])).toEqual([
       [a2, M],
       [a1, M]
@@ -178,7 +178,7 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
 
   it("the one- and three-argument calls answer as before 2.16; each named-argument set picks exactly one function (PostgREST)", async () => {
     const { party } = await scene();
-    expect(await call("nanny", "siosia_settle_up", [party, 342, 4])).toEqual({ count: 4, net: 342 });
+    expect(await call("nanny", "siosia_settle_up", [party, 360, 4])).toEqual({ count: 4, net: 360 });
     const s = (await rows("select period_from::text pf, period_to from public.settlements where kind = 'settle' order by created_at desc limit 1"))[0];
     expect(s).toEqual({ pf: addDays(M, -13), period_to: null });
     expect((await outbox())[0].params).toMatchObject({ periodFrom: addDays(M, -13), periodTo: expect.any(String) });
@@ -202,16 +202,16 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     const { party } = await scene();
     await h.admin("delete from public.settlements where kind = 'remind'");
     expect(await errorOf(call("nanny", "siosia_remind_payment", [party, addDays(M, -13)]))).toBe("illegal_transition");
-    expect(await call("nanny", "siosia_remind_payment", [party, addDays(M, -1)])).toEqual({ net: 222 });
+    expect(await call("nanny", "siosia_remind_payment", [party, addDays(M, -1)])).toEqual({ net: 240 });
     expect(await sent()).toEqual(["pay_remind>dad", "pay_remind>mum"]);
     const params = (await outbox())[0].params;
-    expect(params).toMatchObject({ since: addDays(M, -13), periodFrom: addDays(M, -13), periodTo: addDays(M, -1), party: pub.nanny, total: 222 });
-    expect(pushText("pay_remind", params as never, "en", TZ).body).toMatch(/^222\.00 PLN to pay for .+\. Once paid, tap “dobry Pancio” in Settle up\.$/);
+    expect(params).toMatchObject({ since: addDays(M, -13), periodFrom: addDays(M, -13), periodTo: addDays(M, -1), party: pub.nanny, total: 240 });
+    expect(pushText("pay_remind", params as never, "en", TZ).body).toMatch(/^240\.00 PLN to pay for .+\. Once paid, tap “dobry Pancio” in Settle up\.$/);
     expect((await rows("select period_from::text pf, period_to::text pt from public.settlements where kind = 'remind'"))[0]).toEqual({ pf: addDays(M, -13), pt: addDays(M, -1) });
     expect(await errorOf(call("nanny", "siosia_remind_payment", [party]))).toBe("rate_limited");
     await h.admin("update public.settlements set created_at = now() - interval '13 hours' where kind = 'remind'");
     await clearOutbox();
-    expect(await call("nanny", "siosia_remind_payment", [party])).toEqual({ net: 342 });
+    expect(await call("nanny", "siosia_remind_payment", [party])).toEqual({ net: 360 });
     expect((await outbox())[0].params.periodTo).toBeUndefined();
   }, 60_000);
 
@@ -222,7 +222,7 @@ describe("2.16 settling a chosen period (FR-365–377, V107–V109)", () => {
     expect(week.weekDue).toEqual([expect.objectContaining({ who: "Roman, Anna", theyOwe: { services: 135, rides: 0 }, weOwe: { services: 0, rides: 0 }, net: 135, count: 1 })]);
     expect(((week.earned as Json).services as Json[])[0]).toMatchObject({ who: "Roman", due: 135 });
     const old = await report("nanny", addDays(M, -14));
-    expect(old.weekDue).toEqual([expect.objectContaining({ net: 102, count: 2 })]);
+    expect(old.weekDue).toEqual([expect.objectContaining({ net: 120, count: 2 })]);
     expect(((old.spent as Json).rides as Json).due).toBe(18);
   }, 60_000);
 

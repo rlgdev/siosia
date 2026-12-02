@@ -64,7 +64,7 @@ export const DEFAULT_CONFIG: DeploymentConfig = {
   googleSignIn: "off",
   membershipMode: "invite",
   // the demo's engine does everything this app knows
-  features: ["customPrice", "reactions", "changes", "pastMoves", "chats", "settleCheck", "settlePeriod", "paidUndo", "familyPreview", "contractPreview", "conversations", "direct", "historyPages", "riderEnd", "notHeld", "changeId", "familyActs", "rideFor"]
+  features: ["customPrice", "reactions", "changes", "pastMoves", "chats", "settleCheck", "settlePeriod", "paidUndo", "familyPreview", "contractPreview", "conversations", "direct", "historyPages", "riderEnd", "notHeld", "changeId", "familyActs", "rideFor", "ridesCleared"]
 };
 
 /** Internal server constants (not deployment config). Mirrored in supabase/migrations. */

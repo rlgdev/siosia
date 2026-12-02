@@ -85,12 +85,12 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
 
     const toria = await due("nanny");
     expect(toria).toEqual([
-      { party: expect.any(String), who: "Roman, Anna", theyOwe: { services: 250, rides: 0 }, weOwe: { services: 0, rides: 18 }, net: 232, count: 3, since, remindedAt: null, members: [pub.dad, pub.mum].sort() }
+      { party: expect.any(String), who: "Roman, Anna", theyOwe: { services: 250, rides: 0 }, weOwe: { services: 0, rides: 18 }, net: 250, count: 3, since, remindedAt: null, members: [pub.dad, pub.mum].sort() }
     ]);
     expect([pub.dad, pub.mum]).toContain(toria[0].party);
     const family = await due("dad");
     expect(family).toEqual([
-      { party: pub.nanny, who: "Toria", theyOwe: { services: 0, rides: 18 }, weOwe: { services: 250, rides: 0 }, net: -232, count: 3, since, remindedAt: null, members: [pub.nanny] }
+      { party: pub.nanny, who: "Toria", theyOwe: { services: 0, rides: 18 }, weOwe: { services: 250, rides: 0 }, net: -250, count: 3, since, remindedAt: null, members: [pub.nanny] }
     ]);
     expect(await due("mum")).toEqual(family);
     expect(await due("other")).toEqual([]);
@@ -106,10 +106,10 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     expect(await errorOf(call("dad", "siosia_remind_payment", [pub.nanny]))).toBe("illegal_transition");
     expect(await errorOf(call("nanny", "siosia_remind_payment", ["nobody"]))).toBe("not_found");
     expect(await errorOf(call("dad", "siosia_remind_payment", [pub.mum]))).toBe("forbidden");
-    expect(await call("nanny", "siosia_remind_payment", [toria[0].party])).toEqual({ net: 232 });
+    expect(await call("nanny", "siosia_remind_payment", [toria[0].party])).toEqual({ net: 250 });
     expect(await sent()).toEqual(["pay_remind>dad", "pay_remind>mum"]);
     const remind = (await outbox())[0].params;
-    expect(remind).toMatchObject({ sender: "Toria", total: 232, currency: "PLN", since: await localDay(a1.id) });
+    expect(remind).toMatchObject({ sender: "Toria", total: 250, currency: "PLN", since: await localDay(a1.id) });
     expect(pushText("pay_remind", remind as never, "pl", "Europe/Warsaw").title).toBe("Toria prosi o rozliczenie");
     expect(await errorOf(call("nanny", "siosia_remind_payment", [pub.mum]))).toBe("rate_limited");
     expect((await due("nanny"))[0].remindedAt).toEqual(expect.any(Number));
@@ -119,12 +119,12 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     await clearOutbox();
     expect(await errorOf(call("other", "siosia_settle_up", [pub.nanny]))).toBe("illegal_transition");
     expect(await errorOf(call("mum", "siosia_settle_up", [pub.dad]))).toBe("forbidden");
-    expect(await call("mum", "siosia_settle_up", [pub.nanny])).toEqual({ count: 3, net: -232 });
+    expect(await call("mum", "siosia_settle_up", [pub.nanny])).toEqual({ count: 3, net: -250 });
     expect(await sent()).toEqual(["pay_settled>nanny"]);
     const settled = (await outbox())[0].params;
-    expect(settled).toMatchObject({ sender: "Anna", total: 232, count: 3, status: "paid" });
+    expect(settled).toMatchObject({ sender: "Anna", total: 250, count: 3, status: "paid" });
     // 2.16 (FR-371): the period is named (the one-argument call: the oldest item up to today)
-    expect(pushText("pay_settled", settled as never, "en", "Europe/Warsaw").body).toMatch(/^Anna marked .+ as paid: 232\.00 PLN \(3 items\)\. Tap to add a comment\.$/);
+    expect(pushText("pay_settled", settled as never, "en", "Europe/Warsaw").body).toMatch(/^Anna marked .+ as paid: 250\.00 PLN \(3 items\)\. Tap to add a comment\.$/);
     expect(await due("nanny")).toEqual([]);
     expect(await due("dad")).toEqual([]);
     const after = await report("dad", await localDay(a1.id));
@@ -138,10 +138,10 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     // Both sides see it; the side that got it may comment, once.
     const theirs = await settlements("nanny");
     expect(theirs).toEqual([
-      { id: expect.any(String), at: expect.any(Number), by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: 232, count: 3, comment: null, canComment: true,
-        periodFrom: expect.any(String), periodTo: null, items: expect.arrayContaining([expect.objectContaining({ kind: "ride", amount: 18, direction: "out" })]) }
+      { id: expect.any(String), at: expect.any(Number), by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: 250, count: 3, comment: null, canComment: true,
+        periodFrom: expect.any(String), periodTo: null, items: expect.arrayContaining([expect.objectContaining({ kind: "ride", amount: 0 })]) }
     ]);
-    expect(await settlements("dad")).toEqual([expect.objectContaining({ by: "Anna", mine: true, who: "Toria", direction: "out", amount: 232, canComment: false })]);
+    expect(await settlements("dad")).toEqual([expect.objectContaining({ by: "Anna", mine: true, who: "Toria", direction: "out", amount: 250, canComment: false })]);
     const id = theirs[0].id;
     expect(await errorOf(call("dad", "siosia_comment_settlement", [id, "ok"]))).toBe("not_found");
     expect(await errorOf(call("nanny", "siosia_comment_settlement", [id, "   "]))).toBe("bad_input");

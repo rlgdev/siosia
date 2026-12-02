@@ -2937,6 +2937,11 @@ html[data-launch] .mode-card:nth-child(4) {
 .pay-mark {
   font-weight: 600;
 }
+/* 2.23 (FR-417): "Paid 28 Nov" / "To pay" on a history row */
+.history-pay {
+  display: block;
+  font-weight: 600;
+}
 
 /* 2.12 accounts: the sign-in code, the merge form, the "old account not joined" card */
 .center-text {

@@ -2646,7 +2646,9 @@ returns jsonb language sql stable security definer set search_path = public as $
                                 -- 2.20 (FR-412, FR-413): the family acts for its side (changes, heading home)
                                 'familyActs',
                                 -- 2.21 (FR-414): the client's side books the provider's ride home (siosia_book_ride_for)
-                                'rideFor'))
+                                'rideFor',
+                                -- 2.23 (FR-416): dobry Pancio clears ride prices at 0 (services-only net)
+                                'ridesCleared'))
   from app_config where id = 1;
 $$;
 
@@ -7227,7 +7229,8 @@ returns jsonb language sql stable security definer set search_path = public as $
            'party', l.party, 'who', siosia_side_name(l.rep),
            'theyOwe', jsonb_build_object('services', l.ts, 'rides', l.tr),
            'weOwe', jsonb_build_object('services', l.ws, 'rides', l.wr),
-           'net', round(l.ts + l.tr - l.ws - l.wr, 2), 'count', l.n, 'since', siosia_ms(l.since),
+           -- 2.23 (FR-416, V152): services only — the rides are listed, a dobry Pancio clears them
+           'net', round(l.ts - l.ws, 2), 'count', l.n, 'since', siosia_ms(l.since),
            -- review of 2.16 (FR-371): every public id of that side a reminder reaches — Settle up finds
            -- the side a link or a week line names, whichever of its people that is
            'members', coalesce((select jsonb_agg(q.pid order by q.pid collate "C") from (
@@ -7433,7 +7436,9 @@ begin
   v_me := siosia_side(v_uid);
   v_them := siosia_side(v_other);
   perform pg_advisory_xact_lock(hashtext('settle:' || least(v_me, v_them) || '|' || greatest(v_me, v_them)));
-  select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int, min(o.at)
+  -- 2.23 (FR-416): what is asked for is services only (ride prices count 0)
+  select round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
+           - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2), count(*)::int, min(o.at)
     into v_net, v_n, v_since from siosia_owing(v_uid, v_them, p_until) o;
   if v_net <= 0 then return siosia_err('illegal_transition'); end if;
   if exists (select 1 from settlements where kind = 'remind' and from_party = v_me and to_party = v_them
@@ -7499,12 +7504,12 @@ begin
                                                'amount', o.amount, 'at', o.at)), '[]'::jsonb)
     into v_set from siosia_owing(p_uid, v_them, p_until) o
    where o.appt_id = any (coalesce(v_appts, '{}')) or o.ride_id = any (coalesce(v_rides, '{}'));
-  select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
+  -- 2.23 (FR-416, V152): ride prices count 0 — a dobry Pancio clears them, never nets them against services
+  select round(coalesce(sum(case when o.rides then 0 when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
          round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
-           + round(coalesce(sum(o.amount) filter (where o.they_owe and o.rides), 0), 2)
-           - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2)
-           - round(coalesce(sum(o.amount) filter (where not o.they_owe and o.rides), 0), 2),
-         round(coalesce(sum(o.amount) filter (where o.they_owe), 0), 2), round(coalesce(sum(o.amount) filter (where not o.they_owe), 0), 2),
+           - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2),
+         round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2),
+         round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2),
          min(o.at)
     into v_net, v_n, v_shown, v_in, v_out, v_since
     from jsonb_to_recordset(v_set) as o(a uuid, r uuid, they_owe boolean, rides boolean, amount numeric, at timestamptz);
@@ -7513,9 +7518,10 @@ begin
   v_from := (v_since at time zone c.timezone)::date;
   insert into settlements (kind, by_user, with_user, from_party, to_party, amount, item_count, period_from, period_to, amount_in, amount_out)
   values ('settle', p_uid, v_other, v_me, v_them, v_net, v_n, v_from, p_until, v_in, v_out) returning id into v_id;
-  -- one row per item, the amount settled now (before the items are marked: they still owe it)
+  -- one row per item, the amount settled now (before the items are marked: they still owe it);
+  -- 2.23 (FR-416): a ride's row is 0 — its price is cleared (the ride is marked settled below)
   insert into settlement_items (settlement_id, appointment_id, ride_id, amount)
-  select v_id, o.a, o.r, case when o.they_owe then o.amount else -o.amount end
+  select v_id, o.a, o.r, case when o.r is not null then 0 when o.they_owe then o.amount else -o.amount end
     from jsonb_to_recordset(v_set) as o(a uuid, r uuid, they_owe boolean, amount numeric);
   -- settled: what was there before plus what was counted now (not the live amount recomputed)
   update appointments x set settled_at = now(), settlement_id = v_id, settled_amount = round(coalesce(x.settled_amount, 0) + o.amount, 2)
@@ -7523,7 +7529,8 @@ begin
   update rides x set settled_at = now(), settlement_id = v_id, settled_amount = round(coalesce(x.settled_amount, 0) + o.amount, 2)
     from jsonb_to_recordset(v_set) as o(r uuid, amount numeric) where o.r is not null and x.id = o.r;
   -- what stays open between the two sides after this period (above 0: they still owe my side)
-  select round(coalesce(sum(case when o.they_owe then o.amount else -o.amount end), 0), 2), count(*)::int,
+  select round(coalesce(sum(o.amount) filter (where o.they_owe and not o.rides), 0), 2)
+           - round(coalesce(sum(o.amount) filter (where not o.they_owe and not o.rides), 0), 2), count(*)::int,
          coalesce(bool_and(o.at >= date_trunc('week', now() at time zone c.timezone)::timestamp at time zone c.timezone), true)
     into v_rest, v_rest_n, v_rest_week from siosia_owing(p_uid, v_them, null) o;
   v_params := jsonb_build_object(

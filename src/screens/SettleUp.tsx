@@ -39,19 +39,22 @@ export interface LedgerWeek {
   net: number;
 }
 
-/** The net of these items, to the cent: what they owe my side minus what my side owes them. */
-export const netOf = (items: readonly { amount: number; direction: "in" | "out" }[]): number =>
-  items.reduce((s, i) => s + (i.direction === "in" ? cents(i.amount) : -cents(i.amount)), 0) / 100;
+/**
+ * The net of these items, to the cent: what they owe my side minus what my side owes them.
+ * 2.23 (FR-416, feature ridesCleared): ride prices count 0 — dobry Pancio clears them, never nets them.
+ */
+export const netOf = (items: readonly { amount: number; direction: "in" | "out"; kind?: string }[], ridesCleared = false): number =>
+  items.reduce((s, i) => s + (ridesCleared && i.kind === "ride" ? 0 : i.direction === "in" ? cents(i.amount) : -cents(i.amount)), 0) / 100;
 
 /** The ledger by week, oldest week first. */
-export function ledgerWeeks(items: readonly DueItem[]): LedgerWeek[] {
+export function ledgerWeeks(items: readonly DueItem[], ridesCleared = false): LedgerWeek[] {
   const by = new Map<string, DueItem[]>();
   for (const i of items) by.set(i.week, [...(by.get(i.week) ?? []), i]);
   return [...by.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([week, list]) => {
       const sorted = [...list].sort((x, y) => x.at - y.at);
-      return { week, items: sorted, count: sorted.length, net: netOf(sorted) };
+      return { week, items: sorted, count: sorted.length, net: netOf(sorted, ridesCleared) };
     });
 }
 
@@ -77,11 +80,11 @@ export function settleOptions(items: readonly DueItem[], now: number, tz: string
 }
 
 /** What settling up to `until` (null: everything) covers: the items, their net and count, the period. */
-export function coverOf(items: readonly DueItem[], until: string | null, now: number, tz: string) {
+export function coverOf(items: readonly DueItem[], until: string | null, now: number, tz: string, ridesCleared = false) {
   const cut = until === null ? Infinity : localMidnight(addDays(until, 1), tz);
   const covered = items.filter((i) => i.at < cut);
   const from = covered.length ? localDate(Math.min(...covered.map((i) => i.at)), tz) : null;
-  return { items: covered, count: covered.length, net: netOf(covered), from, to: until ?? localDate(now, tz) };
+  return { items: covered, count: covered.length, net: netOf(covered, ridesCleared), from, to: until ?? localDate(now, tz) };
 }
 
 /**
@@ -109,9 +112,15 @@ export function sideKeys(lines: readonly DueLine[]): string[] {
  * period's net is owed to my side, else for everything (null); with what it asks for. None when
  * nothing is owed to my side overall.
  */
-export function reminderOf(items: readonly DueItem[], preset: string | null, now: number, tz: string): { until: string | null; cover: ReturnType<typeof coverOf> } | null {
-  const until = preset !== null && coverOf(items, preset, now, tz).net > 0 ? preset : null;
-  const cover = coverOf(items, until, now, tz);
+export function reminderOf(
+  items: readonly DueItem[],
+  preset: string | null,
+  now: number,
+  tz: string,
+  ridesCleared = false
+): { until: string | null; cover: ReturnType<typeof coverOf> } | null {
+  const until = preset !== null && coverOf(items, preset, now, tz, ridesCleared).net > 0 ? preset : null;
+  const cover = coverOf(items, until, now, tz, ridesCleared);
   return cover.net > 0 ? { until, cover } : null;
 }
 
@@ -340,12 +349,15 @@ function DueItemLine({
 /** A side's names, the net, and the two ways (services, rides) when not zero. */
 function LineHead({ line, currency }: { line: DueLine; currency: string }) {
   const { t, locale } = useI18n();
+  const app = useApp();
   const fmt = (n: number) => formatMoney(n, currency, locale);
+  // 2.23 (FR-416): rides are listed but cleared by dobry Pancio, outside the net
+  const rides = hasFeature(app.deployment, "ridesCleared") ? "due.ridesCleared" : null;
   const parts = [
     { v: line.theyOwe.services, key: "due.theyOweLine", what: "due.services" },
-    { v: line.theyOwe.rides, key: "due.theyOweLine", what: "due.rides" },
+    { v: line.theyOwe.rides, key: rides ?? "due.theyOweLine", what: "due.rides" },
     { v: line.weOwe.services, key: "due.weOweLine", what: "due.services" },
-    { v: line.weOwe.rides, key: "due.weOweLine", what: "due.rides" }
+    { v: line.weOwe.rides, key: rides ?? "due.weOweLine", what: "due.rides" }
   ] as const;
   return (
     <>
@@ -444,6 +456,7 @@ function ItemList({ items, currency, testId }: { items: readonly (DueItem | Sett
   const app = useApp();
   const tz = app.deployment?.timezone ?? "Europe/Warsaw";
   const services = app.deployment?.services ?? [];
+  const cleared = hasFeature(app.deployment, "ridesCleared");
   const day = (ms: number) => new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", timeZone: tz }).format(ms);
   return (
     <ul className="ledger-items" data-testid={testId}>
@@ -452,7 +465,9 @@ function ItemList({ items, currency, testId }: { items: readonly (DueItem | Sett
         const name = i.kind === "ride" ? t("settle.ride") : localText(e?.name, lang) || i.serviceId || "";
         const extra = [
           "tip" in i && i.tip ? t("settle.tip", { amount: formatMoney(i.tip, currency, locale) }) : "",
-          "changed" in i && i.changed ? t("settle.changed") : ""
+          "changed" in i && i.changed ? t("settle.changed") : "",
+          // 2.23 (FR-416): a ride's price is cleared by dobry Pancio, not paid
+          i.kind === "ride" && cleared ? t("settle.rideCleared") : ""
         ].filter(Boolean);
         const v = i.direction === "in" ? i.amount : -i.amount;
         return (
@@ -596,13 +611,14 @@ function SideLedger({
     void loadItems();
   }, [loadItems, line.net, line.count]);
   const current = weekOf(now, tz);
-  const weeks = items ? ledgerWeeks(items) : [];
+  const cleared = hasFeature(app.deployment, "ridesCleared");
+  const weeks = items ? ledgerWeeks(items, cleared) : [];
   const choice = items ? settleOptions(items, now, tz, fromWeek) : null;
   const recently = line.remindedAt !== null && now < line.remindedAt + REMIND_MS;
   const fmt = (n: number) => formatMoney(Math.abs(n), currency, locale);
   // Review of 2.16 (FR-368): the reminder is the sheet's default period only when that period is owed
   // to my side, else everything — and the button says what it asks for
-  const remind = items && choice ? reminderOf(items, choice.preset, now, tz) : null;
+  const remind = items && choice ? reminderOf(items, choice.preset, now, tz, cleared) : null;
   const remindVars = remind ? { amount: fmt(remind.cover.net), period: periodText(remind.cover.from, remind.cover.to, lang), who: line.who } : null;
   return (
     <div className="due-item stack" data-testid="settle-side">
@@ -711,7 +727,7 @@ function SettleSheet({
   const store = useStore();
   const tz = app.deployment?.timezone ?? "Europe/Warsaw";
   const [until, setUntil] = useState<string | null>(preset);
-  const cover = coverOf(items, until, store.serverNow(), tz);
+  const cover = coverOf(items, until, store.serverNow(), tz, hasFeature(app.deployment, "ridesCleared"));
   const amount = formatMoney(Math.abs(cover.net), currency, locale);
   const vars = { amount, period: periodText(cover.from, cover.to, lang), items: itemsText(cover.count, lang) };
   const title = t("settle.upTo", { who });

@@ -19,7 +19,7 @@ import { ChatButton } from "../components/ChatSheet";
 import { HistoryFeed } from "../components/SessionFeed";
 import { Money, Page, Panel } from "../components/ui";
 import { formatMoney } from "../core/fare";
-import type { AppointmentView, Earnings, HistoryItem, HistoryPage, RideView } from "../core/types";
+import type { AppointmentView, Earnings, HistoryItem, HistoryPage, ItemPay, RideView } from "../core/types";
 import { hasFeature } from "../core/types";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
@@ -237,6 +237,24 @@ function useDate(): (ms: number) => string {
   return (ms) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(ms);
 }
 
+/**
+ * 2.23 (FR-417, V153): a row says whether it was paid and when — "Paid 28 Nov" (a dobry Pancio settled
+ * it, or the rider marked the ride paid), "To pay" while it is still owed; nothing otherwise.
+ */
+export function HistoryPay({ pay, paidAt }: { pay?: ItemPay | null; paidAt?: number | null }) {
+  const { t, locale } = useI18n();
+  const app = useApp();
+  const tz = app.deployment?.timezone ?? "Europe/Warsaw";
+  const when = pay && !pay.due ? pay.settledAt : pay?.due ? null : (paidAt ?? null);
+  if (!pay?.due && when == null) return null;
+  const date = when != null ? new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: tz }).format(when) : "";
+  return (
+    <small className={`history-pay ${pay?.due ? "due-out" : "due-in"}`} data-testid="history-pay">
+      <Icon name={pay?.due ? "wallet" : "check"} className="ico-inline" /> {pay?.due ? t("payment.toPay") : t("history.paidOn", { date })}
+    </small>
+  );
+}
+
 function AppointmentRow({ a }: { a: AppointmentView }) {
   const { t, lang, locale } = useI18n();
   const store = useStore();
@@ -278,6 +296,7 @@ function AppointmentRow({ a }: { a: AppointmentView }) {
             a.price !== null && a.status !== "done" && a.status !== "not_held" && <Money amount={a.price} currency={a.currency} />
           )}
         </span>
+        {(a.status === "done" || a.status === "not_held") && <HistoryPay pay={a.pay} />}
         {a.myRating !== null && <small className="muted">{t("history.rated", { n: a.myRating })}</small>}
         {change && (
           <span className={`chip chip-${change.kind}`} data-testid="history-change-chip">
@@ -327,6 +346,7 @@ function RideRow({ r }: { r: RideView }) {
           )}
         </span>
       </span>
+      {r.status === "completed" && <HistoryPay pay={r.pay} paidAt={r.paid ? r.paidAt : null} />}
     </>
   );
   // 2.15 (FR-352): a ride that had a driver opens — its receipt and its chat; one without stays a line.

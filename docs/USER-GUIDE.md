@@ -451,8 +451,9 @@ the weekly reports follow, and the other side gets a notification with how many 
 
 **Settling up — dobry Pancio.** At the top of the weekly report, **To settle** lists everything
 not paid yet between your side (your family, or just you) and each other person or family:
-services and rides, both ways, and what is left once they cancel out — so a driver who took the
-nanny somewhere sees those rides next to the childcare. If they owe you, **Ask to pay** sends them
+services and rides, both ways — so a driver who took the nanny somewhere sees those rides next to
+the childcare. The amount to pay is the services only (2.23): ride prices between you are **cleared**
+by dobry Pancio — never paid or subtracted. If they owe you, **Ask to pay** sends them
 a reminder (once every 12 hours). Once the money has changed hands, tap **dobry Pancio**: it settles
 up to the day you choose (see *Settle up — a chosen period* below), what it settles stops showing as
 due, and the other side gets a notification — from which they can open Settle up and answer with a
@@ -471,7 +472,8 @@ button names the amount. It starts at the end of the week you came from, else at
 week (when anything there is open), else today. What comes later stays open, and the other side
 reads e.g. *Roman marked 3–16 Nov as paid: 400 (5 items). 80 from this week is still open.* Recent
 settlements name their period and open to their items. On each appointment's **Payment** card and
-on a ride's receipt you see **To pay** or **Settled 16 Nov**. Something unpaid stays open however
+on a ride's receipt you see **To pay** or **Settled 16 Nov**, and each row in **History** says
+**Paid 16 Nov** (or **To pay**). Something unpaid stays open however
 old it is. **Ask to pay** in Settle up names what it asks for (*Ask to pay 222 for 27 Oct – 8 Nov*):
 the period up to the end of last week when that is owed to you, else everything. On the report, an
 earlier week's line names its dates (*3–9 Nov: 240 to pay*). After *Mark as paid* on a ride the
@@ -985,8 +987,9 @@ strona dostaje powiadomienie, ile się zmieniło.
 
 **Rozliczenie — dobry Pancio.** Na górze raportu tygodniowego **Do rozliczenia** pokazuje wszystko,
 czego jeszcze nie zapłacono między Twoją stroną (Twoją rodziną albo tylko Tobą) a każdą inną osobą
-lub rodziną: usługi i przejazdy, w obie strony, i to, co zostaje po ich zbilansowaniu — więc
-kierowca, który woził nianię, widzi te przejazdy obok opieki. Jeśli ktoś jest Ci winien,
+lub rodziną: usługi i przejazdy, w obie strony — więc kierowca, który woził nianię, widzi te
+przejazdy obok opieki. Kwota do zapłaty to same usługi (2.23): ceny przejazdów między Wami dobry
+Pancio **zeruje** — nie płaci się ich ani nie odejmuje. Jeśli ktoś jest Ci winien,
 **Poproś o zapłatę** wysyła mu przypomnienie (raz na 12 godzin). Gdy pieniądze przejdą z rąk do
 rąk, stuknij **dobry Pancio**: rozlicza do wybranego dnia (zob. *Rozliczenia — wybrany okres*
 niżej), to, co rozliczone, przestaje być pokazywane jako do zapłaty, a druga strona dostaje
@@ -1007,7 +1010,7 @@ kwotę. Na początek wybrany jest koniec tygodnia, z którego przychodzisz, inac
 tygodnia (jeśli coś w nim otwarte), inaczej dziś. To, co później, zostaje otwarte, a druga strona
 czyta np. *Roman oznacza 3–16 lis jako zapłacone: 400 (5 pozycji). 80 z tego tygodnia jest jeszcze
 otwarte.* Ostatnie rozliczenia podają swój okres i otwierają się do pozycji. Na karcie **Płatność**
-terminu i na paragonie kursu widać **Do zapłaty** albo **Rozliczone 16 lis**. Coś niezapłaconego
+terminu i na paragonie kursu widać **Do zapłaty** albo **Rozliczone 16 lis**, a każdy wiersz **Historii** mówi **Zapłacone 16 lis** (albo **Do zapłaty**). Coś niezapłaconego
 zostaje otwarte bez względu na wiek. **Poproś o zapłatę** w Rozliczeniach mówi, o co prosi (*Poproś
 o 222 za 27 paź – 8 lis*): o okres do końca ostatniego tygodnia, gdy to Tobie się należy, inaczej o
 wszystko. W raporcie wiersz wcześniejszego tygodnia podaje jego daty (*3–9 lis: 240 do zapłaty*).

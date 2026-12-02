@@ -90,7 +90,8 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     at((e) => e.markPaid("nanny", r2.id)); // marked paid on the receipt: not due
     const fare = r1.fare;
     expect(fare).toBeGreaterThan(0);
-    const net = Math.round((250 - fare) * 100) / 100;
+    // 2.23 (FR-416, V152): the ride's fare is listed but cleared by dobry Pancio, never netted
+    const net = 250;
 
     const toria = report("nanny");
     expect(toria.due).toEqual([
@@ -157,7 +158,7 @@ describe("settling up between two sides (FR-321–325, V78–V80)", () => {
     const theirs = report("nanny").settlements;
     expect(theirs).toEqual([
       { id: expect.any(String), at: now, by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: net, count: 3, comment: null, canComment: true,
-        periodFrom: "2026-10-21", periodTo: null, items: [expect.objectContaining({ kind: "appointment", amount: 120, direction: "in" }), expect.objectContaining({ kind: "appointment", amount: 130, direction: "in" }), expect.objectContaining({ kind: "ride", direction: "out" })] }
+        periodFrom: "2026-10-21", periodTo: null, items: [expect.objectContaining({ kind: "appointment", amount: 120, direction: "in" }), expect.objectContaining({ kind: "appointment", amount: 130, direction: "in" }), expect.objectContaining({ kind: "ride", amount: 0 })] }
     ]);
     expect(report("dad").settlements).toEqual([expect.objectContaining({ by: "Anna", mine: true, who: "Toria", direction: "out", amount: net, canComment: false })]);
     const id = theirs[0].id;

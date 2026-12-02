@@ -19,12 +19,12 @@ const LINE: DueLine = {
   who: "Roman, Anna",
   theyOwe: { services: 250, rides: 0 },
   weOwe: { services: 0, rides: 18 },
-  net: 232,
+  net: 250,
   count: 3,
   since: Date.UTC(2026, 9, 21, 12),
   remindedAt: null
 };
-const GOT: SettlementView = { id: "s1", at: NOW - 60_000, by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: 232, count: 3, comment: null, canComment: true };
+const GOT: SettlementView = { id: "s1", at: NOW - 60_000, by: "Anna", mine: false, who: "Roman, Anna", direction: "in", amount: 250, count: 3, comment: null, canComment: true };
 const side = { total: 0, services: [], servicesTotal: 0, rides: { count: 0, total: 0, due: 0 }, tips: 0 };
 const report = (due: DueLine[], settlements: SettlementView[]): WeeklyReport => ({
   week: "2026-10-19",
@@ -64,14 +64,14 @@ function setup(lang: Lang, ui: ReactNode, backend: Partial<Backend>, deployment 
 
 describe("settling up on the weekly report (FR-321–324)", () => {
   it("shows both ways and the net; asks them to pay; dobry Pancio only after Yes", async () => {
-    const remindPayment = vi.fn(async () => ({ net: 232 }));
-    const settleUp = vi.fn(async () => ({ count: 3, net: 232 }));
+    const remindPayment = vi.fn(async () => ({ net: 250 }));
+    const settleUp = vi.fn(async () => ({ count: 3, net: 250 }));
     const onChanged = vi.fn();
     setup("en", <DueSection report={report([LINE], [])} onChanged={onChanged} />, { remindPayment, settleUp });
     const line = screen.getByTestId("due-line");
-    expect(within(line).getByTestId("due-net")).toHaveTextContent("Owed to you PLN 232.00");
+    expect(within(line).getByTestId("due-net")).toHaveTextContent("Owed to you PLN 250.00");
     expect(line).toHaveTextContent("Services — owed to you");
-    expect(line).toHaveTextContent("Rides — you owe");
+    expect(line).toHaveTextContent("Rides — cleared by dobry Pancio"); // 2.23 (FR-416)
     expect(line).toHaveTextContent("3 unpaid");
     await userEvent.click(within(line).getByTestId("due-remind"));
     await waitFor(() => expect(remindPayment).toHaveBeenCalledWith("pub-roman"));
@@ -80,14 +80,14 @@ describe("settling up on the weekly report (FR-321–324)", () => {
 
     await userEvent.click(within(line).getByTestId("due-settle"));
     const ask = screen.getByRole("alertdialog");
-    expect(ask).toHaveTextContent("Mark PLN 232.00 from Roman, Anna as received?");
+    expect(ask).toHaveTextContent("Mark PLN 250.00 from Roman, Anna as received?");
     await userEvent.click(within(ask).getByRole("button", { name: "No" }));
     expect(settleUp).not.toHaveBeenCalled();
     await userEvent.click(within(line).getByTestId("due-settle"));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
     // 2.15 (FR-361, settleCheck): what the dialog showed goes along; the note says what was settled
-    await waitFor(() => expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 232, count: 3 }));
-    expect(screen.getByTestId("due-note")).toHaveTextContent("Settled PLN 232.00 · 3 marked paid. Roman, Anna got a notification.");
+    await waitFor(() => expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 250, count: 3 }));
+    expect(screen.getByTestId("due-note")).toHaveTextContent("Settled PLN 250.00 · 3 marked paid. Roman, Anna got a notification.");
   });
 
   it("2.15: the amount changed meanwhile → nothing settled, the report reloads and names the new amount (EN, PL)", async () => {
@@ -104,7 +104,7 @@ describe("settling up on the weekly report (FR-321–324)", () => {
     await userEvent.click(screen.getByTestId("due-settle"));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
     await waitFor(() => expect(screen.getByTestId("due-changed")).toHaveTextContent("The amount changed to PLN 242.00 (4 unpaid) — check and confirm again."));
-    expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 232, count: 3 });
+    expect(settleUp).toHaveBeenCalledWith("pub-roman", { net: 250, count: 3 });
     expect(screen.queryByTestId("due-note")).toBeNull();
     view.unmount();
 
@@ -136,7 +136,7 @@ describe("settling up on the weekly report (FR-321–324)", () => {
   });
 
   it("2.15: a database without settleCheck gets the one-argument call (V89)", async () => {
-    const settleUp = vi.fn(async () => ({ count: 3, net: 232 }));
+    const settleUp = vi.fn(async () => ({ count: 3, net: 250 }));
     setup("en", <DueSection report={report([LINE], [])} onChanged={() => {}} />, { settleUp }, { ...DEFAULT_CONFIG, features: ["chats"] });
     await userEvent.click(screen.getByTestId("due-settle"));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "dobry Pancio" }));
@@ -164,7 +164,7 @@ describe("settling up on the weekly report (FR-321–324)", () => {
     setup("pl", <DueSection report={report([], [GOT])} onChanged={onChanged} />, { commentSettlement });
     expect(screen.getByTestId("due-none")).toHaveTextContent("Nic do rozliczenia.");
     const s = screen.getByTestId("settlement");
-    expect(s).toHaveTextContent("Od: Roman, Anna — 232,00 zł");
+    expect(s).toHaveTextContent("Od: Roman, Anna — 250,00 zł");
     expect(s).toHaveTextContent("dobry Pancio od: Anna");
     expect(within(s).getByTestId("settlement-comment-send")).toBeDisabled();
     await userEvent.type(within(s).getByTestId("settlement-comment-input"), "Dzięki!");
@@ -175,7 +175,7 @@ describe("settling up on the weekly report (FR-321–324)", () => {
 
   it("a comment already given shows, with no form", () => {
     setup("en", <DueSection report={report([], [{ ...GOT, mine: true, direction: "out", who: "Toria", by: "Roman", canComment: false, comment: { text: "Thanks!", by: "Toria", at: NOW } }])} onChanged={() => {}} />, {});
-    expect(screen.getByTestId("settlement")).toHaveTextContent("To Toria: PLN 232.00");
+    expect(screen.getByTestId("settlement")).toHaveTextContent("To Toria: PLN 250.00");
     expect(screen.getByTestId("settlement-comment")).toHaveTextContent("Toria: “Thanks!”");
     expect(screen.queryByTestId("settlement-comment-input")).toBeNull();
   });
