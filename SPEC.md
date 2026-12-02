@@ -348,7 +348,7 @@ T102|x|2.22 the driver's panel lowers: D1 + D3 Sheet min/onMin, d1-summary, trip
 T103|x|release 2.22: T102, unit ✓ (1169), e2e ✓ (36), main ✓ (d5b1799, CI ✓); LIVE 2026-11-29: app 2.22.0 via Pages (index-CTIUHsZu.js has d1-summary, guide.html updated); no SQL|V151
 T104|x|2.23 dobry Pancio clears rides: engine shownNet + settleUp + remind + dueLines services-only, ride rows 0; SQL siosia_due_lines / siosia_remind_payment / siosia_settle_core twins; feature ridesCleared; SettleUp netOf / ledger / LineHead cleared wording; i18n EN/PL; tests settle, sql-settle, settle-period, sql-settle-period, settle-ui, settle-period-ui, sql-reactions|V152
 T105|x|2.23 history says when it was paid: HistoryPay on appointment + ride rows, history.paidOn EN/PL, .history-pay; USER-GUIDE + guide.html; test history-pay|V153
-T106|.|release 2.23: unit, e2e, main, SQL re-run, Pages 2.23.0; data fix 2026-11-28 settlement (Roman → Toria) = 280: 17 + 24 Nov lessons 75 + 75, 28 Nov childcare 120, 7 Nov tip 10; 10 Nov (not held) out, settled marks cleared; 3 rides cleared at 0|V152,V153
+T106|x|release 2.23: T104 T105, unit ✓ (1174), e2e ✓ (36), main ✓ (2bc1c11, CI ✓); LIVE 2026-12-02: whole 0001_siosia.sql at 2bc1c11 (Success; features has ridesCleared), app 2.23.0 via Pages (index-BqrilhCP.js has history-pay); data fix applied and checked 2026-11-28 settlement (Roman → Toria) = 280: 17 + 24 Nov lessons 75 + 75, 28 Nov childcare 120, 7 Nov tip 10; 10 Nov (not held) out, settled marks cleared; 3 rides cleared at 0|V152,V153
 
 ## §B bugs
 
