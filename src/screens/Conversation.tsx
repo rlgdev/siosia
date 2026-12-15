@@ -449,7 +449,8 @@ export function ConversationView({ party, focus: asked, general, onTitle }: { pa
 
   // Scroll: to the room the link named, else to the newest, once loaded.
   const scrolled = useRef(false);
-  const end = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLLIElement>(null);
+  const threadRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
     if (!data || scrolled.current) return;
     const at = asked?.startsWith("dm:") ? asked : focus;
@@ -480,8 +481,9 @@ export function ConversationView({ party, focus: asked, general, onTitle }: { pa
   }, [newest, conv]);
   const shownNow = !!data;
   useEffect(() => {
-    if (!shownNow || typeof IntersectionObserver === "undefined" || !end.current) return;
-    const io = new IntersectionObserver(([e]) => (nearEnd.current = e.isIntersecting), { rootMargin: `0px 0px ${NEAR_END_PX}px 0px` });
+    if (!shownNow || typeof IntersectionObserver === "undefined" || !end.current || !threadRef.current) return;
+    // the thread is its own scroller: it is the root (a margin does not reach through a nested scroller)
+    const io = new IntersectionObserver(([e]) => (nearEnd.current = e.isIntersecting), { root: threadRef.current, rootMargin: `0px 0px ${NEAR_END_PX}px 0px` });
     io.observe(end.current);
     return () => io.disconnect();
   }, [shownNow]);
@@ -673,7 +675,7 @@ export function ConversationView({ party, focus: asked, general, onTitle }: { pa
       <p className="sr-only" role="status" aria-live="polite" data-testid="conv-announce">
         {announce}
       </p>
-      <ol className="chat-thread conv-thread" data-testid="conv-thread">
+      <ol ref={threadRef} className="chat-thread conv-thread" data-testid="conv-thread">
         {rows.map((r) =>
           r.kind === "day" ? (
             <li key={r.key} className="conv-day" data-testid="conv-day">
@@ -694,8 +696,8 @@ export function ConversationView({ party, focus: asked, general, onTitle }: { pa
             />
           )
         )}
+        <li ref={end} className="chat-end" aria-hidden="true" />
       </ol>
-      <div ref={end} className="chat-end" aria-hidden="true" />
       {error && (
         <p className="form-error" role="alert">
           {error}

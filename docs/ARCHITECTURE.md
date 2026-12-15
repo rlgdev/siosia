@@ -657,6 +657,10 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   `topic.seriesId`, both twins: the appointment's `series_id`, a ride's through `rides.appointment_id`);
   a day divider before each day's first row. The writing target is still `defaultTarget` (no picker;
   `chat-input` carries it as `data-target`). Event lines and session notes are no longer fetched here.
+- **Scrolling** (2.23.1, V154, B20): the thread (`.conv-thread`) is the conversation's only scroller;
+  the head, search, Show earlier and the composer sit outside it, so the composer is a plain footer
+  that never covers the newest message or its reactions. The end marker is the thread's last `<li>`
+  and the near-the-end observer uses the thread as its root.
 - **Waiting sheet** (`Sheet` in `src/components/ui.tsx`, FR-411, V147): `min` / `onMin` give a sheet a
   handle button and a one-line `summary`; the body stays mounted under `hidden` (`display: contents`
   otherwise, so the sheet's layout is unchanged). `RiderApp` keeps the lowered state per ride id +

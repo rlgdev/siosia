@@ -394,6 +394,78 @@ test("kids and chat: Toria adds Zosia and asks Ewa with her attached; Ewa sees Z
   await expect(ewa.getByTestId("chat-msg-mine").getByTestId("chat-react-chip")).toHaveAccessibleName("👍: Toria", { timeout: 8000 });
 });
 
+test("the last message's reactions are not under the composer: its ☺ and every emoji of its picker can be tapped (2.23.1)", async ({ context }) => {
+  await isolate(context);
+  const ewa = await context.newPage();
+  await onboard(ewa, "Ewa");
+  await offer(ewa, "childcare");
+  const toria = await context.newPage();
+  await onboard(toria, "Toria");
+  await toria.getByTestId("start-siosia").click();
+  await toria.getByTestId("catalog-childcare").click();
+  await expect(toria.getByTestId("request-form")).toBeVisible();
+  await toria.getByTestId("request-place-here").click();
+  await expect(toria.getByTestId("request-place-value")).not.toHaveText("—");
+  await toria.getByTestId("request-send").click();
+  await expect(toria.getByTestId("planned")).toBeVisible();
+  const mine = toria.getByTestId("planned-appointment");
+
+  await ewa.getByTestId("start-planned").click();
+  const ask = ewa.getByTestId("to-answer");
+  await expect(ask).toContainText("To answer (1)", { timeout: 8000 });
+  await ask.getByTestId("open-appointment").click();
+  await ewa.getByTestId("appt-accept").click();
+  await ewa.getByTestId("accept-confirm").click();
+  await expect(mine.getByTestId("appt-chip")).toHaveText("Confirmed", { timeout: 8000 });
+  await mine.getByTestId("chat-open").click();
+  for (let i = 1; i <= 14; i++) {
+    await toria.getByTestId("chat-input").fill(`Message number ${i}`);
+    await toria.getByTestId("chat-send").click();
+    await expect(toria.getByTestId("chat-msg-mine")).toHaveCount(i);
+  }
+
+  await ewa.getByTestId("appointment").getByTestId("chat-open").click();
+  await expect(ewa.getByTestId("chat-msg-theirs")).toHaveCount(14, { timeout: 8000 });
+
+  // Hit-tests at the centres — no auto-scrolling click, which would hide the bug.
+  const hitsItself = (sel: string, last: boolean) =>
+    ewa.evaluate(
+      ([s, l]) => {
+        const all = [...document.querySelectorAll(s)];
+        const el = l ? all[all.length - 1] : all[0];
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && el.contains(hit);
+      },
+      [sel, last] as const
+    );
+  const addSel = '[data-testid="chat-msg-theirs"] [data-testid="chat-react-add"]';
+  await expect.poll(() => hitsItself(addSel, true)).toBe(true);
+  await ewa.evaluate((s) => {
+    const all = [...document.querySelectorAll(s)];
+    (all[all.length - 1] as HTMLElement).click();
+  }, addSel);
+  await expect(ewa.getByTestId("chat-react-pick")).toHaveCount(6);
+  await expect
+    .poll(() =>
+      ewa.evaluate(() =>
+        [...document.querySelectorAll('[data-testid="chat-react-pick"]')].map((el) => {
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!hit && el.contains(hit);
+        })
+      )
+    )
+    .toEqual([true, true, true, true, true, true]);
+  await ewa.evaluate(() => {
+    const b = [...document.querySelectorAll('[data-testid="chat-react-pick"]')].find((e) => e.textContent?.includes("❤️"));
+    (b as HTMLElement).click();
+  });
+  await expect(ewa.getByTestId("chat-msg-theirs").last().getByTestId("chat-react-chip")).toHaveAccessibleName("❤️: you");
+  expect(await hitsItself('[data-testid="chat-input"]', false)).toBe(true);
+});
+
 test("a kid's photo: picked, resized in the browser, shown on the card (FR-210)", async ({ context }) => {
   await isolate(context);
   const page = await context.newPage();

@@ -154,7 +154,7 @@ function convBackend(c: Conversation = conversation(), over: Partial<Backend> = 
 const shown = () => screen.findByTestId("conv-thread");
 const target = () => screen.getByTestId("chat-input").getAttribute("data-target");
 const rowsOf = () =>
-  [...screen.getByTestId("conv-thread").children].map((el) => {
+  [...screen.getByTestId("conv-thread").children].filter((el) => !el.classList.contains("chat-end")).map((el) => {
     const id = el.getAttribute("data-testid");
     return id === "conv-day" ? `day:${el.textContent}` : id === "conv-start" ? `start:${el.getAttribute("data-room")}` : `msg:${el.querySelector(".chat-bubble")?.textContent}`;
   });

@@ -3040,9 +3040,22 @@ html[data-launch] .mode-card:nth-child(4) {
 .conv-earlier {
   align-self: center;
 }
-/* 2.19 (FR-410): one plain chat — day dividers and a label where an event starts */
+/* 2.19 (FR-410): one plain chat — day dividers and a label where an event starts.
+   2.23.1: the thread scrolls itself, so the composer below it never covers the newest message or its reactions. */
 .conv-thread {
-  overflow: visible;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.conv > :not(.conv-thread) {
+  flex-shrink: 0;
+}
+.conv-thread > .chat-msg,
+.conv-thread > .conv-day,
+.conv-thread > .conv-start,
+.conv-thread > .chat-end {
+  flex-shrink: 0;
 }
 .conv-day {
   align-self: center;
@@ -3087,6 +3100,7 @@ html[data-launch] .mode-card:nth-child(4) {
   cursor: default;
 }
 .conv-compose {
+  position: static;
   display: flex;
   flex-direction: column;
   gap: 6px;
