@@ -351,7 +351,7 @@ T104|x|2.23 dobry Pancio clears rides: engine shownNet + settleUp + remind + due
 T105|x|2.23 history says when it was paid: HistoryPay on appointment + ride rows, history.paidOn EN/PL, .history-pay; USER-GUIDE + guide.html; test history-pay|V153
 T106|x|release 2.23: T104 T105, unit ✓ (1174), e2e ✓ (36), main ✓ (2bc1c11, CI ✓); LIVE 2026-12-02: whole 0001_siosia.sql at 2bc1c11 (Success; features has ridesCleared), app 2.23.0 via Pages (index-BqrilhCP.js has history-pay); data fix applied and checked 2026-11-28 settlement (Roman → Toria) = 280: 17 + 24 Nov lessons 75 + 75, 28 Nov childcare 120, 7 Nov tip 10; 10 Nov (not held) out, settled marks cleared; 3 rides cleared at 0|V152,V153
 T107|x|2.23.1 the conversation scrolls itself: theme.css .conv-thread scroller + flex-shrink 0, .conv-compose static; Conversation.tsx end marker inside the thread, nearEnd root = thread; e2e v2 hit-test of the last message's reactions|V154
-T108|.|release 2.23.1: T107, app only (no SQL, no functions)|V154
+T108|x|release 2.23.1: T107, unit ✓ (1174), e2e ✓ (37), main ✓ (850b431, CI ✓); LIVE 2026-12-15: app 2.23.1 via Pages (index-DMRskFtU.js, css has .conv-thread overflow-y auto); app only, no SQL, no functions|V154
 
 ## §B bugs
 
