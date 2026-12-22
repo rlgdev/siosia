@@ -42,6 +42,7 @@ import { hasFeature, ServerError } from "../core/types";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { navigationUrl } from "../services/device";
+import { RideTimeBox, timeRideOfAttached } from "../components/RideTime";
 import { getRoute } from "../services/routing";
 import { useApp, useListsKey, useStore, usePanelArg } from "../state/store";
 import { durationText, EventIcon, localText } from "./Catalog";
@@ -340,6 +341,12 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
               {t("appt.rideSkipped", { leg: t(`appt.leg.${leg}` as MessageKey), n: dep.booking.maxOpen })}
             </p>
           ))}
+          {/* 2.25 (FR-420): my ride here may be asked for another pickup time */}
+          {a.rides
+            .filter((r) => r.mine && (r.canAskTime || r.timeAsk))
+            .map((r) => (
+              <RideTimeBox key={`time-${r.rideId}`} ride={timeRideOfAttached(r)} title={t(`appt.leg.${r.leg}` as MessageKey)} onChanged={reload} />
+            ))}
           {/* 2.15 (FR-350): my ride's thread with its driver, from the moment one took it (not only once it is live) */}
           {a.rides
             .filter((r) => r.mine && r.driver)

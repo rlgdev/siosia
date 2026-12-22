@@ -675,20 +675,23 @@ describe("lists reload on a change, not on every heartbeat (C14)", () => {
   });
 });
 
-describe("a notification tapped while online on D1 (C11)", () => {
-  it("asks first, goes offline and opens what was tapped", async () => {
+describe("an online driver and Ride (2.25, FR-419, V156)", () => {
+  it("a link opens its screen with nothing asked; only Ride asks to go offline, then opens", async () => {
     let online = true;
     const setOnline = vi.fn(async (on: boolean) => {
       online = on;
     });
     const myState = async () => ({ ...MY, serverNow: Date.now(), driverOnline: online });
     const { store } = setup("en", <LeaveDriveConfirm />, { setOnline, myState }, { my: MY, uid: "u", screen: "drive", mode: "drive" });
-    expect(screen.queryByRole("alertdialog")).toBeNull();
     act(() => store.openFromUrl("./?open=planned"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(store.get().screen).toBe("planned");
+    expect(setOnline).not.toHaveBeenCalled();
+    act(() => store.go("ride"));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveTextContent("You're online as a driver. Go offline and leave?");
     await userEvent.click(within(dialog).getByRole("button", { name: "Go offline" }));
-    await waitFor(() => expect(store.get().screen).toBe("planned"));
+    await waitFor(() => expect(store.get().screen).toBe("ride"));
     expect(setOnline).toHaveBeenCalledWith(false);
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });

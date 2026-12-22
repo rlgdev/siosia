@@ -47,8 +47,11 @@ it for you. *Merge another account here* (☰ → *Account*) joins an account yo
   today 14:00*) and counts requests waiting for your answer.
 - **History** — what's over, newest first; drivers see today's and this month's earnings on top.
 
-During a ride, or while you're online as a driver, Siosia opens straight on that screen; leaving
-the driving screen while online asks to go offline first.
+During a ride, or while you're online as a driver, Siosia opens straight on that screen. A driver
+may leave it at any time (2.25): ← opens the start screen, and *Siosia*, *Planned*, *History* and
+*Messages* all work while you stay online. A bar at the top says *Online*, or what your ride is
+doing and with whom — tap it to go back to the driving screen. A new request still shows on top of
+any screen. Only ordering a ride for yourself needs going offline first.
 
 ## Riding
 
@@ -72,6 +75,15 @@ the driving screen while online asks to go offline first.
 
 Cancel any time before the trip starts (☰ isn't needed — *Cancel ride* on the screen). Cancelling
 after the driver has arrived counts as a late cancellation (no fee).
+
+**Another pickup time** (2.25). While a ride has a driver and has not started, tap **Change pickup
+time** (on the ride screen, on the booking in *Planned*, or on the appointment) and pick 1–15
+minutes later on the slider — the new time shows while you slide. **Ask {driver}** sends it; nothing
+changes until the driver accepts, and you can **Take back** the ask meanwhile. For a ride ordered for
+now the minutes count from the expected arrival. A booking no driver took yet changes at once. Your
+driver may ask too, up to 15 minutes earlier or later: a card appears on any screen — **Accept**,
+**Decline**, or on the ride **Propose another time**. You can ask again for up to 15 minutes from the
+time then agreed.
 
 **You are told when the ride changes** (2.18) — even with the phone locked: your driver gave up or
 went silent and Siosia offers the ride to other drivers (the fare stays), your driver marked a
@@ -121,6 +133,13 @@ it on that phone.
 
 Need to cancel? *Cancel* → choose a reason; the rider is automatically offered to another driver.
 **Rider no-show** becomes available 5 minutes after *I've arrived*.
+
+**Another pickup time** (2.25). A rider may ask for a later pickup: you get a notification and a card
+on whatever screen you are on, with the old and the new time — **Accept** or **Decline** (the ×
+hides the card; the ask stays in the ride). Nothing changes until you accept; the no-show wait then
+counts from the new time. You may ask too: **Change pickup time** on the ride or the taken booking,
+from 15 minutes earlier to 15 later, and the rider answers. A time that would run into another ride
+or appointment of yours is refused.
 
 You get a notification (2.18) when the rider cancels — no need to drive to the pickup — when a ride
 is taken from you after 15 minutes without a sign from your phone, and when the rider ends a trip you
@@ -582,8 +601,12 @@ aplikacja* → *Pokaż kod dla aplikacji*) i wpisz go tutaj. *Wyloguj* wylogowuj
 - **Historia** — to, co się skończyło, od najnowszych; kierowcy widzą na górze zarobki z dziś i z
   miesiąca.
 
-W trakcie kursu albo gdy jesteś kierowcą online, Siosia otwiera się od razu na tym ekranie;
-wyjście z ekranu kierowcy online najpierw pyta o przejście offline.
+W trakcie kursu albo gdy jesteś kierowcą online, Siosia otwiera się od razu na tym ekranie. Kierowca
+może z niego wyjść w każdej chwili (2.25): ← otwiera ekran startowy, a *Siosia*, *Zaplanowane*,
+*Historia* i *Wiadomości* działają, gdy nadal jesteś online. Pasek u góry pokazuje *Online* albo co
+się dzieje z Twoim kursem i z kim — stuknij go, aby wrócić na ekran kierowcy. Nowe zamówienie i tak
+pokazuje się na wierzchu każdego ekranu. Tylko zamówienie przejazdu dla siebie wymaga najpierw
+przejścia offline.
 
 ## Jadę (pasażer)
 
@@ -608,6 +631,16 @@ wyjście z ekranu kierowcy online najpierw pyta o przejście offline.
 
 Anulować możesz do rozpoczęcia kursu (*Anuluj kurs*). Anulowanie po przyjeździe kierowcy liczy się
 jako późne (bez opłat).
+
+**Inna godzina odbioru** (2.25). Gdy kurs ma kierowcę i jeszcze się nie zaczął, dotknij **Zmień
+godzinę odbioru** (na ekranie kursu, przy rezerwacji w *Zaplanowanych* albo na terminie) i wybierz
+suwakiem od 1 do 15 minut później — nową godzinę widać podczas przesuwania. **Zapytaj:
+{kierowca}** wysyła prośbę; nic się nie zmienia, dopóki kierowca jej nie przyjmie, a w tym czasie
+możesz ją cofnąć (**Cofnij prośbę**). Przy kursie zamówionym na teraz minuty liczą się od
+przewidywanego przyjazdu. Rezerwacja, której nikt jeszcze nie wziął, zmienia się od razu. Kierowca
+też może poprosić, do 15 minut wcześniej lub później: na każdym ekranie pojawia się karta —
+**Akceptuję**, **Odrzuć**, a w kursie **Zaproponuj inną godzinę**. Kolejna prośba to znów do 15
+minut od godziny wtedy ustalonej.
 
 **Dostajesz wiadomość, gdy kurs się zmienia** (2.18) — także przy zablokowanym telefonie: kierowca
 zrezygnował albo zamilkł i Siosia proponuje kurs innym kierowcom (cena bez zmian), kierowca
@@ -658,6 +691,13 @@ potwierdzenie zastępuje go na tym telefonie.
 
 Musisz anulować? *Anuluj* → wybierz powód; kurs automatycznie trafia do innego kierowcy.
 **Pasażer się nie pojawił** jest dostępne 5 minut po *Jestem na miejscu*.
+
+**Inna godzina odbioru** (2.25). Pasażer może poprosić o późniejszy odbiór: dostajesz powiadomienie
+i kartę na ekranie, na którym akurat jesteś, ze starą i nową godziną — **Akceptuję** lub **Odrzuć**
+(× chowa kartę; prośba zostaje w kursie). Nic się nie zmienia, dopóki nie zaakceptujesz; czas na
+*Nie przyszedł* liczy się wtedy od nowej godziny. Możesz też sam(a) poprosić: **Zmień godzinę
+odbioru** w kursie albo przy wziętej rezerwacji, od 15 minut wcześniej do 15 później, a pasażer
+odpowiada. Godzina, która zderzyłaby się z Twoim innym kursem lub terminem, jest odrzucana.
 
 Dostajesz powiadomienie (2.18), gdy pasażer anuluje — nie musisz jechać do odbioru — gdy kurs trafia
 do innych kierowców po 15 minutach bez znaku od Twojego telefonu i gdy pasażer kończy kurs, którego

@@ -11,7 +11,9 @@ import { DEFAULT_CONFIG } from "../../src/core/defaults";
 import { ServerError, type Lang, type MyState, type OfferView, type RideView } from "../../src/core/types";
 import { I18nProvider, translator } from "../../src/i18n";
 import { AfterRide } from "../../src/screens/AfterRide";
+import { DriverLayer } from "../../src/components/DriverLayer";
 import { DriverApp, driverLostNotice } from "../../src/screens/driver/DriverApp";
+import { DriverRuntimeProvider } from "../../src/state/driverRuntime";
 import { RiderActive } from "../../src/screens/rider/RiderActive";
 import type { GeoFix } from "../../src/services/geolocation";
 import { fixAge, seenAtOf, sharingFor, STALE_FIX_MS, useRiderRuntime, type RiderRuntime } from "../../src/state/runtime";
@@ -41,6 +43,18 @@ function mount(lang: Lang, ui: ReactNode, opts: { backend?: Partial<Backend>; de
     </StoreContext.Provider>
   );
   return { store, view };
+}
+
+/** D1 as the app runs it (2.25): on Drive, under the driver's runtime, with the card that lives above it. */
+function mountDrive(opts: Parameters<typeof mount>[2] = {}) {
+  return mount(
+    "en",
+    <DriverRuntimeProvider>
+      <DriverApp />
+      <DriverLayer />
+    </DriverRuntimeProvider>,
+    { ...opts, extra: { screen: "drive", ...opts?.extra } }
+  );
 }
 
 const ride = (over: Partial<RideView> = {}): RideView => ({
@@ -191,7 +205,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
 
   it("offers Stop notifications while offline with standby on, which ends it (no going online first)", async () => {
     const setOnline = vi.fn(async () => {});
-    const { store } = mount("en", <DriverApp />, { backend: backend({ setOnline }), extra: { vehicle, my: my({ standby: true }) } });
+    const { store } = mountDrive({ backend: backend({ setOnline }), extra: { vehicle, my: my({ standby: true }) } });
     // the standby resume may try to go online (no location here) — the row stays
     const row = await screen.findByTestId("standby-row");
     expect(row).toHaveTextContent("New-request notifications are still on");
@@ -202,7 +216,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
   });
 
   it("no Stop notifications without standby, or while online", async () => {
-    mount("en", <DriverApp />, { backend: backend(), extra: { vehicle, my: my({}) } });
+    mountDrive({ backend: backend(), extra: { vehicle, my: my({}) } });
     expect(screen.queryByTestId("standby-row")).toBeNull();
   });
 
@@ -218,7 +232,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
     };
     try {
       const setOnline = vi.fn(async () => {});
-      const own = mount("en", <DriverApp />, { backend: backend({ setOnline }), extra: { vehicle, my: my({ standby: true }) } });
+      const own = mountDrive({ backend: backend({ setOnline }), extra: { vehicle, my: my({ standby: true }) } });
       await waitFor(() => expect(answer).not.toBeNull());
       expect(screen.queryByTestId("standby-row")).toBeNull(); // resuming: nothing to stop meanwhile
       await act(async () => answer!({ coords: { latitude: 52.2, longitude: 21, accuracy: 5, heading: null, speed: null }, timestamp: Date.now() } as unknown as GeolocationPosition));
@@ -227,7 +241,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
 
       answer = null;
       const setOnline2 = vi.fn(async () => {});
-      mount("en", <DriverApp />, { backend: backend({ setOnline: setOnline2 }), extra: { vehicle, my: my({ standby: true, standbyBooked: true }) } });
+      mountDrive({ backend: backend({ setOnline: setOnline2 }), extra: { vehicle, my: my({ standby: true, standbyBooked: true }) } });
       expect(await screen.findByTestId("standby-row")).toBeInTheDocument();
       await new Promise((r) => setTimeout(r, 50));
       expect(answer).toBeNull(); // no location asked, no going online
@@ -247,7 +261,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
       throw new ServerError("illegal_transition");
     });
     const channel = { close: () => {}, sendSharingStop: () => {}, sendRiderPos: () => {}, sendDriverPos: () => {} };
-    mount("en", <DriverApp />, {
+    mountDrive({
       backend: backend({
         advance,
         openRide: () => channel as unknown as RideChannel,
@@ -272,7 +286,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
       throw new ServerError("illegal_transition");
     });
     const channel = { close: () => {}, sendSharingStop: () => {}, sendRiderPos: () => {}, sendDriverPos: () => {} };
-    const { store } = mount("en", <DriverApp />, {
+    const { store } = mountDrive({
       backend: backend({
         advance,
         openRide: () => channel as unknown as RideChannel,
@@ -301,7 +315,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
       throw new ServerError("illegal_transition");
     });
     const channel = { close: () => {}, sendSharingStop: () => {}, sendRiderPos: () => {}, sendDriverPos: () => {} };
-    mount("en", <DriverApp />, {
+    mountDrive({
       backend: backend({
         advance,
         openRide: () => channel as unknown as RideChannel,
@@ -323,9 +337,9 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
       return "ok" as const;
     });
     const channel = { close: () => {}, sendSharingStop: () => {}, sendRiderPos: () => {}, sendDriverPos: () => {} };
-    const { store } = mount("en", <DriverApp />, {
+    const { store } = mountDrive({
       backend: backend({ decideOffer, openRide: () => channel as unknown as RideChannel, heartbeat: async () => current, myState: async () => current }),
-      extra: { vehicle, screen: "drive", my: current }
+      extra: { vehicle, my: current }
     });
     await screen.findByTestId("offer-card");
     act(() => store.openPanel("history"));
@@ -339,7 +353,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
   it("a new offer leaves the open panels as they are; the card takes the focus", async () => {
     const offer = { id: "o2", rideId: "r8", status: "offered", offeredAt: Date.now(), driverDistanceKm: 1, pickup: { lat: 52.2, lng: 21, label: "Centrum" }, dropoff: { lat: 52.25, lng: 21.05, label: "Praga" }, estKm: 5, estMin: 12, fare: 20, currency: "PLN", fareIsEstimate: false, rider: { nickname: "Ola", rating: { mean: null, count: 0 } } } as OfferView;
     let current = my({ driverOnline: true });
-    const { store } = mount("en", <DriverApp />, { backend: backend({ heartbeat: async () => current, myState: async () => current }), extra: { vehicle, screen: "drive", my: current } });
+    const { store } = mountDrive({ backend: backend({ heartbeat: async () => current, myState: async () => current }), extra: { vehicle, my: current } });
     await act(async () => new Promise((r) => setTimeout(r, 50))); // the going-online beat answered
     act(() => store.openPanel("history"));
     current = my({ driverOnline: true, offer });
@@ -366,7 +380,7 @@ describe("D1 (RIDE-5, RIDE-4)", () => {
       fareIsEstimate: false,
       rider: { nickname: "Ola", rating: { mean: null, count: 0 } }
     } as OfferView;
-    const { store } = mount("en", <DriverApp />, { backend: backend({ decideOffer: vi.fn(async () => "ok" as const), heartbeat: async () => my({ driverOnline: true, offer }) }), extra: { vehicle, my: my({ driverOnline: true, offer }) } });
+    const { store } = mountDrive({ backend: backend({ decideOffer: vi.fn(async () => "ok" as const), heartbeat: async () => my({ driverOnline: true, offer }) }), extra: { vehicle, my: my({ driverOnline: true, offer }) } });
     const card = await screen.findByTestId("offer-card");
     expect(card.parentElement).toBe(document.body); // not inside the screen's own layer, under every panel
     expect(card.closest(".screen")).toBeNull();

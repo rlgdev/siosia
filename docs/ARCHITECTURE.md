@@ -710,3 +710,25 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   estimate then no longer moves it (V97). The sheet cannot know the provider is busy, so for a later
   end it may preview a change the server does not make.
 - Feature `comingEnd` (V89). Release: `push-dispatch` (its new words fire only on `ended`), then the SQL, then the app.
+
+## 2.25: the driver roams, and a pickup time by agreement
+
+- Driver runtime at app level (FR-419, V156): `DriverRuntimeProvider` (`src/state/driverRuntime.tsx`)
+  mounts `useDriverRuntime` once for a member with a car, whatever the screen, so heartbeat, presence,
+  ride channel, GPS and wake lock do not restart on navigation. `DriverLayer` (offer card, "the ride
+  ended" word) and `DriveBar` (in the sharing banner's container) reach every screen.
+- Held vs launch pin: `held()` pins only a rider's active ride. A driver's ride, offer or online state
+  holds nothing; launch still lands on Drive, and a new ride pulls there once per ride id.
+- `rides.time_ask` (jsonb `{id, to, from, by, driver, at}`, at most one per ride). Live rule
+  (`timeAskLive` / `siosia_time_live`): status scheduled, accepted or arrived, same driver, `from`
+  still the ride's time, `to` ahead. Every reader and answer goes through it, so cancel, redispatch,
+  release, appointment changes and heading home need no edit.
+- RPCs `siosia_ask_ride_time(p_ride, p_to)` and `siosia_answer_ride_time(p_ride, p_ask, p_answer)`
+  (accept, decline, withdraw). Bounds: `src/core/rideTime.ts` (`timeBounds`), used by engine and
+  slider. Views: `RideView.timeAsk`, `AttachedRide.timeAsk` / `canAskTime`, `MyState.timeAsk` (the
+  global card).
+- Push kinds `ride_time_asked`, `ride_time_accepted`, `ride_time_declined`, event time `to`.
+- App: `src/components/RideTime.tsx` (box in a ride's card, slider sheet, global card, and the
+  answer toast for the asker where the backend has no in-app push). Feature `rideTime` (V89).
+  Release order: Edge Functions, then the SQL, then the app.
+

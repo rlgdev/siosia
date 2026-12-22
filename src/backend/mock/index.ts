@@ -159,6 +159,12 @@ export class MockBackend implements Backend {
   async releaseBooking(rideId: string) {
     await this.call((e) => e.releaseBooking(this.uid, rideId));
   }
+  askRideTime(rideId: string, to: number) {
+    return this.call((e) => e.askRideTime(this.uid, rideId, to));
+  }
+  answerRideTime(rideId: string, askId: string, answer: "accept" | "decline" | "withdraw") {
+    return this.call((e) => e.answerRideTime(this.uid, rideId, askId, answer));
+  }
   createTransfer() {
     return this.call((e) => e.createTransfer(this.uid));
   }

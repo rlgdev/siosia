@@ -40,6 +40,8 @@ class Robot {
   private lastBeat = 0;
   private lastRepair = 0;
   private deciding: string | null = null;
+  /** 2.25: the rider's time ask being answered. */
+  private timing: string | null = null;
   private waitUntil = 0;
   private tripKm = 0;
   private finishing = false;
@@ -112,6 +114,7 @@ class Robot {
     this.busy = true;
     try {
       await this.beat();
+      this.handleTimeAsk();
       const ride = this.my?.ride && this.my.ride.role === "driver" ? this.my.ride : null;
       if (!ride) {
         this.closeChannel();
@@ -158,6 +161,18 @@ class Robot {
       }
       await this.beat(true);
     }, delay);
+  }
+
+  /** 2.25 (FR-420): a rider's ask for a later pickup is accepted after a couple of seconds. */
+  private handleTimeAsk(): void {
+    const ride = this.my?.timeAsk;
+    const ask = ride?.timeAsk;
+    if (!ride || !ask || ride.role !== "driver" || this.timing === ask.id) return;
+    this.timing = ask.id;
+    setTimeout(async () => {
+      await this.api.answerRideTime(ride.id, ask.id, "accept").catch(() => {});
+      await this.beat(true);
+    }, 2000);
   }
 
   /** Slow random walk while idle, steering back home when it wandered off. */

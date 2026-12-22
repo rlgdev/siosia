@@ -5,6 +5,7 @@
 // 2.15 (FR-351): with the Messages list (feature "chats") the unread messages are their own line
 // opening Messages — no longer a badge inside Planned, which lists none of the ended rooms; the
 // Messages icon sits next to the bell; "Turn on notifications" is offered here too (FR-357).
+// 2.25 (FR-419, V156): an online or driving driver comes here too; the drive bar above leads back.
 
 import { AppHint, PushPrompt } from "../components/AppInstall";
 import { MessagesButton } from "../components/MessagesButton";

@@ -1,6 +1,7 @@
 // D2 Offer card (FR-022): rider, distance and ETA from the driver's current position to the pickup,
 // trip, fare, a 20 s countdown on the SERVER clock, Accept / Decline.
 
+import { BookedFor } from "../../components/BookedFor";
 import { Icon } from "../../components/Icon";
 import { ProfileIcon } from "../../components/ProfileIcon";
 import { useEffect, useRef, useState } from "react";
@@ -74,6 +75,7 @@ export function OfferCard({ offer, queued, offerS, from, busy, onAccept, onDecli
         <ProfileIcon icon={offer.rider.icon} size="sm" paint={offer.rider.paint} /> <strong>{offer.rider.nickname}</strong> <RatingBadge rating={offer.rider.rating} />
       </p>
       <p className="offer-pickup">{t("offer.toPickup", { km: fmtKm(km), min: fmtMin(min) })}</p>
+      {offer.scheduledFor ? <BookedFor at={offer.scheduledFor} /> : null}
       <p className="muted">{t("offer.trip", { km: fmtKm(offer.estKm), min: fmtMin(offer.estMin) })}</p>
       <div className="trip-line">
         <span>{offer.pickup.label}</span>

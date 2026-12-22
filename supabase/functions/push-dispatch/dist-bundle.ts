@@ -155,7 +155,11 @@ var TEXTS = {
     ride_searching: ["Looking for another driver", "{driverwho} can't take your ride from {pickup}, so we offer it to other drivers. The fare stays."],
     ride_expired: ["No driver found", "Nobody took your ride from {pickup}{bookedfor}. Ask again if you still need it."],
     ride_taken_away: ["Ride no longer yours", "The ride from {pickup} went to other drivers."],
-    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."]
+    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."],
+    // 2.25 (FR-420, FR-421): the earlier / no-old-time words come from TIME_TEXTS below.
+    ride_time_asked: ["{who} asks for a later pickup", "{oldwhen} \u2192 {newtime}, from {pickup}. Accept or decline."],
+    ride_time_accepted: ["{who} accepted the new pickup time", "Pickup at {pickup} is now {newwhen}."],
+    ride_time_declined: ["{who} declined the new pickup time", "Pickup at {pickup} stays {oldwhen}."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} \u2192 {dropoff}. We\u017A j\u0105 w Siosi \u2192 Rezerwacje."],
@@ -212,7 +216,10 @@ var TEXTS = {
     ride_searching: ["Szukamy innego kierowcy", "{driverwho} nie mo\u017Ce wzi\u0105\u0107 Twojego kursu z {pickup}, wi\u0119c proponujemy go innym kierowcom. Cena bez zmian."],
     ride_expired: ["Nie znaleziono kierowcy", "Nikt nie wzi\u0105\u0142 Twojego kursu z {pickup}{bookedfor}. Zam\xF3w ponownie, je\u015Bli nadal go potrzebujesz."],
     ride_taken_away: ["Kurs nie jest ju\u017C Tw\xF3j", "Kurs z {pickup} trafi\u0142 do innych kierowc\xF3w."],
-    ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."]
+    ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."],
+    ride_time_asked: ["{who} prosi o p\xF3\u017Aniejszy odbi\xF3r", "{oldwhen} \u2192 {newtime}, z {pickup}. Zaakceptuj lub odrzu\u0107."],
+    ride_time_accepted: ["{who} akceptuje now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} teraz: {newwhen}."],
+    ride_time_declined: ["{who} odrzuca now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} bez zmian: {oldwhen}."]
   }
 };
 var RIDE_TEXTS = {
@@ -264,6 +271,9 @@ function pushMaxAgeMin(kind) {
       return 15;
     case "ride_cancelled":
     case "ride_expired":
+    case "ride_time_asked":
+    case "ride_time_accepted":
+    case "ride_time_declined":
       return 60;
     case "chat_message":
     case "reaction":
@@ -275,6 +285,11 @@ function pushMaxAgeMin(kind) {
 }
 function pushEventKey(kind) {
   switch (kind) {
+    case "ride_time_asked":
+    case "ride_time_accepted":
+    case "ride_time_declined":
+      return "to";
+    // 2.25: nothing to say about a new time that has passed
     case "appt_reminder":
     case "booking_new":
     case "booking_taken":
@@ -347,6 +362,18 @@ var ENDED_TEXTS = {
   pl: {
     provider: ["{client} wraca do domu", "Na miejscu ok. {eta}. {service} ko\u0144czy si\u0119 teraz o {endtime}.{ridehome}"],
     client: ["{service} ko\u0144czy si\u0119 teraz o {endtime}", "{provider} ju\u017C wie: {client} b\u0119dzie na miejscu ok. {eta}.{ridehome}"]
+  }
+};
+var TIME_TEXTS = {
+  en: {
+    "ride_time_asked.earlier": ["{who} asks for an earlier pickup", "{oldwhen} \u2192 {newtime}, from {pickup}. Accept or decline."],
+    "ride_time_asked.now": ["{who} proposes a pickup time", "Pickup at {newtime}, from {pickup}. Accept or decline."],
+    "ride_time_declined.now": ["{who} declined the new pickup time", "The ride from {pickup} goes on as before."]
+  },
+  pl: {
+    "ride_time_asked.earlier": ["{who} prosi o wcze\u015Bniejszy odbi\xF3r", "{oldwhen} \u2192 {newtime}, z {pickup}. Zaakceptuj lub odrzu\u0107."],
+    "ride_time_asked.now": ["{who} proponuje godzin\u0119 odbioru", "Odbi\xF3r o {newtime}, z {pickup}. Zaakceptuj lub odrzu\u0107."],
+    "ride_time_declined.now": ["{who} odrzuca now\u0105 godzin\u0119 odbioru", "Kurs z {pickup} bez zmian."]
   }
 };
 var DROPPED_TEXTS = {
@@ -430,7 +457,11 @@ function pushText(kind, params, lang, tz, id) {
   const l = lang === "pl" ? "pl" : "en";
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || !params.provider && params.role !== "provider");
   const rideNews = RIDE_NEWS.includes(kind);
-  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : void 0) ?? (kind === "client_coming" && params.ended ? ENDED_TEXTS[l][params.role === "client" ? "client" : "provider"] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? (rideNews ? RIDE_TEXTS[l][`${kind}.${params.reason ?? ""}`] ?? RIDE_TEXTS[l][`${kind}.${params.by ?? ""}`] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+  const timeAsk = kind.startsWith("ride_time_");
+  const newMs = toMs(params.to);
+  const oldMs = toMs(params.from);
+  const timeVariant = !timeAsk ? "" : oldMs === null ? "now" : newMs !== null && newMs < oldMs ? "earlier" : "";
+  const [title, body] = (timeVariant ? TIME_TEXTS[l][`${kind}.${timeVariant}`] : void 0) ?? (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : void 0) ?? (kind === "client_coming" && params.ended ? ENDED_TEXTS[l][params.role === "client" ? "client" : "provider"] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? (rideNews ? RIDE_TEXTS[l][`${kind}.${params.reason ?? ""}`] ?? RIDE_TEXTS[l][`${kind}.${params.by ?? ""}`] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
   const ms = toMs(params.at);
   const series = !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
   const status = params.status === "waiting" && open ? "open" : params.status;
@@ -467,6 +498,10 @@ function pushText(kind, params, lang, tz, id) {
     ridehome: toMs(params.time) === null ? "" : l === "pl" ? ` Przejazd powrotny teraz o ${fmt(toMs(params.time), l, tz, false)}.` : ` The ride home is now at ${fmt(toMs(params.time), l, tz, false)}.`,
     kids: kids ? WITH_KIDS[l](kids) : "",
     when: fmt(ms, l, tz, true),
+    // 2.25: a booking still ahead names its day
+    newtime: fmt(newMs, l, tz, false),
+    newwhen: fmt(newMs, l, tz, !!params.booked),
+    oldwhen: fmt(oldMs, l, tz, !!params.booked),
     time: fmt(toMs(params.time) ?? ms, l, tz, false),
     pickup: params.pickup ?? "",
     dropoff: params.dropoff ?? "",
@@ -510,7 +545,7 @@ function pushText(kind, params, lang, tz, id) {
   const fill = (s) => tidy(
     s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "").replace(/\s+/g, " ").trim()
   );
-  const tag = kind === "chat_message" ? `chat:${params.room ?? id ?? ""}` : kind === "session_update" ? `update:${id ?? ""}` : kind === "client_coming" ? `coming:${id ?? ""}` : kind === "appt_summary" ? `summary:${id ?? ""}` : kind === "weekly_report" ? `report:${params.week ?? ""}` : kind === "appt_tip" || kind === "ride_tip" ? `tip:${id ?? ""}` : kind.startsWith("appt_change_") ? `change:${id ?? ""}` : kind === "reaction" ? `reaction:${params.messageId ?? params.updateId ?? id ?? ""}` : rideNews ? `ride:${id ?? ""}` : kind.startsWith("family_") ? "family" : kind.startsWith("contract_") ? "contract" : `${kind}:${id ?? ""}`;
+  const tag = timeAsk ? `time:${id ?? ""}` : kind === "chat_message" ? `chat:${params.room ?? id ?? ""}` : kind === "session_update" ? `update:${id ?? ""}` : kind === "client_coming" ? `coming:${id ?? ""}` : kind === "appt_summary" ? `summary:${id ?? ""}` : kind === "weekly_report" ? `report:${params.week ?? ""}` : kind === "appt_tip" || kind === "ride_tip" ? `tip:${id ?? ""}` : kind.startsWith("appt_change_") ? `change:${id ?? ""}` : kind === "reaction" ? `reaction:${params.messageId ?? params.updateId ?? id ?? ""}` : rideNews ? `ride:${id ?? ""}` : kind.startsWith("family_") ? "family" : kind.startsWith("contract_") ? "contract" : `${kind}:${id ?? ""}`;
   return { title: fill(title), body: fill(body), tag };
 }
 function pushUrl(kind, params, appointmentId, rideId) {
@@ -525,6 +560,7 @@ function pushUrl(kind, params, appointmentId, rideId) {
   if (kind.startsWith("pay_")) return params?.party ? `./?open=report&settle=${encodeURIComponent(params.party)}` : "./?open=report";
   if (kind.startsWith("appt_change_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   if (kind === "booking_moved") return "./?open=planned";
+  if (kind.startsWith("ride_time_")) return params?.booked ? "./?open=planned" : "./";
   if (kind === "sign_in") return "./?open=account";
   if (kind === "reaction") return params?.room ? `./?chat=${params.room}` : appointmentId ? `./?appointment=${appointmentId}` : "./";
   if (kind.startsWith("appt_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";

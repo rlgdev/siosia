@@ -163,7 +163,9 @@ describe("heading home ends the childcare (FR-418)", () => {
     expect(await coming("client", a.id, 100)).toMatchObject({ durationMin: 300, bookedMin: null });
     expect(await told()).toEqual(["siosia:-"]);
     expect(ms((await ride(a.id)).scheduled_for)).toBe(was);
-    const short = await coming("client", a.id, 10);
+    // 15, not 10: with 10 the ride home (end + 10) can fall within booking_open_min (20) and be handed to
+    // drivers by the next call's sweep, after which it no longer moves (V97) — depending on the clock.
+    const short = await coming("client", a.id, 15);
     await clearOutbox();
     const later = await coming("client", a.id, 40);
     expect(Number(later.durationMin)).toBeGreaterThan(Number(short.durationMin));

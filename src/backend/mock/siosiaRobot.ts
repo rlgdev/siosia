@@ -107,6 +107,18 @@ export class RobotSiosia {
           await this.api.answerChange(a.id, "accept", a.change.id).catch(() => {});
         }
       }
+      // 2.25 (FR-421): a driver's ask to move the pickup of a ride she booked is accepted after a moment.
+      const moved = (await this.api.myState()).timeAsk;
+      if (moved?.timeAsk && moved.role === "rider") {
+        const key = `time:${moved.timeAsk.id}`;
+        listed.add(key);
+        const first = this.seen.get(key) ?? now;
+        this.seen.set(key, first);
+        if (now - first >= THINK_MS) {
+          this.seen.delete(key);
+          await this.api.answerRideTime(moved.id, moved.timeAsk.id, "accept").catch(() => {});
+        }
+      }
       // 2.6 (FR-261): a contract proposed to her is accepted after a moment.
       for (const c of await this.api.contracts()) {
         if (!c.canAnswer) continue;

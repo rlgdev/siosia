@@ -84,7 +84,11 @@ export type PushKind =
   | "ride_searching"
   | "ride_expired"
   | "ride_taken_away"
-  | "ride_ended";
+  | "ride_ended"
+  // 2.25 (FR-420–422): a new pickup time asked (to the other side), accepted or declined (to the asker)
+  | "ride_time_asked"
+  | "ride_time_accepted"
+  | "ride_time_declined";
 
 /** Moments are ms or ISO timestamps (as Postgres sends them). */
 type Moment = number | string | null;
@@ -160,8 +164,11 @@ export interface PushParams {
   accepted?: number;
   declined?: Moment[];
   who?: string;
-  /** "All remaining": from this date, this many. */
+  /** "All remaining": from this date, this many. 2.25: the pickup time before a new one (null = a ride for now). */
   from?: Moment;
+  /** 2.25 (FR-420): the pickup time asked for, and whether the ride is still a booking in Planned. */
+  to?: Moment;
+  booked?: boolean;
   left?: number;
   leg?: string;
   /** Pickup time of an attached ride. */
@@ -377,7 +384,11 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     ride_searching: ["Looking for another driver", "{driverwho} can't take your ride from {pickup}, so we offer it to other drivers. The fare stays."],
     ride_expired: ["No driver found", "Nobody took your ride from {pickup}{bookedfor}. Ask again if you still need it."],
     ride_taken_away: ["Ride no longer yours", "The ride from {pickup} went to other drivers."],
-    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."]
+    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."],
+    // 2.25 (FR-420, FR-421): the earlier / no-old-time words come from TIME_TEXTS below.
+    ride_time_asked: ["{who} asks for a later pickup", "{oldwhen} → {newtime}, from {pickup}. Accept or decline."],
+    ride_time_accepted: ["{who} accepted the new pickup time", "Pickup at {pickup} is now {newwhen}."],
+    ride_time_declined: ["{who} declined the new pickup time", "Pickup at {pickup} stays {oldwhen}."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} → {dropoff}. Weź ją w Siosi → Rezerwacje."],
@@ -434,7 +445,10 @@ const TEXTS: Record<Lang, Record<PushKind, [string, string]>> = {
     ride_searching: ["Szukamy innego kierowcy", "{driverwho} nie może wziąć Twojego kursu z {pickup}, więc proponujemy go innym kierowcom. Cena bez zmian."],
     ride_expired: ["Nie znaleziono kierowcy", "Nikt nie wziął Twojego kursu z {pickup}{bookedfor}. Zamów ponownie, jeśli nadal go potrzebujesz."],
     ride_taken_away: ["Kurs nie jest już Twój", "Kurs z {pickup} trafił do innych kierowców."],
-    ride_ended: ["Kurs zakończony", "Przejazd do {dropoff} jest oznaczony jako zakończony. Zobacz rachunek."]
+    ride_ended: ["Kurs zakończony", "Przejazd do {dropoff} jest oznaczony jako zakończony. Zobacz rachunek."],
+    ride_time_asked: ["{who} prosi o późniejszy odbiór", "{oldwhen} → {newtime}, z {pickup}. Zaakceptuj lub odrzuć."],
+    ride_time_accepted: ["{who} akceptuje nową godzinę odbioru", "Odbiór z {pickup} teraz: {newwhen}."],
+    ride_time_declined: ["{who} odrzuca nową godzinę odbioru", "Odbiór z {pickup} bez zmian: {oldwhen}."]
   }
 };
 
@@ -500,6 +514,9 @@ export function pushMaxAgeMin(kind: PushKind | string): number {
       return 15;
     case "ride_cancelled":
     case "ride_expired":
+    case "ride_time_asked":
+    case "ride_time_accepted":
+    case "ride_time_declined":
       return 60;
     case "chat_message":
     case "reaction":
@@ -518,8 +535,12 @@ export function pushMaxAgeMin(kind: PushKind | string): number {
  * whose driver is still busy) while it is still looked for, so "needs a driver" stays true; its
  * maximum age covers it. siosia_push_event_key is the SQL twin.
  */
-export function pushEventKey(kind: PushKind | string): "at" | null {
+export function pushEventKey(kind: PushKind | string): "at" | "to" | null {
   switch (kind) {
+    case "ride_time_asked":
+    case "ride_time_accepted":
+    case "ride_time_declined":
+      return "to"; // 2.25: nothing to say about a new time that has passed
     case "appt_reminder":
     case "booking_new":
     case "booking_taken":
@@ -617,6 +638,20 @@ const ENDED_TEXTS: Record<Lang, Record<"provider" | "client", [string, string]>>
   pl: {
     provider: ["{client} wraca do domu", "Na miejscu ok. {eta}. {service} kończy się teraz o {endtime}.{ridehome}"],
     client: ["{service} kończy się teraz o {endtime}", "{provider} już wie: {client} będzie na miejscu ok. {eta}.{ridehome}"]
+  }
+};
+
+/** 2.25 (V158): an earlier time asked, and a ride for now, which had no agreed time (keys as used in pushText). */
+const TIME_TEXTS: Record<Lang, Record<string, [string, string]>> = {
+  en: {
+    "ride_time_asked.earlier": ["{who} asks for an earlier pickup", "{oldwhen} → {newtime}, from {pickup}. Accept or decline."],
+    "ride_time_asked.now": ["{who} proposes a pickup time", "Pickup at {newtime}, from {pickup}. Accept or decline."],
+    "ride_time_declined.now": ["{who} declined the new pickup time", "The ride from {pickup} goes on as before."]
+  },
+  pl: {
+    "ride_time_asked.earlier": ["{who} prosi o wcześniejszy odbiór", "{oldwhen} → {newtime}, z {pickup}. Zaakceptuj lub odrzuć."],
+    "ride_time_asked.now": ["{who} proponuje godzinę odbioru", "Odbiór o {newtime}, z {pickup}. Zaakceptuj lub odrzuć."],
+    "ride_time_declined.now": ["{who} odrzuca nową godzinę odbioru", "Kurs z {pickup} bez zmian."]
   }
 };
 
@@ -732,7 +767,12 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
   // "No answer from " or "With  · " (V37).
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || (!params.provider && params.role !== "provider"));
   const rideNews = RIDE_NEWS.includes(kind);
+  const timeAsk = kind.startsWith("ride_time_");
+  const newMs = toMs(params.to);
+  const oldMs = toMs(params.from);
+  const timeVariant = !timeAsk ? "" : oldMs === null ? "now" : newMs !== null && newMs < oldMs ? "earlier" : "";
   const [title, body] =
+    (timeVariant ? TIME_TEXTS[l][`${kind}.${timeVariant}`] : undefined) ??
     (open ? OPEN_TEXTS[l][kind] : undefined) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : undefined) ??
     (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : undefined) ??
     (kind === "client_coming" && params.ended ? ENDED_TEXTS[l][params.role === "client" ? "client" : "provider"] : undefined) ??
@@ -791,6 +831,10 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     ridehome: toMs(params.time) === null ? "" : l === "pl" ? ` Przejazd powrotny teraz o ${fmt(toMs(params.time), l, tz, false)}.` : ` The ride home is now at ${fmt(toMs(params.time), l, tz, false)}.`,
     kids: kids ? WITH_KIDS[l](kids) : "",
     when: fmt(ms, l, tz, true),
+    // 2.25: a booking still ahead names its day
+    newtime: fmt(newMs, l, tz, false),
+    newwhen: fmt(newMs, l, tz, !!params.booked),
+    oldwhen: fmt(oldMs, l, tz, !!params.booked),
     time: fmt(toMs(params.time) ?? ms, l, tz, false),
     pickup: params.pickup ?? "",
     dropoff: params.dropoff ?? "",
@@ -866,7 +910,9 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
         .trim()
     );
   const tag =
-    kind === "chat_message"
+    timeAsk
+      ? `time:${id ?? ""}` // 2.25: one per ride — the answer replaces the ask
+      : kind === "chat_message"
       ? `chat:${params.room ?? id ?? ""}`
       : kind === "session_update"
         ? `update:${id ?? ""}`
@@ -921,6 +967,8 @@ export function pushUrl(kind: PushKind, params?: PushParams, appointmentId?: str
   // 2.14 (FR-338): a change is answered on C3 of that appointment; a moved booking is on Planned.
   if (kind.startsWith("appt_change_")) return appointmentId ? `./?appointment=${appointmentId}` : "./?open=planned";
   if (kind === "booking_moved") return "./?open=planned";
+  // 2.25 (V158): a booking is on Planned, a ride under way on the app's start.
+  if (kind.startsWith("ride_time_")) return params?.booked ? "./?open=planned" : "./";
   // 2.12.1: Profile → Account, where "Keep my account" signs in.
   if (kind === "sign_in") return "./?open=account";
   // 2.12.3: a reaction opens what it is on — the thread (a room), else the appointment's feed (C3).

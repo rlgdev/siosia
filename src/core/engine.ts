@@ -19,6 +19,7 @@ import { isActive, rideOverdueMs } from "./lifecycle";
 import { summarizeRatings } from "./rating";
 import { addDays, addWeeksWallClock, localDate, localMidnight, weekOf } from "./time";
 import { comingEndLength, isChildcare, RIDE_HOME_AFTER_MIN } from "./comingEnd";
+import { timeAskLive, timeBounds } from "./rideTime";
 import { cents, priceFor, round2 } from "./money";
 import {
   ServerError,
@@ -26,6 +27,7 @@ import {
   type AppointmentView,
   type AttachedKid,
   type AttachedRide,
+  type RideTimeAsk,
   type AttachedStatus,
   type CatalogEntry,
   type CatalogItem,
@@ -95,6 +97,7 @@ import {
   type Profile,
   type RatingSummary,
   type RideRequestInput,
+  type Role,
   type RideStatus,
   type RideView,
   type CancelledBy,
@@ -248,6 +251,8 @@ export interface RideRow {
   paidAt?: number | null;
   /** Review of 2.16 (FR-372): when the rider took "paid" back — once per ride. */
   unpaidAt?: number | null;
+  /** 2.25 (FR-420, V157): a new pickup time asked, with the driver and time it was asked about; live per timeAskLive. */
+  timeAsk?: { id: string; to: number; from: number | null; by: Role; driver: string; at: number } | null;
 }
 
 /** 2.0: an appointment (one occurrence of a series, or a single one). */
@@ -1676,6 +1681,7 @@ export class Engine {
       hasVehicle: !!this.db.vehicles[uid],
       nearbyRequests: pos && isValidLatLng(pos) ? this.countNearby(uid, pos) : null,
       pendingReceipt: this.pendingReceipt(uid),
+      timeAsk: this.awaitingTime(uid),
       bookings: Object.values(this.db.rides).filter((r) => r.status === "scheduled" && r.riderId === uid).length,
       driverBookings: Object.values(this.db.rides).filter((r) => r.status === "scheduled" && r.driverId === uid).length,
       hasProfile: !!this.db.users[uid] && !this.db.users[uid].deleted,
@@ -1981,6 +1987,7 @@ export class Engine {
     if (r.status !== "scheduled") throw new ServerError("illegal_transition");
     if ((r.scheduledFor ?? 0) - this.now < SERVER.lateBookingChangeS * 1000) this.db.users[uid].driverCancels++;
     r.driverId = null;
+    r.timeAsk = null; // 2.25: taken again by the same driver, an old ask must not come back
     this.effects.notify.add(uid);
     this.effects.notify.add(r.riderId);
     this.pushTo(r.riderId, "booking_released", r, {});
@@ -2037,6 +2044,129 @@ export class Engine {
       return;
     }
     throw new ServerError("illegal_transition");
+  }
+
+  // ---------- a new pickup time by agreement (2.25) ----------
+
+  /**
+   * 2.25 (FR-420, FR-421, V157): a party asks for another pickup time, replacing any live ask. A booking
+   * nobody took changes at once. Order: not_found → illegal_transition → bad_time → overlap.
+   */
+  askRideTime(uid: string, rideId: string, to: number): RideView {
+    this.requireUser(uid);
+    this.sweep();
+    const r = this.db.rides[rideId];
+    if (!r || (r.riderId !== uid && r.driverId !== uid)) throw new ServerError("not_found");
+    if (r.status !== "scheduled" && r.status !== "accepted" && r.status !== "arrived") throw new ServerError("illegal_transition");
+    const role: Role = r.riderId === uid ? "rider" : "driver";
+    const t = Number.isFinite(to) ? Math.floor(to / 60_000) * 60_000 : NaN;
+    const { min, max } = timeBounds({ status: r.status, scheduledFor: r.scheduledFor, role }, this.now);
+    if (!(t >= min && t <= max) || t === r.scheduledFor) throw new ServerError("bad_time");
+    if (this.timeClash(r, t)) throw new ServerError("overlap");
+    if (!r.driverId) {
+      this.applyRideTime(r, t);
+      return this.rideView(r, uid);
+    }
+    const from = r.scheduledFor ?? null;
+    r.timeAsk = { id: this.nextId("ta"), to: t, from, by: role, driver: r.driverId, at: this.now };
+    this.notifyRide(r);
+    this.pushTo(role === "rider" ? r.driverId : r.riderId, "ride_time_asked", r, {
+      to: t,
+      from,
+      booked: r.status === "scheduled",
+      pickup: r.pickup.label,
+      who: this.nick(uid)
+    });
+    return this.rideView(r, uid);
+  }
+
+  /** 2.25 (V157): the other side accepts or declines, the asker may take it back; a stale or replaced ask → changed. */
+  answerRideTime(uid: string, rideId: string, askId: string, answer: "accept" | "decline" | "withdraw"): RideView {
+    this.requireUser(uid);
+    if (answer !== "accept" && answer !== "decline" && answer !== "withdraw") throw new ServerError("bad_input");
+    this.sweep();
+    const r = this.db.rides[rideId];
+    if (!r || (r.riderId !== uid && r.driverId !== uid)) throw new ServerError("not_found");
+    const ask = r.timeAsk;
+    if (!ask || !timeAskLive(r, this.now) || ask.id !== askId) throw new ServerError("changed");
+    const role: Role = r.riderId === uid ? "rider" : "driver";
+    if ((answer === "withdraw") !== (ask.by === role)) throw new ServerError("forbidden");
+    if (answer === "accept" && this.timeClash(r, ask.to)) throw new ServerError("overlap");
+    const params = { to: ask.to, from: ask.from, booked: r.status === "scheduled", pickup: r.pickup.label, who: this.nick(uid) };
+    const asker = ask.by === "rider" ? r.riderId : ask.driver;
+    if (answer === "accept") this.applyRideTime(r, ask.to);
+    else {
+      r.timeAsk = null;
+      this.notifyRide(r);
+    }
+    if (answer !== "withdraw") this.pushTo(asker, answer === "accept" ? "ride_time_accepted" : "ride_time_declined", r, params);
+    return this.rideView(r, uid);
+  }
+
+  /** 2.25 (V158): the ride takes its new time; status, driver and fare stay. Twin of siosia_apply_ride_time. */
+  private applyRideTime(r: RideRow, to: number): void {
+    // A ride for now gets a booked time: "will set off" must not be said after it did.
+    if (r.scheduledFor == null) r.departedAt = r.departedAt ?? r.acceptedAt;
+    r.scheduledFor = to;
+    if (r.status === "scheduled") r.dispatchStartedAt = to;
+    r.timeAsk = null;
+    this.notifyRide(r);
+  }
+
+  /**
+   * 2.25 (V158): at `to` the driver would run into another ride or an accepted appointment (not the
+   * ride's own) that the ride at its old time (a ride for now: from now) did not. A ride already
+   * accepted or arrived keeps both people busy from now until it ends: a booking of the driver (as
+   * driver) or of the rider (either role) before that new end is a clash too, unless it was before the
+   * old one. Twin of siosia_time_clash.
+   */
+  private timeClash(r: RideRow, to: number): boolean {
+    const driver = r.driverId;
+    if (!driver) return false;
+    const len = Math.max(r.estMin, 1) * 60_000;
+    const hits = (start: number, end: number) => {
+      const old = r.scheduledFor ?? this.now;
+      return to < end && start < to + len && !(old < end && start < old + len);
+    };
+    if (r.status === "accepted" || r.status === "arrived") {
+      const until = (r.scheduledFor ?? this.now) + len;
+      const booked = Object.values(this.db.rides).some(
+        (x) =>
+          x.id !== r.id &&
+          x.status === "scheduled" &&
+          (x.driverId === driver || x.riderId === r.riderId || x.driverId === r.riderId) &&
+          x.scheduledFor != null &&
+          x.scheduledFor < to + len &&
+          x.scheduledFor >= until
+      );
+      if (booked) return true;
+    }
+    return (
+      Object.values(this.db.rides).some(
+        (x) =>
+          x.id !== r.id &&
+          x.driverId === driver &&
+          x.scheduledFor != null &&
+          (x.status === "scheduled" || x.status === "accepted" || x.status === "arrived" || x.status === "in_progress") &&
+          hits(x.scheduledFor, x.scheduledFor + Math.max(x.estMin, 1) * 60_000)
+      ) ||
+      Object.values(this.db.appointments ?? {}).some((a) => a.providerId === driver && a.status === "accepted" && a.id !== r.appointmentId && hits(a.startsAt, this.endOf(a)))
+    );
+  }
+
+  /** 2.25: the live ask as a party sees it; nothing for anyone else. Twin of siosia_time_ask_json. */
+  private timeAskView(r: RideRow, viewer: string | null): { timeAsk?: RideTimeAsk } {
+    const a = r.timeAsk;
+    if (!a || (r.riderId !== viewer && r.driverId !== viewer) || !timeAskLive(r, this.now)) return {};
+    return { timeAsk: { id: a.id, to: a.to, from: a.from, by: a.by, mine: a.by === (r.riderId === viewer ? "rider" : "driver"), at: a.at } };
+  }
+
+  /** 2.25 (V158): my ride with the oldest live ask waiting for my answer. */
+  private awaitingTime(uid: string): RideView | null {
+    const r = Object.values(this.db.rides)
+      .filter((x) => x.timeAsk && (x.riderId === uid || x.driverId === uid) && x.timeAsk.by !== (x.riderId === uid ? "rider" : "driver") && timeAskLive(x, this.now))
+      .sort((a, b) => a.timeAsk!.at - b.timeAsk!.at)[0];
+    return r ? this.rideView(r, uid) : null;
   }
 
   // ---------- driver ----------
@@ -4381,7 +4511,16 @@ export class Engine {
         ...(r.bookedBy ? { bookedBy: this.nick(r.bookedBy), bookedByMe: r.bookedBy === viewer } : {}),
         ...(r.riderId === viewer
           ? // 2.15 (FR-350): the passenger's own thread with the driver, from the moment one took it
-            { pickup: { ...r.pickup }, dropoff: { ...r.dropoff }, fare: r.fare, currency: r.currency, unread: r.driverId ? this.unreadIn(`ride:${r.id}`, viewer) : 0 }
+            {
+              pickup: { ...r.pickup },
+              dropoff: { ...r.dropoff },
+              fare: r.fare,
+              currency: r.currency,
+              unread: r.driverId ? this.unreadIn(`ride:${r.id}`, viewer) : 0,
+              // 2.25 (FR-420): may I ask for another pickup time, and the live ask
+              canAskTime: r.status === "scheduled" || r.status === "accepted" || r.status === "arrived",
+              ...this.timeAskView(r, viewer)
+            }
           : {})
       }));
   }
@@ -6687,6 +6826,7 @@ export class Engine {
       // The appointment and leg are the rider's business only (FR-114).
       appointmentId: role === "rider" ? r.appointmentId ?? null : null,
       leg: role === "rider" ? r.leg ?? null : null,
+      ...this.timeAskView(r, viewer),
       calendar: { google: null, ics: null }
     };
   }
@@ -6706,6 +6846,8 @@ export class Engine {
       fare: r.fare,
       currency: r.currency,
       fareIsEstimate: r.fareIsEstimate,
+      // 2.25 (V158): a booking offered again (perhaps retimed) says when
+      scheduledFor: r.scheduledFor ?? null,
       // The offer card shows who asks, not their photo: the driver is no party yet (FR-212).
       rider: this.party(r.riderId, false)
     };

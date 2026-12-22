@@ -3,6 +3,7 @@
 
 import { BookedFor } from "../../components/BookedFor";
 import { ChatButton } from "../../components/ChatSheet";
+import { RideTimeBox, timeRideOf } from "../../components/RideTime";
 import { DriverIcon } from "../../components/ProfileIcon";
 import { useEffect, useState } from "react";
 import { Confirm, Money, RatingBadge, Sheet, fmtMin } from "../../components/ui";
@@ -91,6 +92,8 @@ export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd, min
       )}
       {awayM > 100 && <p className="hint">{t("active.awayFromPin", { m: awayM })}</p>}
       {ride.scheduledFor !== null && ride.status !== "in_progress" && <BookedFor at={ride.scheduledFor} />}
+      {/* 2.25 (FR-420): an arrived car counts from now; else from the arrival shown */}
+      <RideTimeBox ride={timeRideOf(ride)} eta={status === "arrived" ? 0 : rt.driverPos ? route.min : null} />
       {d && (
         <div className="driver-card" data-testid="driver-card">
           {/* The driver's icon or car in the car's paint (FR-170), else the initial. */}

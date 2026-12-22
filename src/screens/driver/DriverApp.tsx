@@ -1,21 +1,22 @@
 // Driver mode: D1 dashboard with the online switch, D2 offer overlay, D3 trip, D4 summary.
 // 2.1 (FR-170): D1 names the car next to its icon; tapping the icon picks the car's colour.
+// 2.25 (FR-419, V156): the driver may leave this screen. The runtime, the offer card and the ride that
+// ends without them live above it (DriverRuntimeProvider, DriverLayer).
 
 import { AppHint, PushPrompt } from "../../components/AppInstall";
 import { InfoTip } from "../../components/InfoTip";
-import { useCallback, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useState } from "react";
 import { MapView, type MapMarker } from "../../components/MapView";
 import { Money, Notice, Sheet, TopBar, useBusy } from "../../components/ui";
 import type { DriverCancelReason, Earnings, LatLng, RideView } from "../../core/types";
 import { ServerError } from "../../core/types";
 import { useI18n, type Translate } from "../../i18n";
 import { isIOS, readPref, writePref } from "../../services/device";
-import { clearTripKm, useDriverRuntime, useLiveRoute } from "../../state/runtime";
+import { useDriverRt, useGoneRide } from "../../state/driverRuntime";
+import { clearTripKm, useLiveRoute, type DriverRuntime } from "../../state/runtime";
 import { useApp, useStore } from "../../state/store";
 import { AfterRide } from "../AfterRide";
 import { DriverTrip } from "./DriverTrip";
-import { OfferCard } from "./OfferCard";
 import { CarIconButton, MasterChip, ownCarIcon } from "../../components/ProfileIcon";
 import { PLAIN_CAR } from "../../components/profileIcons";
 import { VehicleSetup } from "./VehicleForm";
@@ -45,6 +46,11 @@ export function DriverApp() {
 }
 
 function DriverMain() {
+  const rt = useDriverRt();
+  return rt ? <DriverView rt={rt} /> : null;
+}
+
+function DriverView({ rt }: { rt: DriverRuntime }) {
   const { t } = useI18n();
   const app = useApp();
   const store = useStore();
@@ -52,55 +58,31 @@ function DriverMain() {
   const dep = app.deployment!;
   const cfg = app.cfg!;
   const my = app.my;
-  const rt = useDriverRuntime();
   const ride = my?.ride && my.ride.role === "driver" ? my.ride : null;
   const offer = !ride ? my?.offer ?? null : null;
   const [busy, run, error, setError] = useBusy();
-  const [watched, setWatched] = useState<string | null>(null);
-  const [ended, setEnded] = useState<RideView | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [{ ended, notice }, setGone] = useGoneRide();
   const [toast, setToast] = useState<string | null>(null);
   const [earn, setEarn] = useState<Earnings | null>(null);
   const [dismissed, setDismissed] = useState<string[]>(() => readPref<string[]>(`dismissedSummaries.${app.uid}`, []));
 
   const rideId = ride?.id ?? null;
   useEffect(() => {
-    if (rideId) {
-      setWatched(rideId);
-      setEnded(null);
-      setNotice(null);
-    } else setError(null); // a trip's error (a step the ride's end overtook) is not D1's
+    if (!rideId) setError(null); // a trip's error (a step the ride's end overtook) is not D1's
   }, [rideId, setError]);
-  useEffect(() => {
-    if (rideId || !watched) return;
-    const id = watched;
-    setWatched(null);
-    api
-      .getRide(id)
-      .then((r) => {
-        if (r.status === "completed" && r.role === "driver") {
-          setEnded(r);
-          const n = driverLostNotice(t, r);
-          if (n) setNotice(n);
-        } else {
-          const n = driverEndedNotice(t, r);
-          if (n) setNotice(n);
-        }
-      })
-      .catch(() => {});
-  }, [rideId, watched, api, t]);
 
   const pending = my?.pendingReceipt && my.pendingReceipt.role === "driver" && !dismissed.includes(my.pendingReceipt.id) ? my.pendingReceipt : null;
   // A summary restored after a reload stays until Done (rating removes it from pendingReceipt).
   useEffect(() => {
-    if (!ride && !ended && pending) setEnded(pending);
-  }, [ride, ended, pending]);
+    if (!ride && !ended && pending) setGone({ ended: pending });
+  }, [ride, ended, pending, setGone]);
   const summary = !ride && ended?.status === "completed" ? ended : null;
 
   // 2.22 (FR-415): D1 and the trip sheet lower to one line so the whole map shows — for this screen
   // only: a trip, its next step or a summary comes back raised (what changed is seen), and so does a
   // notice or an error (it is in the body).
-  const sheetKey = summary ? "" : ride ? `trip:${ride.id}:${ride.status}` : "d1";
+  // (2.25: a new time ask or its answer raises it too)
+  const sheetKey = summary ? "" : ride ? `trip:${ride.id}:${ride.status}:${ride.timeAsk?.id ?? ""}` : "d1";
   const [loweredFor, setLoweredFor] = useState("");
   const [keySeen, setKeySeen] = useState(sheetKey);
   if (keySeen !== sheetKey) {
@@ -109,10 +91,6 @@ function DriverMain() {
   }
   const lowered = !!sheetKey && loweredFor === sheetKey && !error && !notice;
   const setLowered = (m: boolean) => setLoweredFor(m ? sheetKey : "");
-
-  // 2.18 (RIDE-4, FR-398): a new offer no longer closes the open panels — the card is on the page
-  // itself, over every panel (below), so a draft or a half-filled sheet under it is kept. Accepting it
-  // closes them (decide): the trip it starts is the screen under them.
 
   // Today's earnings on D1 (FR-027), refreshed after each trip.
   useEffect(() => {
@@ -154,27 +132,6 @@ function DriverMain() {
       }
     });
 
-  const decide = useCallback(
-    (decision: "accept" | "decline" | "timeout") =>
-      run(async () => {
-        if (!offer) return;
-        let accepted = false;
-        try {
-          await api.decideOffer(offer.id, decision);
-          accepted = decision === "accept";
-        } catch (e) {
-          if (e instanceof ServerError && (e.code === "taken" || e.code === "offer_expired")) setToast(t(e.code === "taken" ? "offer.taken" : "offer.expired"));
-          else throw e;
-        } finally {
-          await store.refresh();
-        }
-        // The trip is on Drive itself: a panel left open (History, a chat) would cover it.
-        if (accepted && store.get().panel) store.closeAllPanels();
-      }),
-    [offer, api, store, run, t]
-  );
-  const onTimeout = useCallback(() => void decide("timeout"), [decide]);
-
   // 2.18: a Complete that lands after the rider's End ride or the system's end (illegal_transition)
   // is no error — the ride is over either way; the refresh shows its summary and the notice. Nor is a
   // step whose ride the refresh shows gone (the rider cancelled meanwhile): D1 shows that ride's notice,
@@ -210,7 +167,7 @@ function DriverMain() {
     const next = [...dismissed, summary.id].slice(-20);
     setDismissed(next);
     writePref(`dismissedSummaries.${app.uid}`, next);
-    setEnded(null);
+    setGone({ ended: null });
   };
 
   // Live route from my position to the current target.
@@ -242,7 +199,7 @@ function DriverMain() {
   const accuracy = me && me.accuracy > 50 ? { pos: me, radius: me.accuracy } : null;
 
   let sheet;
-  if (summary) sheet = <AfterRide key={summary.id} ride={summary} onDone={doneSummary} />;
+  if (summary) sheet = <AfterRide key={summary.id} ride={summary} onDone={doneSummary} onChange={(r) => setGone({ ended: r })} />;
   else if (ride)
     sheet = <DriverTrip ride={ride} rt={rt} route={live} timers={dep.timers} busy={busy} error={error} onAdvance={(to) => void advance(to)} onCancel={(r) => void cancel(r)} min={lowered} onMin={setLowered} />;
   else
@@ -263,7 +220,7 @@ function DriverMain() {
         {notice && (
           <Notice kind="warn">
             {notice}{" "}
-            <button type="button" className="btn btn-link" onClick={() => setNotice(null)}>
+            <button type="button" className="btn btn-link" onClick={() => setGone({ notice: null })}>
               {t("common.close")}
             </button>
           </Notice>
@@ -384,22 +341,6 @@ function DriverMain() {
         label={t("home.drive")}
       />
       {sheet}
-      {/* 2.18 (RIDE-4, FR-398): the card lives over everything on screen — a panel opened while it is up
-          (the bell, a chat) never covers it (the screen is its own layer, under every panel). */}
-      {offer &&
-        createPortal(
-          <OfferCard
-            offer={offer}
-            queued={my?.queuedOffers ?? 0}
-            offerS={dep.timers.offerS}
-            from={me}
-            busy={busy}
-            onAccept={() => void decide("accept")}
-            onDecline={() => void decide("decline")}
-            onTimeout={onTimeout}
-          />,
-          document.body
-        )}
       {toast && (
         <div className="toast" role="status" data-testid="toast">
           {toast}

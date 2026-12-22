@@ -1754,3 +1754,35 @@ event should automatically be modified till 20 (8PM) and scheduled ride back hom
   after the new end; it is not cancelled for being soon. No approval: both sides are told. A pending
   length or time proposal is dropped (the other side's is declined). Before the start, after the end,
   and for every other service it stays a notice only.
+
+## Amendment 2.25 (2026-12-22): the driver is free to look around; a later pickup by agreement
+
+Owner: "when there is incoming ride and I am the driver i cant go back to main app screen to go check
+other events as I am online driver. this should be possible, even to modify the upcoming ride if other
+party accepts. rider should be also able to change pickup time with a slider if he wants later ride, up
+to 15 minutes - driver should get this notification and click accept."
+
+- **FR-419 — An online driver, also with a ride, uses the whole app (supersedes the driver's half of
+  FR-082 / V1 and the "go offline and leave?" question).** ← from Drive opens S1; Siosia, Planned,
+  History, Messages and every panel work. The driver stays online, keeps getting requests, and the rider
+  keeps seeing the car. A bar on every other screen says what is going on — *Online*, or the ride's step
+  and who it is — and a tap goes back to Drive. A new ride opens Drive once, by itself; after that the
+  driver goes where they like. The app still opens on Drive while online or with a ride. A request card
+  shows over any screen. When a ride ends without the driver (the rider cancelled, the system ended it)
+  while they are elsewhere, a message says so. Only ordering a ride (*Ride*) still needs going offline
+  first (asked), and is not open during a ride one drives. A rider's own active ride holds its screen as
+  before.
+- **FR-420 — A later pickup, asked by the rider.** While a ride has a driver and has not started (booked
+  and taken, driver on the way, driver waiting), the rider taps *Change pickup time* and picks 1–15
+  minutes later on a slider; the new time is shown while sliding. The driver gets a notification and a
+  card on whatever screen they are on: old and new time, **Accept** or **Decline**. Nothing changes until
+  Accept; then the ride has the new time (the no-show wait counts from it). The rider is told either way.
+  Each ask is up to 15 minutes from the time agreed now. A ride ordered for now has no agreed time: the
+  minutes count from the expected arrival shown. A booking nobody took yet changes at once.
+- **FR-421 — The driver may ask too**, on the slider from 15 minutes earlier to 15 later (never in the
+  past); the rider accepts or declines the same way.
+- **FR-422 — One ask at a time per ride.** The asker sees "waiting for {name}" and may take it back; the
+  other side may answer with a time of their own (it replaces the ask). An ask ends by itself once its
+  time passes, the ride starts, ends, changes driver, or its time changes another way (an appointment
+  change, heading home). A new time that would run into another ride or appointment the driver has taken
+  is refused. The app turns this on only once the database does (`rideTime`, V89).

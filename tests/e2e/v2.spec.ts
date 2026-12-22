@@ -194,7 +194,10 @@ test("opening rules: S1 by default, ?open=planned and ?open=history once, an onl
   await driver.reload();
   await expect(driver.getByTestId("driver-state")).toHaveText("Online"); // online: reopens on D1
   await driver.getByTestId("back-home").click();
-  await expect(driver.getByRole("alertdialog")).toContainText("offline"); // leaving D1 online asks first
+  // 2.25 (FR-419): an online driver goes anywhere; the bar leads back.
+  await expect(driver.getByTestId("start-siosia")).toBeVisible();
+  await driver.getByTestId("drive-bar").click();
+  await expect(driver.getByTestId("driver-state")).toHaveText("Online");
 });
 
 // ---------- 2.1: open requests and the car colour ----------

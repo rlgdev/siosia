@@ -1,9 +1,11 @@
 // S4: persistent banner whenever this device is sending its position, with a one-tap stop (FR-041).
-// Its height is published as --banner-h so the top bar and full-screen panels sit below it.
+// 2.25 (FR-419): the driver's bar shares its container, whose height is published as --banner-h so
+// the top bar, the pages and full-screen panels sit below both.
 
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, useI18n } from "../i18n";
 import { useSharing } from "../state/sharing";
+import { DriveBar, useDriveBar } from "./DriveBar";
 
 export function SharingBanner() {
   const { t } = useI18n();
@@ -11,7 +13,8 @@ export function SharingBanner() {
   const ref = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const visible = entries.length > 0;
+  const bar = useDriveBar();
+  const visible = entries.length > 0 || bar !== null;
 
   useEffect(() => {
     const el = ref.current;
@@ -50,19 +53,24 @@ export function SharingBanner() {
     }
   };
   return (
-    <div className="sharing-banner" role="status" data-testid="sharing-banner" ref={ref}>
-      <span className="live-dot" aria-hidden="true" />
-      <span className="sharing-text">
-        {t("sharing.title")} · {t(e.role === "driver" ? "sharing.driver" : "sharing.rider")}
-        {error && (
-          <span className="sharing-error" role="alert">
-            {error}
+    <div className="top-stack" ref={ref}>
+      {e && (
+        <div className="sharing-banner" role="status" data-testid="sharing-banner">
+          <span className="live-dot" aria-hidden="true" />
+          <span className="sharing-text">
+            {t("sharing.title")} · {t(e.role === "driver" ? "sharing.driver" : "sharing.rider")}
+            {error && (
+              <span className="sharing-error" role="alert">
+                {error}
+              </span>
+            )}
           </span>
-        )}
-      </span>
-      <button type="button" className="btn btn-small btn-light" disabled={busy} onClick={() => void stop()}>
-        {t("sharing.stop")}
-      </button>
+          <button type="button" className="btn btn-small btn-light" disabled={busy} onClick={() => void stop()}>
+            {t("sharing.stop")}
+          </button>
+        </div>
+      )}
+      {bar !== null && <DriveBar text={bar} />}
     </div>
   );
 }

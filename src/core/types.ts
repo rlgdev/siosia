@@ -172,6 +172,22 @@ export interface AttachedRide {
   bookedBy?: string;
   /** 2.21: the viewer booked it. */
   bookedByMe?: boolean;
+  /** 2.25 (FR-420, V157): the live pickup-time ask (mine only). */
+  timeAsk?: RideTimeAsk | null;
+  /** 2.25: the passenger may still ask for another time (mine only): booked, on the way or waiting. */
+  canAskTime?: boolean;
+}
+
+/** 2.25 (FR-420–422, V157): a new pickup time asked by one side of a ride, waiting for the other. */
+export interface RideTimeAsk {
+  id: string;
+  to: number;
+  /** The time agreed when asked; null = a ride ordered for now. */
+  from: number | null;
+  by: Role;
+  /** The viewer's own side asked. */
+  mine: boolean;
+  at: number;
 }
 
 export interface RideTemplate {
@@ -811,6 +827,8 @@ export type ServerFeature =
   | "rideFor"
   // 2.24 (FR-418, V155): heading home ends a running childcare appointment and moves the ride home
   | "comingEnd"
+  /** 2.25 (FR-420–422): a new pickup time by agreement (siosia_ask_ride_time, siosia_answer_ride_time). */
+  | "rideTime"
   /** 2.23 (FR-416): dobry Pancio clears ride prices at 0, its net is services only */
   | "ridesCleared";
 
@@ -1195,6 +1213,8 @@ export interface RideView {
   appointmentId?: string | null;
   leg?: Leg | null;
   calendar?: CalendarLinks;
+  /** 2.25 (FR-420, V157): the live pickup-time ask (the two parties). */
+  timeAsk?: RideTimeAsk | null;
 }
 
 export interface OfferView {
@@ -1210,6 +1230,8 @@ export interface OfferView {
   fare: number;
   currency: string;
   fareIsEstimate: boolean;
+  /** 2.25 (V158): the booked pickup time; null = right away. */
+  scheduledFor: number | null;
   rider: PublicParty;
 }
 
@@ -1258,6 +1280,8 @@ export interface MyState {
   /** Upcoming items in both roles. */
   planned: number;
   nextPlanned: NextPlanned | null;
+  /** 2.25 (FR-420, V158): the ride with the oldest live time ask waiting for my answer (either role). */
+  timeAsk?: RideView | null;
 }
 
 /** A ride booked for later. */

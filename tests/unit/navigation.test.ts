@@ -134,18 +134,16 @@ describe("launch on a screen other than S1 (C2)", () => {
     expect(history.state).toEqual({ screen: "home" });
   });
 
-  it("an online driver reopening on D1 has S1 under it: Go offline and leave lands on S1", async () => {
-    const store = await launch("/", onlineDriver());
+  it("an online driver reopening on D1 has S1 under it: the back gesture lands on S1, still online (2.25)", async () => {
+    const driver = onlineDriver();
+    const store = await launch("/", driver);
     expect(store.get().screen).toBe("drive");
     expect(history.state).toEqual({ screen: "drive" });
-    // The phone's back gesture on D1: D1 stays and the driver is asked first.
     history.back();
     await settle();
-    expect(store.get().screen).toBe("drive");
-    expect(store.get().leaveDrive).toBe("home");
-    await store.leaveDriveConfirmed();
-    await settle();
     expect(store.get().screen).toBe("home");
+    expect(store.get().leaveDrive).toBeNull();
+    expect(driver.setOnline).not.toHaveBeenCalled();
     expect(history.state).toEqual({ screen: "home" });
   });
 
@@ -164,34 +162,36 @@ describe("launch on a screen other than S1 (C2)", () => {
     expect(history.state).toEqual({ screen: "home" });
   });
 
-  it("an offer that shows while a panel is open on Planned: D1 replaces both, S1 stays right under it", async () => {
+  it("2.25: an offer leaves Planned and its panel alone; a new ride replaces both with D1, once", async () => {
     const store = await launch("/");
     store.go("planned");
     store.openPanel("appointment", "a1");
     expect(history.state).toEqual({ panel: "appointment", arg: "a1", screen: "planned", depth: 1 });
     store.applyMy({ ...MY, serverNow: Date.now(), driverOnline: true, offer: { id: "o1" } as OfferView });
+    expect(store.get().screen).toBe("planned");
+    expect(store.get().panel).toBe("appointment");
+    const driving = { ...MY, driverOnline: true, ride: { id: "r1", role: "driver" } as RideView };
+    store.applyMy({ ...driving, serverNow: Date.now() });
     expect(store.get().screen).toBe("drive");
     expect(store.get().panel).toBeNull();
     await settle();
     expect(history.state).toEqual({ screen: "drive" });
-    // Declined and offline again: ← is one step to S1.
-    store.applyMy({ ...MY, serverNow: Date.now() });
+    // ← is one step to S1; an answer from before the ride, arriving late, never pulls again.
     store.home();
     await settle();
+    store.applyMy({ ...MY, serverNow: Date.now(), driverOnline: true });
+    store.applyMy({ ...driving, serverNow: Date.now() });
     expect(store.get().screen).toBe("home");
     expect(history.state).toEqual({ screen: "home" });
   });
 });
 
 describe("a reload of the app's own entry", () => {
-  /** The phone's back gesture on D1, Go offline, then one more step back from S1. */
+  /** The phone's back gesture on D1 (2.25: S1 at once, still online), then one more step back from S1. */
   async function leaveDriveAndApp(store: AppStore): Promise<void> {
     history.back();
     await settle();
-    expect(store.get().screen).toBe("drive");
-    expect(store.get().leaveDrive).toBe("home");
-    await store.leaveDriveConfirmed();
-    await settle();
+    expect(store.get().leaveDrive).toBeNull();
     expect(store.get().screen).toBe("home");
     expect(history.state).toEqual({ screen: "home" });
     history.back();
@@ -324,17 +324,14 @@ describe("a screen opened from a panel (C10)", () => {
   });
 });
 
-describe("a notification tapped while online on D1 (C11)", () => {
-  it("asks first; after Go offline it opens Planned, with S1 under it", async () => {
+describe("a notification tapped while online on D1 (2.25: the driver roams)", () => {
+  it("opens Planned at once, still online, with S1 under it", async () => {
     const driver = onlineDriver();
     const store = await launch("/", driver);
     store.openFromUrl("./?open=planned");
-    expect(store.get().screen).toBe("drive");
-    expect(store.get().leaveDrive).toBe("planned");
-    await store.leaveDriveConfirmed();
-    expect(driver.setOnline).toHaveBeenCalledWith(false);
-    expect(store.get().leaveDrive).toBeNull();
     expect(store.get().screen).toBe("planned");
+    expect(store.get().leaveDrive).toBeNull();
+    expect(driver.setOnline).not.toHaveBeenCalled();
     await settle();
     expect(history.state).toEqual({ screen: "planned" });
     store.home();
@@ -343,18 +340,11 @@ describe("a notification tapped while online on D1 (C11)", () => {
     expect(history.state).toEqual({ screen: "home" });
   });
 
-  it("with the bookings panel open on D1 too; No keeps D1 online", async () => {
+  it("with the bookings panel open on D1 too: the panel closes, the stack is [S1, Planned]", async () => {
     const driver = onlineDriver();
     const store = await launch("/", driver);
     store.openPanel("bookings");
     store.openFromUrl("./?open=planned");
-    expect(store.get().leaveDrive).toBe("planned");
-    store.cancelLeaveDrive();
-    expect(store.get().leaveDrive).toBeNull();
-    expect(store.get().screen).toBe("drive");
-    expect(driver.setOnline).not.toHaveBeenCalled();
-    store.openFromUrl("./?open=planned");
-    await store.leaveDriveConfirmed();
     expect(store.get().screen).toBe("planned");
     expect(store.get().panel).toBeNull();
     await settle();
@@ -363,16 +353,30 @@ describe("a notification tapped while online on D1 (C11)", () => {
     await settle();
     expect(store.get().screen).toBe("home");
     expect(history.state).toEqual({ screen: "home" });
+    expect(driver.setOnline).not.toHaveBeenCalled();
   });
 
-  it("2.15 (V100): a History link opens History as D1's panel — the driver stays online, nobody is asked", async () => {
+  it("a History link opens the History screen — the driver stays online, nobody is asked", async () => {
     const driver = onlineDriver();
     const store = await launch("/", driver);
     store.openFromUrl("./?open=history");
     expect(store.get().leaveDrive).toBeNull();
-    expect(store.get().screen).toBe("drive");
-    expect(store.get().panel).toBe("history");
+    expect(store.get().screen).toBe("history");
+    expect(store.get().panel).toBeNull();
     expect(driver.setOnline).not.toHaveBeenCalled();
+  });
+
+  it("launched from a link while online: that screen, with S1 under it; the car's own link never opens Ride", async () => {
+    const planned = await launch("/?open=planned", onlineDriver());
+    expect(planned.get().screen).toBe("planned");
+    expect(planned.get().heldNotice).toBeNull();
+    unload(planned);
+    const ride = await launch("/?mode=ride", onlineDriver());
+    expect(ride.get().screen).toBe("drive");
+    unload(ride);
+    const chat = await launch("/?chat=appt:a1", onlineDriver());
+    expect(chat.get().screen).toBe("drive");
+    expect(chat.get().panel).toBe("chat");
   });
 });
 

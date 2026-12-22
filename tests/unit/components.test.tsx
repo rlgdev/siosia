@@ -337,6 +337,7 @@ describe("D2 Offer card", () => {
       fare: 25.5,
       currency: "PLN",
       fareIsEstimate: false,
+      scheduledFor: null,
       rider: { nickname: "Ola", rating: { mean: 4.8, count: 12 } }
     };
     const onTimeout = vi.fn();

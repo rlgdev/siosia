@@ -4,6 +4,8 @@
 //   useRiderRuntime  — live position to the driver while allowed (FR-040), driver marker feed.
 //   useLiveRoute     — route + ETA that re-routes on > 100 m deviation, ≤ 1 per 10 s (FR-031).
 // Every stream stops on offline / cancel / complete / unmount, and announces sharing_stop (FR-042).
+// 2.25 (FR-419, V156): useDriverRuntime is mounted once for the app (DriverRuntimeProvider), so
+// navigating stops nothing.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RideChannel } from "../backend/types";
@@ -11,7 +13,7 @@ import { CADENCE } from "../core/defaults";
 import { bearingDeg, coarse, distanceToPolylineM, haversineKm, haversineM, remainingKm } from "../core/geo";
 import { driverShares, riderMayShare } from "../core/lifecycle";
 import { PositionThrottle } from "../core/throttle";
-import type { DriverPos, LatLng, MyState, RideView, RiderPos } from "../core/types";
+import type { DriverPos, LatLng, MyState, OfferView, RideView, RiderPos } from "../core/types";
 import { ServerError } from "../core/types";
 import { chime, readPref, unlockAudio, writePref } from "../services/device";
 import { screenWake, useScreenWake } from "../services/wakeLock";
@@ -154,6 +156,14 @@ const rideKeyOf = (r: RideView | null) => (r ? `${r.id}:${r.round}` : null);
 // Driver
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * 2.25 (V156): the request card this device shows — none during my own ride, nor on a device that is
+ * not the one driving while the account is online. The card, its chime and what closes for it agree.
+ */
+export function shownOffer(my: MyState | null, online: boolean): OfferView | null {
+  return !my || my.ride || (my.driverOnline && !online) ? null : my.offer;
+}
+
 export interface DriverRuntime {
   online: boolean;
   fix: GeoFix | null;
@@ -169,6 +179,8 @@ export interface DriverRuntime {
   nearbyRequests: number | null;
   /** 2.18: opening the app is bringing a standby driver back online right now (the fix may take a while). */
   resuming: boolean;
+  /** 2.25: set offline, and nothing is bringing this driver back: say so (only with the page visible). */
+  droppedForGood: boolean;
   /** "Show requests": re-offer every pending request nearby, including earlier declines. */
   refreshOffers: () => Promise<MyState | null>;
   goOnline: () => Promise<void>;
@@ -205,9 +217,25 @@ export function useDriverRuntime(): DriverRuntime {
   const store = useStore();
   const app = useApp();
   const api = store.api;
-  const online = !!app.my?.driverOnline;
+  const serverOnline = !!app.my?.driverOnline;
   const ride = app.my?.ride && app.my.ride.role === "driver" ? app.my.ride : null;
-  const offerId = app.my?.offer?.id ?? null;
+  // 2.25 (V156): during my own ride as a rider I am no driver (heartbeat gives no offers then).
+  const riding = app.my?.ride?.role === "rider";
+  const onDrive = app.screen === "drive";
+  // V156: "online" is the account's; the loop runs only on a device that went online itself, booted
+  // online, showed Drive while online or drives a ride — latched until offline.
+  const here = useRef(serverOnline);
+  const prev = useRef({ serverOnline, riding });
+  /** The last drop to offline was this device's to tell (it ran the loop, no ride of my own). */
+  const dropped = useRef(false);
+  if (prev.current.serverOnline && !serverOnline) {
+    dropped.current = here.current && !riding && !prev.current.riding;
+    here.current = false;
+  }
+  prev.current = { serverOnline, riding };
+  if ((onDrive && serverOnline) || ride) here.current = true;
+  const online = serverOnline && here.current && !riding;
+  const offerId = shownOffer(app.my, online)?.id ?? null;
   const { status: geoStatus, fix } = useGeo(online || !!ride);
   // The screen stays on while online (FR-020); warn when this phone can't or won't keep it on, or
   // is still waiting for the tap iOS needs first.
@@ -224,16 +252,30 @@ export function useDriverRuntime(): DriverRuntime {
     if (!online) setNearbyRequests(null);
   }, [online]);
   const offlineByUser = useRef(false);
-  const wasOnline = useRef(online);
+  const wasOnline = useRef(serverOnline);
+  const standby = !!app.my?.standby;
+  // 2.25: a silent drop keeps standby on; going offline by hand (also on another device) ends it.
+  // A deployment without standby cannot tell the two apart.
+  const byHand = (app.deployment?.standbyHours ?? 0) > 0 && !standby;
   useEffect(() => {
     // §12: a driver whose screen locked for over a minute comes back offline — say why.
-    if (wasOnline.current && !online && !offlineByUser.current) setAutoOffline(true);
-    if (online) {
+    if (wasOnline.current && !serverOnline && dropped.current && !byHand && !offlineByUser.current && !store.offlineAsked) setAutoOffline(true);
+    if (serverOnline) {
       setAutoOffline(false);
       offlineByUser.current = false;
+      store.offlineAsked = false;
     }
-    wasOnline.current = online;
-  }, [online]);
+    wasOnline.current = serverOnline;
+  }, [serverOnline, byHand, store]);
+
+  // 2.25: online on the account but no loop here (another device, or my own ride): no heartbeat
+  // brings news, so the state is read now and then.
+  const quiet = serverOnline && !online;
+  useEffect(() => {
+    if (!quiet) return;
+    const id = setInterval(() => void store.refresh().catch(() => {}), CADENCE.pollActiveMs);
+    return () => clearInterval(id);
+  }, [quiet, store]);
 
   const idleRef = useRef(!ride);
   idleRef.current = !ride;
@@ -298,6 +340,7 @@ export function useDriverRuntime(): DriverRuntime {
     // Ask for the screen lock now, inside the tap: iOS honours a tap for 5 s only, and the location
     // fix plus the server round trips can take longer (the online effect below keeps it after that).
     void screenWake.want("online", true);
+    here.current = true;
     try {
       let f: GeoFix;
       try {
@@ -315,7 +358,10 @@ export function useDriverRuntime(): DriverRuntime {
       geo.seed(f);
       await store.refresh();
     } catch (e) {
-      if (!store.get().my?.driverOnline) void screenWake.want("online", false);
+      if (!store.get().my?.driverOnline) {
+        here.current = false;
+        void screenWake.want("online", false);
+      }
       throw e;
     }
   }, [api, store]);
@@ -334,23 +380,38 @@ export function useDriverRuntime(): DriverRuntime {
   // Standby: the server kept this driver "on call" while the app was closed. Opening the app (for
   // example from a "new request" notification) brings them back online at once — 2.18 (RIDE-5,
   // V137): not standby a booked ride switched on (D1 offers Stop notifications / Go online then).
-  const standby = !!app.my?.standby;
+  // 2.25 (V156): on Drive, or anywhere on the device whose own loop the silence ended (a locked phone
+  // back in hand) — else looking around the app never puts a standby driver online.
   const standbyBooked = !!app.my?.standbyBooked;
   const resumeTried = useRef(false);
   const [resuming, setResuming] = useState(false);
+  /** State, not the ref above: a render between the try and `resuming` must not read it as over. */
+  const [resumeFailed, setResumeFailed] = useState(false);
+  // 2.25: nothing is resumed behind a hidden page; showing it tries then.
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
   useEffect(() => {
-    if (online) {
+    const seen = () => setVisible(document.visibilityState === "visible");
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, []);
+  useEffect(() => {
+    if (serverOnline || riding || !(onDrive || dropped.current)) {
       resumeTried.current = false;
+      setResumeFailed(false);
       return;
     }
     if (!standby || standbyBooked || resumeTried.current || offlineByUser.current) return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (!visible) return;
     resumeTried.current = true;
     setResuming(true);
     void goOnline()
-      .catch(() => {})
+      .catch(() => setResumeFailed(true))
       .finally(() => setResuming(false));
-  }, [online, standby, standbyBooked, goOnline]);
+  }, [serverOnline, onDrive, riding, standby, standbyBooked, visible, goOnline]);
+  // The effect above will bring them back, or is doing so: nothing to say yet.
+  const resumeDue = standby && !standbyBooked && !resumeFailed && !offlineByUser.current && !riding && (onDrive || dropped.current);
+  const droppedForGood = autoOffline && !serverOnline && visible && !resumeDue;
 
   const goOffline = useCallback(async () => {
     offlineGen.current++;
@@ -428,7 +489,7 @@ export function useDriverRuntime(): DriverRuntime {
     };
   }, [online, idle, api]);
 
-  // Offer chime (FR-022).
+  // Offer chime (FR-022): only where the card is shown.
   useEffect(() => {
     if (offerId) chime();
   }, [offerId]);
@@ -558,7 +619,7 @@ export function useDriverRuntime(): DriverRuntime {
     });
   }, [rideId, rideStatus]);
 
-  return { online, fix, geoStatus, wakeOk, riderPos, riderStopped, riderPresent, tripKm, autoOffline, nearbyRequests, resuming, refreshOffers, goOnline, goOffline };
+  return { online, fix, geoStatus, wakeOk, riderPos, riderStopped, riderPresent, tripKm, autoOffline, nearbyRequests, resuming, droppedForGood, refreshOffers, goOnline, goOffline };
 }
 
 export function clearTripKm(rideId: string): void {

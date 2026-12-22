@@ -4,8 +4,9 @@
 // server clock offset (countdowns use server time — §12 clock skew) and UI navigation state.
 //
 // Navigation (2.0, FR-080–084): a screen stack rooted at S1 Home. Siosia (catalog), Planned and
-// History open from S1; Ride (R1…) and Drive (D1…) from the catalog. The screen follows an active
-// ride or an online driver (V1); nothing else is remembered between launches. The browser history
+// History open from S1; Ride (R1…) and Drive (D1…) from the catalog. A rider's own active ride holds
+// its screen (V1); 2.25 (FR-419, V156): a driver, online or with a ride, roams freely — the app only
+// opens on Drive, and goes there once for a new ride. Nothing else is remembered between launches. The browser history
 // mirrors it: [S1] or [S1, screen], plus one entry per open panel (a panel opened from inside
 // another — the chat from C3 — is a second one, so ← returns to C3) — so ← (a step back) always
 // lands on the app's own S1, never outside the app.
@@ -434,6 +435,10 @@ export class AppStore {
   /** 2.15 (FR-358): when this phone's push subscription was last checked (and re-saved). */
   private pushCheckedAt = 0;
   private configAt = 0;
+  /** 2.25: the driver chose to go offline from outside the runtime (no "you were set offline" note). */
+  offlineAsked = false;
+  /** 2.25 (V156): the ride I drive that Drive was opened for — an answer older than it never pulls twice. */
+  private drivenRide: string | null = null;
 
   constructor(private readonly factory: (cfg: AppConfig) => Promise<Backend> = createBackend) {
     if (typeof window !== "undefined") {
@@ -461,11 +466,10 @@ export class AppStore {
           return;
         }
         const target = (st?.screen ?? "home") as Screen;
-        const pin = this.pinned();
-        if (pin && target !== pin) {
-          // An active ride or an online driver keeps its screen (V1); offer to go offline.
-          history.pushState({ screen: pin }, "");
-          if (pin === "drive" && this.snap.my?.driverOnline && !this.snap.my.ride) this.patch({ leaveDrive: target });
+        const held = this.held();
+        if (held && target !== held) {
+          // A rider's active ride keeps its screen (V1).
+          history.pushState({ screen: held }, "");
           return;
         }
         this.patch({ screen: target, mode: modeOf(target) });
@@ -923,7 +927,7 @@ export class AppStore {
     const s = this.snap;
     if (s.phase === "loading" || s.phase === "unavailable" || s.phase === "unsupported") return true;
     if (s.phase !== "ready") return false;
-    return s.screen === "home" && !s.panel && !s.my?.ride && !s.my?.offer && !s.leaveDrive && !s.masterConfirm && !s.moveConfirm;
+    return s.screen === "home" && !s.panel && !s.my?.ride && !s.my?.offer && !s.my?.driverOnline && !s.leaveDrive && !s.masterConfirm && !s.moveConfirm;
   }
 
   /** Before that reload: what is on screen, for the next boot to show again once (takeResume). */
@@ -939,11 +943,6 @@ export class AppStore {
 
   clearHeldNotice(): void {
     if (this.snap.heldNotice) this.patch({ heldNotice: null });
-  }
-
-  /** A ride or an offer card holds the screen (not merely an online driver, who is asked to go offline). */
-  private heldByRide(): boolean {
-    return !!this.snap.my?.ride || !!this.snap.my?.offer;
   }
 
   /**
@@ -980,8 +979,13 @@ export class AppStore {
     return true;
   }
 
-  /** The screen an active ride, an offer card or an online driver holds (V1), or null. */
-  private pinned(): Screen | null {
+  /** 2.25 (FR-419, V156): the screen nobody can leave — only a rider's own active ride. */
+  private held(): Screen | null {
+    return this.snap.my?.ride?.role === "rider" ? "ride" : null;
+  }
+
+  /** The screen the app opens on: an active ride, an offer card or an online driver (V1), or null. */
+  private launchPin(): Screen | null {
     const my = this.snap.my;
     if (!my) return null;
     if (my.ride) return my.ride.role === "driver" ? "drive" : "ride";
@@ -990,16 +994,31 @@ export class AppStore {
   }
 
   /**
-   * Launch (FR-082, FR-084): S1, unless a ride or an online driver holds a screen; a ?mode= or
+   * 2.25 (FR-419): Ride (R1) is the one screen a driver does not just open — during a ride they drive
+   * it says when; merely online they are asked to go offline first. True = not now.
+   */
+  private rideRefused(screen: Screen): boolean {
+    const my = this.snap.my;
+    if (screen !== "ride" || !my) return false;
+    if (my.ride?.role === "driver") this.patch({ heldNotice: "ride" });
+    else if (!my.ride && my.driverOnline) this.patch({ leaveDrive: screen });
+    else return false;
+    return true;
+  }
+
+  /**
+   * Launch (FR-082, FR-084): S1, unless a ride or an online driver opens a screen; a ?mode= or
    * ?open= link opens that screen once and is removed from the address bar. No mode is remembered.
    */
   private initialScreen(): Screen {
     // The 1.x "last mode" preference is gone for good.
     if (this.snap.uid) writePref(`mode.${this.snap.uid}`, null);
-    const pin = this.pinned();
+    const holding = this.held();
+    // 2.25: a driver online or with a ride opens on D1 — a link may say otherwise.
+    const driving = !holding && this.launchPin() === "drive";
     // 2.15 (V101): what was on screen before a new version reloaded the page (read once).
     const resume = takeResume();
-    let screen: Screen = pin ?? "home";
+    let screen: Screen = holding ?? "home";
     let held: { panel: Exclude<Panel, null>; arg: string | null } | null = null;
     if (typeof location !== "undefined") {
       const url = new URL(location.href);
@@ -1010,19 +1029,20 @@ export class AppStore {
       const rideTo = open === "history" ? appointmentIdOf(url.searchParams.get("ride")) : null;
       // A driver on standby (app went quiet while online) reopens on D1, which brings them back
       // online — 2.15 (V100): unless a notification's link (or the reload's resume) says where to go.
-      if (!pin && !link && !resume && this.snap.my?.standby && this.allowed("drive")) screen = "drive";
+      if (!holding && !driving && !link && !resume && this.snap.my?.standby && this.allowed("drive")) screen = "drive";
       if (screen === "home") {
-        if ((mode === "ride" || mode === "drive") && this.allowed(mode)) screen = mode;
+        if ((mode === "ride" || mode === "drive") && this.allowed(mode) && !(driving && mode === "ride")) screen = mode;
         else if (open === "siosia") screen = "catalog";
         else if (open === "planned" || open === "history") screen = open;
         // 2.6: the weekly report sits over H1, Family & contracts over S1; 2.16: Settle up over H1 too.
         else if (open === "report" || open === "settle") screen = "history";
-        else if (!link && resume && this.allowed(resume.screen)) screen = resume.screen;
-      } else if (pin) {
+        else if (!link && resume && !driving && this.allowed(resume.screen)) screen = resume.screen;
+        if (screen === "home" && driving) screen = "drive";
+      } else if (holding) {
         // 2.15 (V100): a held screen keeps the link — History as its panel, Planned / Siosia after the ride.
         // 2.16 (FR-377): a ride's tip / paid news (./?open=history&ride=) opens that ride's panel.
         if (open === "history") held = rideTo ? { panel: "ride", arg: rideTo } : { panel: "history", arg: null };
-        else if ((open === "planned" || open === "siosia") && this.heldByRide()) this.patch({ heldNotice: open === "planned" ? "planned" : "catalog" });
+        else if (open === "planned" || open === "siosia") this.patch({ heldNotice: open === "planned" ? "planned" : "catalog" });
       }
       // 2.16 (FR-371): ./?open=settle[&party=][&week=], and a pay_* notification's ./?open=report&settle=<party>
       // (an app before 2.16 opens the report from it) — Settle up with that side.
@@ -1039,7 +1059,7 @@ export class AppStore {
             : // 2.12.1: the sign-in nudge opens Profile → Account
               open === "account"
               ? { panel: "profile", arg: "account" }
-              : rideTo && !pin
+              : rideTo && !holding
                 ? { panel: "ride", arg: rideTo }
               : !link && resume?.panel
                 ? this.resumePanel(screen, resume.panel, resume.arg)
@@ -1082,7 +1102,7 @@ export class AppStore {
     return null;
   }
 
-  /** Go to a screen (FR-082). A held screen (V1) stays; an online driver is asked first (C11). */
+  /** Go to a screen (FR-082). A rider's held ride screen stays; a driver roams (rideRefused: Ride). */
   go(screen: Screen): void {
     if (!this.allowed(screen)) return;
     if (screen === this.snap.screen) {
@@ -1090,20 +1110,16 @@ export class AppStore {
       if (this.snap.panel) this.closeAllPanels();
       return;
     }
-    const pin = this.pinned();
-    if (pin && screen !== pin) {
-      // Remember where they were going: after going offline they get there, not to S1.
-      if (pin === "drive" && this.snap.my?.driverOnline && !this.snap.my.ride) this.patch({ leaveDrive: screen });
-      return;
-    }
+    const held = this.held();
+    if ((held && screen !== held) || this.rideRefused(screen)) return;
     this.navigate(screen);
   }
 
   /** A button inside a panel opens a screen: the panel closes and the history is [S1, screen]. */
   goFromPanel(screen: Screen): void {
     if (!this.allowed(screen)) return;
-    const pin = this.pinned();
-    if (pin && screen !== pin) return;
+    const held = this.held();
+    if ((held && screen !== held) || this.rideRefused(screen)) return;
     this.navigate(screen);
   }
 
@@ -1151,7 +1167,7 @@ export class AppStore {
     try {
       const params = new URL(href, typeof location !== "undefined" ? location.href : "http://x/").searchParams;
       const room = chatRoomOf(params.get("chat"));
-      // A panel over the current screen: an online driver keeps D1 and still reads the message.
+      // A panel over the current screen.
       if (room) {
         this.openChat(room);
         return;
@@ -1166,15 +1182,15 @@ export class AppStore {
       if (open === "siosia" || open === "planned") {
         const target: Screen = open === "siosia" ? "catalog" : "planned";
         // 2.15 (V100): a ride holds the screen — say when it opens instead of doing nothing.
-        const pin = this.pinned();
-        if (pin && pin !== target && this.heldByRide()) this.patch({ heldNotice: target });
+        const held = this.held();
+        if (held && held !== target) this.patch({ heldNotice: target });
         else this.go(target);
       }
       // 2.15: History over a held screen is its panel (as D1's Earnings & history link).
       else if (open === "history") {
         // 2.16 (FR-377, CH-15): a ride's tip / paid news opens that ride (its receipt) over History.
         const ride = appointmentIdOf(params.get("ride"));
-        if (this.pinned()) this.openPanel(ride ? "ride" : "history", ride);
+        if (this.held()) this.openPanel(ride ? "ride" : "history", ride);
         else {
           this.go("history");
           if (ride) this.openPanel("ride", ride);
@@ -1186,10 +1202,10 @@ export class AppStore {
       else if (open === "account") this.openPanel("profile", "account");
       // 2.16 (FR-371): Settle up with a side — ./?open=settle&party= and a pay_* ./?open=report&settle=
       else if (open === "settle" || (open === "report" && params.has("settle"))) {
-        if (this.snap.screen !== "history" && !this.pinned()) this.go("history");
+        if (this.snap.screen !== "history" && !this.held()) this.go("history");
         this.openPanel("settle", settleArg(params.get(open === "settle" ? "party" : "settle"), params.get("week")));
       } else if (open === "report") {
-        if (this.snap.screen !== "history" && !this.pinned()) this.go("history");
+        if (this.snap.screen !== "history" && !this.held()) this.go("history");
         this.openPanel("report", reportWeekOf(params.get("week")));
       }
     } catch {
@@ -1207,15 +1223,20 @@ export class AppStore {
       this.openFromUrl(url);
       return;
     }
-    const pin = this.pinned();
-    this.go(pin ?? "history");
+    this.go(this.launchPin() ?? "history");
   }
 
-  /** The online driver confirmed leaving D1: go offline, then where they were going (S1, or e.g. Planned from a notification). */
+  /** The online driver confirmed: go offline, then where they were going (Ride). */
   async leaveDriveConfirmed(): Promise<void> {
     const target = this.snap.leaveDrive ?? "home";
     this.patch({ leaveDrive: null });
-    await this.api.setOnline(false);
+    this.offlineAsked = true;
+    try {
+      await this.api.setOnline(false);
+    } catch (e) {
+      this.offlineAsked = false;
+      throw e;
+    }
     await this.refresh();
     this.go(target);
   }
@@ -1480,6 +1501,9 @@ export class AppStore {
 
   /** Accepts a MyState from any call (heartbeat returns one too); `refreshed`: from refresh(). */
   applyMy(my: MyState, sentAt = Date.now(), refreshed = false): void {
+    const ride = my.ride;
+    const newlyDriven = ride?.role === "driver" && ride.id !== this.drivenRide;
+    if (newlyDriven) this.drivenRide = ride.id;
     const now = Date.now();
     const rtt = now - sentAt;
     const offset = my.serverNow - (sentAt + rtt / 2);
@@ -1491,10 +1515,16 @@ export class AppStore {
       void this.lostProfile();
       return;
     }
-    // The screen follows the active ride (V1): a booking that starts while this phone shows
-    // another screen must not stay invisible; an offer card shows on D1.
-    const want: Screen | null = my.ride ? (my.ride.role === "driver" ? "drive" : "ride") : my.offer ? "drive" : null;
-    if (want && this.snap.screen !== want) this.navigate(want);
+    // The screen follows the active ride (V1): a booking that starts while this phone shows another
+    // screen must not stay invisible. 2.25 (V156): a rider's ride holds it; a driver is taken to
+    // Drive once for each new ride (then roams); an offer card shows over whatever is open.
+    if (ride?.role === "rider") {
+      if (this.snap.screen !== "ride") this.navigate("ride");
+    } else if (newlyDriven) {
+      if (this.snap.leaveDrive) this.patch({ leaveDrive: null });
+      // (navigate steps over the panels' entries itself: never a second history step)
+      if (this.snap.screen !== "drive" || this.snap.panel) this.navigate("drive");
+    }
   }
 
   private losing = false;

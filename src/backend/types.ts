@@ -163,6 +163,10 @@ export interface Backend {
   openBookings(pos: LatLng | null): Promise<OpenBooking[]>;
   claimBooking(rideId: string): Promise<"won">;
   releaseBooking(rideId: string): Promise<void>;
+  /** 2.25 (FR-420, FR-421, feature rideTime): ask for another pickup time (a booking nobody took changes at once). */
+  askRideTime(rideId: string, to: number): Promise<RideView>;
+  /** 2.25: accept or decline the other side's ask, or take one's own back. */
+  answerRideTime(rideId: string, askId: string, answer: "accept" | "decline" | "withdraw"): Promise<RideView>;
   cancelRide(rideId: string, reason?: string): Promise<void>;
 
   setOnline(online: boolean): Promise<void>;

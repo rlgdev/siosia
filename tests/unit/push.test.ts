@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../src/backend/types";
 import { disablePush, enablePush, pushState } from "../../src/services/push";
-import { apptStatusText, CHAT_PUSH_CHARS, kidsText, leadText, PUSH_KINDS, pushMaxAgeMin, pushText, pushUrl, rideLineText } from "../../supabase/functions/_shared/push-text";
+import { apptStatusText, CHAT_PUSH_CHARS, kidsText, leadText, PUSH_KINDS, pushEventKey, pushEventPassed, pushMaxAgeMin, pushText, pushUrl, rideLineText } from "../../supabase/functions/_shared/push-text";
 import { CHAT_GRACE_MS, claimRows, dispatch, MAX_ATTEMPTS, openUrl, RUN_BUDGET_MS, SEND_TIMEOUT_MS, tooOld, type Deps, type OutboxRow, type Subscription } from "../../supabase/functions/push-dispatch/dispatch";
 
 const AT = Date.UTC(2026, 9, 12, 12, 30); // 14:30 in Warsaw (CEST)
@@ -1294,5 +1294,46 @@ describe("2.18 part 2 change texts (FR-400, FR-402, FR-403, FR-408, FR-409, V139
     for (const k of ["appt_change_lapsed", "appt_change_withdrawn", "appt_ride_skipped"]) expect(PUSH_KINDS).toContain(k);
     const bundle = readFileSync("supabase/functions/push-dispatch/dist-bundle.ts", "utf-8");
     for (const s of ["appt_change_lapsed", "appt_change_withdrawn", "appt_ride_skipped", "same_place", "not_held"]) expect(bundle).toContain(s);
+  });
+});
+
+describe("2.25 ride time asks (FR-420–422, V158)", () => {
+  const TZ = "Europe/Warsaw";
+  const p = { at: AT, from: AT, to: AT + 10 * 60_000, booked: true, pickup: "Park", who: "Roman" };
+  const KINDS = ["ride_time_asked", "ride_time_accepted", "ride_time_declined"] as const;
+
+  it("says later or earlier, the old and the new time, one tag per ride", () => {
+    expect(pushText("ride_time_asked", p, "en", TZ, "r1")).toEqual({
+      title: "Roman asks for a later pickup",
+      body: "Mon 12 Oct, 14:30 → 14:40, from Park. Accept or decline.",
+      tag: "time:r1"
+    });
+    expect(pushText("ride_time_asked", { ...p, to: AT - 10 * 60_000, booked: false }, "en", TZ, "r1")).toMatchObject({
+      title: "Roman asks for an earlier pickup",
+      body: "14:30 → 14:20, from Park. Accept or decline."
+    });
+    expect(pushText("ride_time_asked", p, "pl", TZ, "r1").title).toBe("Roman prosi o późniejszy odbiór");
+    expect(pushText("ride_time_accepted", p, "en", TZ, "r1")).toEqual({ title: "Roman accepted the new pickup time", body: "Pickup at Park is now Mon 12 Oct, 14:40.", tag: "time:r1" });
+    expect(pushText("ride_time_declined", p, "en", TZ, "r1").body).toBe("Pickup at Park stays Mon 12 Oct, 14:30.");
+  });
+
+  it("a ride for now has no old time", () => {
+    const now = { ...p, from: null, booked: false };
+    expect(pushText("ride_time_asked", now, "en", TZ, "r1")).toMatchObject({ title: "Roman proposes a pickup time", body: "Pickup at 14:40, from Park. Accept or decline." });
+    expect(pushText("ride_time_declined", now, "pl", TZ, "r1").body).toBe("Kurs z Park bez zmian.");
+  });
+
+  it("opens Planned for a booking, lasts an hour, and is dropped once the new time passed", () => {
+    for (const k of KINDS) {
+      expect(PUSH_KINDS).toContain(k);
+      expect(pushUrl(k, p, null, "r1")).toBe("./?open=planned");
+      expect(pushUrl(k, { ...p, booked: false }, null, "r1")).toBe("./");
+      expect(pushMaxAgeMin(k)).toBe(60);
+      expect(pushEventKey(k)).toBe("to");
+      expect(pushEventPassed(k, p, AT + 11 * 60_000)).toBe(true);
+      expect(pushEventPassed(k, p, AT)).toBe(false);
+    }
+    const bundle = readFileSync("supabase/functions/push-dispatch/dist-bundle.ts", "utf-8");
+    for (const k of KINDS) expect(bundle).toContain(k);
   });
 });

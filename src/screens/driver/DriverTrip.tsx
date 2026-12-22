@@ -5,6 +5,7 @@
 
 import { BookedFor } from "../../components/BookedFor";
 import { ChatButton } from "../../components/ChatSheet";
+import { RideTimeBox, timeRideOf } from "../../components/RideTime";
 import { Avatar } from "../../components/ProfileIcon";
 import { useState } from "react";
 import { Confirm, Money, RatingBadge, Sheet, fmtKm, fmtMin, mmss, useCountdown } from "../../components/ui";
@@ -82,6 +83,7 @@ export function DriverTrip({ ride, rt, route, timers, busy, error, onAdvance, on
       </div>
       <p className="muted">{s === "in_progress" ? ride.dropoff.label : ride.pickup.label}</p>
       {ride.scheduledFor !== null && s !== "in_progress" && <BookedFor at={ride.scheduledFor} />}
+      <RideTimeBox ride={timeRideOf(ride)} eta={s === "arrived" ? 0 : route.min} />
       {(s === "accepted" || s === "arrived") && rt.riderStopped && <p className="hint">{t("trip.riderStopped")}</p>}
       {s === "in_progress" && <p className="muted small">{t("trip.distance", { km: fmtKm(rt.tripKm) })}</p>}
       {!rt.wakeOk && <p className="hint">{t("wake.body")}</p>}

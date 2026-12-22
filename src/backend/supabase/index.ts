@@ -423,6 +423,15 @@ export class SupabaseBackend implements Backend {
   async releaseBooking(rideId: string) {
     await this.rpc("siosia_release_booking", { p_ride: rideId });
   }
+  // 2.25 (FR-420, V157)
+  async askRideTime(rideId: string, to: number) {
+    const at = new Date(to);
+    if (Number.isNaN(at.getTime())) throw new ServerError("bad_time"); // toISOString would throw a RangeError
+    return this.rpc<RideView>("siosia_ask_ride_time", { p_ride: rideId, p_to: at.toISOString() });
+  }
+  answerRideTime(rideId: string, askId: string, answer: "accept" | "decline" | "withdraw") {
+    return this.rpc<RideView>("siosia_answer_ride_time", { p_ride: rideId, p_ask: askId, p_answer: answer });
+  }
   async savePush(sub: { endpoint: string; p256dh: string; auth: string }) {
     await this.rpc("siosia_save_push", { p_endpoint: sub.endpoint, p_p256dh: sub.p256dh, p_auth: sub.auth });
   }

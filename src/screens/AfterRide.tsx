@@ -21,14 +21,21 @@ const PAID_UNDO_MS = 24 * 3600_000;
 export const afterRideOpen = (r: Pick<RideView, "status" | "endedAt">, now: number): boolean =>
   r.status === "completed" && now <= (r.endedAt ?? 0) + SERVER.afterRideWindowS * 1000;
 
-export function AfterRide({ ride, onDone }: { ride: RideView; onDone: () => void }) {
+export function AfterRide({ ride, onDone, onChange }: { ride: RideView; onDone: () => void; onChange?: (r: RideView) => void }) {
   const { t } = useI18n();
   const [r, setR] = useState(ride);
   const rider = r.role === "rider";
   return (
     <Sheet className="sheet-tall">
       <h2 data-testid="after-ride-title">{t(rider ? "receipt.title" : "summary.title")}</h2>
-      <RideReceipt r={r} onChange={setR} live />
+      <RideReceipt
+        r={r}
+        onChange={(next) => {
+          setR(next);
+          onChange?.(next); // 2.25: whoever holds the summary keeps what was done
+        }}
+        live
+      />
       <button type="button" className="btn btn-primary btn-block" onClick={onDone} data-testid="after-ride-done">
         {t("common.done")}
       </button>

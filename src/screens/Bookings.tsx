@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { InfoTip } from "../components/InfoTip";
 import { AddToCalendar } from "../components/AddToCalendar";
 import { ChatButton } from "../components/ChatSheet";
+import { RideTimeBox, timeRideOf } from "../components/RideTime";
 import { Avatar, DriverIcon } from "../components/ProfileIcon";
 import { Confirm, Money, Panel, RatingBadge, useBusy } from "../components/ui";
 import { coarse, haversineKm } from "../core/geo";
@@ -71,6 +72,7 @@ export function RiderBookingCard({ r, onChanged }: { r: RideView; onChanged: () 
           {error}
         </p>
       )}
+      <RideTimeBox ride={timeRideOf(r)} onChanged={onChanged} />
       <AddToCalendar ride={r} />
       {/* The room opens with the driver (FR-220). */}
       {r.driver && <ChatButton room={`ride:${r.id}`} unread={r.unread} />}
@@ -136,6 +138,7 @@ export function DriverBookingCard({ r, onChanged }: { r: RideView; onChanged: ()
           {error}
         </p>
       )}
+      <RideTimeBox ride={timeRideOf(r)} onChanged={onChanged} />
       <AddToCalendar ride={r} />
       <ChatButton room={`ride:${r.id}`} unread={r.unread} />
       <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirm(true)} data-testid="release-booking">
@@ -238,7 +241,7 @@ export function OpenBookingsList({ open, onChanged }: { open: OpenBooking[]; onC
   );
 }
 
-/** D1's bookings panel (v1, unchanged for an online driver who must not leave D1): P2 and the taken ones. */
+/** D1's bookings panel: P2 and the taken ones (2.25, FR-419, V156: the driver need not stay on D1). */
 export function DriverBookingsPanel() {
   const { t } = useI18n();
   const store = useStore();

@@ -7,6 +7,9 @@ import { I18nProvider, useI18n } from "./i18n";
 import { InviteScreen, Loading, NicknameScreen, SignInScreen, Unavailable, Unsupported } from "./screens/Boot";
 import { wordsOf } from "./components/SignIn";
 import { DriverApp } from "./screens/driver/DriverApp";
+import { DriverLayer } from "./components/DriverLayer";
+import { RideTimeAskCard } from "./components/RideTime";
+import { DriverRuntimeProvider } from "./state/driverRuntime";
 import { VehiclePanel } from "./screens/driver/VehicleForm";
 import { ChatPanel } from "./components/ChatSheet";
 import { ConversationPanel } from "./screens/Conversation";
@@ -61,7 +64,7 @@ function MasterConfirm() {
   );
 }
 
-/** An online driver leaving D1: go offline first, then on to S1 (FR-082) or the screen they asked for. */
+/** 2.25 (FR-419): an online driver asking for Ride goes offline first; the rest of the app is theirs. */
 export function LeaveDriveConfirm() {
   const { t } = useI18n();
   const app = useApp();
@@ -113,9 +116,10 @@ function HeldToast() {
   }, [target, store]);
   if (!target) return null;
   const name = t(target === "catalog" ? "start.siosia" : target === "history" ? "start.history" : "start.planned");
+  const text = target === "ride" ? t("held.ride") : t("held.after", { screen: name });
   return (
     <div className="toast toast-wide" role="status" data-testid="held-toast" onClick={() => store.clearHeldNotice()}>
-      {t("held.after", { screen: name })}
+      {text}
     </div>
   );
 }
@@ -261,10 +265,12 @@ function Screens() {
         );
   }
   return (
-    <>
+    <DriverRuntimeProvider>
       <SharingBanner />
       {!app.online && <OfflineBanner />}
       {main}
+      {app.phase === "ready" && <DriverLayer />}
+      {app.phase === "ready" && <RideTimeAskCard />}
       <LinkToast />
       <PushToast />
       <HeldToast />
@@ -272,7 +278,7 @@ function Screens() {
       <MoveConfirm />
       <LeaveDriveConfirm />
       {app.phase === "ready" && <PanelStack />}
-    </>
+    </DriverRuntimeProvider>
   );
 }
 

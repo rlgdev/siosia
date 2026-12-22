@@ -95,7 +95,11 @@ var TEXTS = {
     ride_searching: ["Looking for another driver", "{driverwho} can't take your ride from {pickup}, so we offer it to other drivers. The fare stays."],
     ride_expired: ["No driver found", "Nobody took your ride from {pickup}{bookedfor}. Ask again if you still need it."],
     ride_taken_away: ["Ride no longer yours", "The ride from {pickup} went to other drivers."],
-    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."]
+    ride_ended: ["Ride ended", "The trip to {dropoff} is marked done. See the receipt."],
+    // 2.25 (FR-420, FR-421): the earlier / no-old-time words come from TIME_TEXTS below.
+    ride_time_asked: ["{who} asks for a later pickup", "{oldwhen} \u2192 {newtime}, from {pickup}. Accept or decline."],
+    ride_time_accepted: ["{who} accepted the new pickup time", "Pickup at {pickup} is now {newwhen}."],
+    ride_time_declined: ["{who} declined the new pickup time", "Pickup at {pickup} stays {oldwhen}."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} \u2192 {dropoff}. We\u017A j\u0105 w Siosi \u2192 Rezerwacje."],
@@ -152,7 +156,10 @@ var TEXTS = {
     ride_searching: ["Szukamy innego kierowcy", "{driverwho} nie mo\u017Ce wzi\u0105\u0107 Twojego kursu z {pickup}, wi\u0119c proponujemy go innym kierowcom. Cena bez zmian."],
     ride_expired: ["Nie znaleziono kierowcy", "Nikt nie wzi\u0105\u0142 Twojego kursu z {pickup}{bookedfor}. Zam\xF3w ponownie, je\u015Bli nadal go potrzebujesz."],
     ride_taken_away: ["Kurs nie jest ju\u017C Tw\xF3j", "Kurs z {pickup} trafi\u0142 do innych kierowc\xF3w."],
-    ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."]
+    ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."],
+    ride_time_asked: ["{who} prosi o p\xF3\u017Aniejszy odbi\xF3r", "{oldwhen} \u2192 {newtime}, z {pickup}. Zaakceptuj lub odrzu\u0107."],
+    ride_time_accepted: ["{who} akceptuje now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} teraz: {newwhen}."],
+    ride_time_declined: ["{who} odrzuca now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} bez zmian: {oldwhen}."]
   }
 };
 var PUSH_KINDS = Object.keys(TEXTS.en);

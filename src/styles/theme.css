@@ -899,21 +899,21 @@ fieldset.field legend {
   box-shadow: var(--shadow-lift);
   cursor: pointer;
 }
-body:has(.sharing-banner) .topbar {
+body:has(.top-stack) .topbar {
   top: calc(var(--banner-h, 60px) + 8px);
 }
 
 .leaflet-top {
   top: calc(64px + var(--safe-top));
 }
-body:has(.sharing-banner) .leaflet-top {
+body:has(.top-stack) .leaflet-top {
   top: calc(var(--banner-h, 60px) + 64px);
 }
 /* The "tap once" hint sits under the top bar, where the zoom buttons are: move them down meanwhile. */
 body:has(.wake-hint) .leaflet-top {
   top: calc(116px + var(--safe-top));
 }
-body:has(.sharing-banner):has(.wake-hint) .leaflet-top {
+body:has(.top-stack):has(.wake-hint) .leaflet-top {
   top: calc(var(--banner-h, 60px) + 116px);
 }
 /* FR-072: 44 px targets for the map's zoom buttons too. */
@@ -1417,7 +1417,8 @@ body > .offer {
 }
 
 .toast {
-  position: absolute;
+  /* the viewport, not the page: seen also on a scrolled one */
+  position: fixed;
   /* above panels (1500), below dialogs (2000) */
   z-index: 1600;
   left: 50%;
@@ -1465,10 +1466,10 @@ body > .offer {
   flex-direction: column;
 }
 /* Panels start below the S4 banner so their back button stays reachable while sharing. */
-body:has(.sharing-banner) .panel {
+body:has(.top-stack) .panel {
   top: var(--banner-h, calc(60px + var(--safe-top)));
 }
-body:has(.sharing-banner) .panel-head {
+body:has(.top-stack) .panel-head {
   padding-top: 10px;
 }
 .panel-head {
@@ -1574,12 +1575,14 @@ body:has(.sharing-banner) .panel-head {
 }
 
 /* S4 + offline banners */
-.sharing-banner {
+.top-stack {
   position: fixed;
   z-index: 2100;
   top: 0;
   left: 0;
   right: 0;
+}
+.sharing-banner {
   padding: calc(8px + var(--safe-top)) 12px 8px;
   background: #0b5a40;
   color: #fff;
@@ -1610,6 +1613,53 @@ body:has(.sharing-banner) .panel-head {
   50% {
     opacity: 0.3;
   }
+}
+/* 2.25 (FR-419): the driver's way back to Drive, under the sharing banner (or alone). */
+.drive-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.drive-bar:first-child {
+  padding-top: calc(8px + var(--safe-top));
+}
+.drive-bar .dot {
+  flex: none;
+  margin: 0;
+}
+.drive-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Pages, S1 and toasts make room for the banner and the bar on every screen. */
+body:has(.top-stack) .home {
+  padding-top: calc(var(--banner-h, 60px) + 16px);
+}
+body:has(.top-stack) .page {
+  padding-top: var(--banner-h, 60px);
+}
+body:has(.top-stack) .page-head {
+  top: var(--banner-h, 60px);
+  padding-top: 10px;
+}
+body:has(.top-stack) .toast {
+  top: calc(var(--banner-h, 60px) + 64px);
+}
+body:has(.top-stack) .push-toast {
+  top: calc(var(--banner-h, 60px) + 118px);
 }
 .offline-banner {
   position: fixed;
@@ -3108,4 +3158,112 @@ html[data-launch] .mode-card:nth-child(4) {
 .conv-compose .row input {
   flex: 1;
   min-width: 0;
+}
+
+/* 2.25 (FR-420–422): a new pickup time — the box in a ride's card, the slider, the card on every screen */
+.ride-time {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ride-time-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.time-change {
+  font-size: 1.35rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+input[type="range"].time-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  touch-action: pan-y;
+  cursor: pointer;
+}
+.time-range::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--chip-bg);
+}
+.time-range::-moz-range-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--chip-bg);
+}
+.time-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 34px;
+  height: 34px;
+  margin-top: -13px;
+  border-radius: 50%;
+  border: 3px solid var(--surface-solid);
+  background: var(--accent-fill);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-lift);
+}
+.time-range::-moz-range-thumb {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 3px solid var(--surface-solid);
+  background: var(--accent-fill);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-lift);
+}
+.time-range:focus-visible::-webkit-slider-thumb {
+  outline: 3px solid var(--info);
+  outline-offset: 3px;
+}
+.time-range:focus-visible::-moz-range-thumb {
+  outline: 3px solid var(--info);
+  outline-offset: 3px;
+}
+.time-ends {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.time-ends span:last-child {
+  text-align: right;
+}
+.modal.stack .row {
+  margin-top: 0;
+}
+/* under the top bar, over the panels (1500), under the offer card (1550), toasts and dialogs */
+.ride-time-card {
+  position: fixed;
+  z-index: 1520;
+  top: calc(var(--banner-h, var(--safe-top)) + 64px);
+  left: 10px;
+  right: 10px;
+  max-width: 480px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 14px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lift);
+}
+.ride-time-card .btn {
+  min-height: 48px;
+}
+/* a notification saying the same (demo backend) stays behind the card: never on its buttons */
+body:has(.ride-time-card) .push-toast {
+  z-index: 1510;
+}
+.time-change .nowrap {
+  white-space: nowrap;
 }
