@@ -176,6 +176,16 @@ export interface AttachedRide {
   timeAsk?: RideTimeAsk | null;
   /** 2.25: the passenger may still ask for another time (mine only): booked, on the way or waiting. */
   canAskTime?: boolean;
+  /** 2.26 (FR-423): the ride's estimated minutes (mine only) — whether a later pickup makes me late. */
+  estMin?: number;
+}
+
+/** 2.26 (FR-424, V161): "running late", said by the driver on the way. */
+export interface RideLate {
+  min: number;
+  at: number;
+  /** Expected at the pickup; null = a ride ordered for now (the map says it). */
+  eta: number | null;
 }
 
 /** 2.25 (FR-420–422, V157): a new pickup time asked by one side of a ride, waiting for the other. */
@@ -188,6 +198,8 @@ export interface RideTimeAsk {
   /** The viewer's own side asked. */
   mine: boolean;
   at: number;
+  /** 2.26 (FR-425, V159): when it lapses unanswered; absent on an older backend (then at `to`). */
+  until?: number;
 }
 
 export interface RideTemplate {
@@ -829,6 +841,8 @@ export type ServerFeature =
   | "comingEnd"
   /** 2.25 (FR-420–422): a new pickup time by agreement (siosia_ask_ride_time, siosia_answer_ride_time). */
   | "rideTime"
+  /** 2.26 (FR-424): the driver says "running late" (siosia_running_late). */
+  | "runningLate"
   /** 2.23 (FR-416): dobry Pancio clears ride prices at 0, its net is services only */
   | "ridesCleared";
 
@@ -1215,6 +1229,10 @@ export interface RideView {
   calendar?: CalendarLinks;
   /** 2.25 (FR-420, V157): the live pickup-time ask (the two parties). */
   timeAsk?: RideTimeAsk | null;
+  /** 2.26 (FR-423, V160): when the confirmed appointment this ride goes to starts — its rider only, never the driver. */
+  apptStartsAt?: number | null;
+  /** 2.26 (FR-424, V161): the driver said they run late (the two parties; the agreed time stays). */
+  late?: RideLate | null;
 }
 
 export interface OfferView {
@@ -1282,6 +1300,8 @@ export interface MyState {
   nextPlanned: NextPlanned | null;
   /** 2.25 (FR-420, V158): the ride with the oldest live time ask waiting for my answer (either role). */
   timeAsk?: RideView | null;
+  /** 2.26 (FR-426, V162): every ask waiting for my answer, oldest first (an older backend: only timeAsk). */
+  timeAsks?: RideView[];
 }
 
 /** A ride booked for later. */

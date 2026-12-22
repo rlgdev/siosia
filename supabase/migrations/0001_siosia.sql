@@ -830,6 +830,10 @@ alter table public.rides add column if not exists unpaid_at timestamptz;
 alter table public.rides add column if not exists booked_by uuid;
 -- 2.25 (FR-420, V157): a new pickup time asked — {id, to, from, by, driver, at}, times in ms; live per siosia_time_live.
 alter table public.rides add column if not exists time_ask jsonb;
+-- 2.26 (FR-425, V159): the sweep looks only at rides with an ask (which may also hold until, remind).
+create index if not exists rides_time_ask_idx on public.rides (id) where time_ask is not null;
+-- 2.26 (FR-424, V161): "running late" — {min, at, driver, sched}, times in ms; live per siosia_late_live.
+alter table public.rides add column if not exists late_note jsonb;
 -- 2.16 (FR-377, CH-15): the last "Apply to past appointments" that changed something — when, from
 -- which day, by whom, and each appointment's cost before and after ([{id, before, after}]); its card
 -- lists them and the contract_applied notification opens it.
@@ -1022,15 +1026,58 @@ create or replace function public.siosia_err(code text) returns jsonb language s
   select jsonb_build_object('error', code);
 $$;
 
--- 2.25 (V157): whether a ride's time ask still stands (twin of timeAskLive in src/core/rideTime.ts):
--- anything that changed the ride's driver, time or stage ends it.
-create or replace function public.siosia_time_live(r public.rides)
+-- 2.26: whether the ride is still the one asked about — its stage, driver and time (twin of timeAskMatches).
+create or replace function public.siosia_time_matches(r public.rides)
 returns boolean language sql stable security definer set search_path = public as $$
   select coalesce(r.time_ask is not null
     and r.status in ('scheduled', 'accepted', 'arrived')
     and r.driver_id::text = r.time_ask ->> 'driver'
-    and siosia_ms(r.scheduled_for) is not distinct from (r.time_ask ->> 'from')::bigint
-    and (r.time_ask ->> 'to')::bigint > siosia_ms(now()), false);
+    and siosia_ms(r.scheduled_for) is not distinct from (r.time_ask ->> 'from')::bigint, false);
+$$;
+
+-- 2.25 (V157, V159): whether a ride's time ask still stands (twin of timeAskLive in src/core/rideTime.ts):
+-- anything that changed the ride's driver, time or stage ends it, and so does its deadline (an ask from
+-- 2.25 has none: it lasts until the asked time).
+create or replace function public.siosia_time_live(r public.rides)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce(siosia_time_matches(r)
+    and (r.time_ask ->> 'to')::bigint > siosia_ms(now())
+    and coalesce((r.time_ask ->> 'until')::bigint, (r.time_ask ->> 'to')::bigint) > siosia_ms(now()), false);
+$$;
+
+-- 2.26 (FR-425, V159): how long an ask made at p_at waits, and when the other side is reminded — times
+-- in ms (twin of askWindow in src/core/rideTime.ts).
+create or replace function public.siosia_ask_window(p_at bigint, p_from bigint, p_to bigint, p_status text)
+returns jsonb language sql immutable as $$
+  select jsonb_build_object('until', u.until, 'remind',
+           case when u.until - p_at >= 240000 then p_at + least(3600000, (u.until - p_at) / 2) end)
+    from (select case when p_status <> 'scheduled' or p_from is null or p_from - p_at <= 3600000
+                      -- least() skips a null p_from (a ride for now)
+                      then least(p_to, greatest(p_at + 120000, least(p_at + 300000, p_from)))
+                      else least(p_to, p_at + 43200000, p_from - 1800000) end as until) u;
+$$;
+
+-- 2.26 (FR-424, V161): the note stands while the same driver is still on the way to the same time.
+create or replace function public.siosia_late_live(r public.rides)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce(r.late_note is not null and r.status = 'accepted'
+    and r.driver_id::text = r.late_note ->> 'driver'
+    and siosia_ms(r.scheduled_for) is not distinct from (r.late_note ->> 'sched')::bigint, false);
+$$;
+
+-- 2.26: when the pickup is now expected, in ms; null for a ride ordered for now.
+create or replace function public.siosia_late_eta(r public.rides)
+returns bigint language sql stable security definer set search_path = public as $$
+  select case when r.late_note ->> 'sched' is null then null
+              else greatest((r.late_note ->> 'sched')::bigint, (r.late_note ->> 'at')::bigint) + (r.late_note ->> 'min')::int * 60000 end;
+$$;
+
+-- 2.26: the live note as a party sees it, {} for anyone else (twin of Engine.lateView).
+create or replace function public.siosia_late_json(r public.rides, p_viewer uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case when coalesce(p_viewer = r.rider_id or p_viewer = r.driver_id, false) and siosia_late_live(r) then
+    jsonb_build_object('late', jsonb_build_object('min', r.late_note -> 'min', 'at', r.late_note -> 'at', 'eta', siosia_late_eta(r)))
+    else '{}'::jsonb end;
 $$;
 
 -- 2.25: the live ask as a party sees it, {} for anyone else (twin of Engine.timeAskView).
@@ -1040,9 +1087,14 @@ returns jsonb language sql stable security definer set search_path = public as $
     jsonb_build_object('timeAsk', jsonb_build_object(
       'id', r.time_ask -> 'id', 'to', r.time_ask -> 'to', 'from', r.time_ask -> 'from', 'by', r.time_ask -> 'by',
       'mine', r.time_ask ->> 'by' = case when p_viewer = r.rider_id then 'rider' else 'driver' end,
-      'at', r.time_ask -> 'at'))
+      'at', r.time_ask -> 'at')
+      || case when r.time_ask ? 'until' then jsonb_build_object('until', r.time_ask -> 'until') else '{}'::jsonb end)
     else '{}'::jsonb end;
 $$;
+
+-- 2.26 (V159): an ask left over from 2.25 that no longer stands ends quietly — it never says "no answer".
+update public.rides r set time_ask = null
+ where r.time_ask is not null and not (r.time_ask ? 'until') and not public.siosia_time_live(r);
 
 create or replace function public.siosia_norm_code(p text) returns text language sql immutable as $$
   select upper(regexp_replace(coalesce(p, ''), '\s+', '', 'g'));
@@ -1463,6 +1515,8 @@ returns jsonb language sql stable security definer set search_path = public as $
                 -- 2.25 (FR-420): may I ask for another pickup time, and the live ask
                 'canAskTime', x.status in ('scheduled', 'accepted', 'arrived'))
                 || siosia_time_ask_json(x::public.rides, p_viewer)
+                -- 2.26 (FR-423): how long the ride takes — whether a later pickup makes me late
+                || jsonb_build_object('estMin', x.est_min)
               else '{}'::jsonb end
            order by x.scheduled_for), '[]'::jsonb)
     from (select distinct on (r.rider_id, r.leg) r.* from rides r
@@ -1817,6 +1871,13 @@ returns jsonb language sql stable security definer set search_path = public as $
     || case when v.party then siosia_ride_pay(r) else '{}'::jsonb end
     -- 2.25 (FR-420, V157): the live pickup-time ask — the two parties
     || siosia_time_ask_json(r, p_viewer)
+    -- 2.26 (FR-424, V161): "running late" — the two parties
+    || siosia_late_json(r, p_viewer)
+    -- 2.26 (FR-423, V160): when the confirmed appointment a ride there goes to starts — its rider's only
+    || case when r.rider_id = p_viewer and r.leg = 'there' then
+         coalesce((select jsonb_build_object('apptStartsAt', siosia_ms(a.starts_at)) from appointments a
+                    where a.id = r.appointment_id and a.status = 'accepted'), '{}'::jsonb)
+       else '{}'::jsonb end
   from (select coalesce(p_viewer = r.rider_id or p_viewer = r.driver_id, false) as party) v;
 $$;
 
@@ -1910,9 +1971,9 @@ end $$;
 create or replace function public.siosia_push_max_age(p_kind text)
 returns interval language sql immutable as $$
   select make_interval(mins => case
-    when p_kind in ('driver_arrived', 'driver_departed', 'driver_coming', 'client_coming') then 10
+    when p_kind in ('driver_arrived', 'driver_departed', 'driver_coming', 'client_coming', 'driver_late') then 10
     when p_kind in ('request_new', 'booking_open', 'time_to_go', 'ride_searching', 'ride_taken_away') then 15
-    when p_kind in ('ride_cancelled', 'ride_expired', 'ride_time_asked', 'ride_time_accepted', 'ride_time_declined') then 60
+    when p_kind in ('ride_cancelled', 'ride_expired', 'ride_time_asked', 'ride_time_accepted', 'ride_time_declined', 'ride_time_unanswered') then 60
     when p_kind in ('chat_message', 'reaction', 'ride_ended') then 24 * 60
     else 72 * 60 end);
 $$;
@@ -1930,7 +1991,8 @@ $$;
 create or replace function public.siosia_push_event_key(p_kind text)
 returns text language sql immutable as $$
   select case when p_kind in ('appt_reminder', 'booking_new', 'booking_taken', 'booking_released', 'booking_moved') then 'at'
-              when p_kind in ('ride_time_asked', 'ride_time_accepted', 'ride_time_declined') then 'to' end; -- 2.25
+              when p_kind in ('ride_time_asked', 'ride_time_accepted', 'ride_time_declined') then 'to' -- 2.25
+              when p_kind = 'ride_late' then 'etaAt' end; -- 2.26: nothing to say once they are there
 $$;
 
 -- Whether that moment has passed (a value that is no time: never).
@@ -2271,7 +2333,7 @@ $$;
 -- §6 rule 7) and, when pg_cron is available, every 10 seconds.
 create or replace function public.siosia_sweep()
 returns void language plpgsql security definer set search_path = public as $$
-declare c app_config; o record; r record; v_rider_busy boolean;
+declare c app_config; o record; r record; v_rider_busy boolean; t rides; v_now bigint; v_asker uuid; v_other uuid; v_params jsonb;
 begin
   if not pg_try_advisory_xact_lock(727274) then return; end if;
   select * into c from app_config where id = 1;
@@ -2288,6 +2350,35 @@ begin
   exception when others then
     raise warning 'siosia_sweep: family skipped: %', sqlerrm;
   end;
+  -- 0a. 2.26 (FR-425, V159): time asks — one whose ride moved on is dropped silently; past its deadline
+  --     it ends and the asker is told; half-way the other side is reminded once. Only rows with
+  --     something to do are locked (twin of Engine.sweepTimeAsks).
+  v_now := siosia_ms(now());
+  for t in select x.* from rides x
+            where x.time_ask is not null
+              and (not siosia_time_matches(x)
+                   or coalesce((x.time_ask ->> 'until')::bigint, (x.time_ask ->> 'to')::bigint) <= v_now
+                   or (x.time_ask ->> 'remind')::bigint <= v_now)
+            for update skip locked loop
+    begin
+      v_asker := case when t.time_ask ->> 'by' = 'rider' then t.rider_id else (t.time_ask ->> 'driver')::uuid end;
+      v_other := case when t.time_ask ->> 'by' = 'rider' then (t.time_ask ->> 'driver')::uuid else t.rider_id end;
+      v_params := jsonb_build_object('at', t.scheduled_for, 'to', to_timestamp((t.time_ask ->> 'to')::bigint / 1000.0),
+                                     'from', t.scheduled_for, 'booked', t.status = 'scheduled', 'pickup', t.pickup_label);
+      if not siosia_time_matches(t) then
+        update rides set time_ask = null where id = t.id;
+      elsif coalesce((t.time_ask ->> 'until')::bigint, (t.time_ask ->> 'to')::bigint) <= v_now then
+        update rides set time_ask = null where id = t.id;
+        perform siosia_push(v_asker, 'ride_time_unanswered', t.id, v_params || jsonb_build_object('who', siosia_nick(v_other)));
+      else
+        update rides set time_ask = jsonb_set(time_ask, '{remind}', 'null'::jsonb) where id = t.id;
+        perform siosia_push(v_other, 'ride_time_asked', t.id,
+                            v_params || jsonb_build_object('who', siosia_nick(v_asker), 'again', true));
+      end if;
+    exception when others then
+      raise warning 'siosia_sweep: time ask % skipped: %', t.id, sqlerrm;
+    end;
+  end loop;
   -- 0. bookings: a claimed one starts (driver on the way) booking_lead_min before its time; an
   --    unclaimed one opens to normal dispatch booking_open_min before. Either waits while its
   --    people are busy and gives up 15 minutes after the booked time.
@@ -2381,6 +2472,11 @@ begin
              and (d.user_id is null or d.last_seen < now() - interval '15 minutes')
              -- a booked ride gives its driver until 15 min after the booked time to show up
              and (x.scheduled_for is null or x.scheduled_for + interval '15 minutes' <= now())
+             -- 2.26 (V161): a driver who said "running late" is given that much longer
+             and not (siosia_late_live(x::public.rides)
+                      and now() < greatest(coalesce(x.scheduled_for, to_timestamp((x.late_note ->> 'at')::bigint / 1000.0)),
+                                           to_timestamp((x.late_note ->> 'at')::bigint / 1000.0))
+                                  + make_interval(mins => (x.late_note ->> 'min')::int + 15))
            for update of x skip locked loop
     if siosia_redispatch(r.id, 'driver_lost', r.driver_id) then
       update driver_status set online = false where user_id = r.driver_id;
@@ -2477,9 +2573,16 @@ end $$;
 drop function if exists public.siosia_state_json(uuid);
 create or replace function public.siosia_state_json(p_user uuid, p_lat float8 default null, p_lng float8 default null)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare r rides; o offers; p rides; c app_config;
+declare r rides; o offers; p rides; c app_config; v_asks jsonb;
 begin
   select * into c from app_config where id = 1;
+  -- 2.26 (V162): every live time ask waiting for my answer, oldest first
+  select coalesce(jsonb_agg(siosia_ride_json(x, p_user) order by (x.time_ask ->> 'at')::bigint, x.id), '[]'::jsonb)
+    into v_asks
+    from rides x
+   where x.time_ask is not null and (x.rider_id = p_user or x.driver_id = p_user)
+     and x.time_ask ->> 'by' <> case when x.rider_id = p_user then 'rider' else 'driver' end
+     and siosia_time_live(x);
   select * into r from rides
    where status in ('requested','accepted','arrived','in_progress') and (rider_id = p_user or driver_id = p_user)
    order by requested_at desc limit 1;
@@ -2502,12 +2605,9 @@ begin
           and siosia_same_realm(p_user, x.rider_id)
           and siosia_km(p_lat, p_lng, x.pickup_lat, x.pickup_lng) <= c.dispatch_radius_km) end,
     'pendingReceipt', case when p.id is null then null else siosia_ride_json(p, p_user) end,
-    -- 2.25 (V158): my ride with the oldest live time ask waiting for my answer
-    'timeAsk', (select siosia_ride_json(x, p_user) from rides x
-                 where x.time_ask is not null and (x.rider_id = p_user or x.driver_id = p_user)
-                   and x.time_ask ->> 'by' <> case when x.rider_id = p_user then 'rider' else 'driver' end
-                   and siosia_time_live(x)
-                 order by (x.time_ask ->> 'at')::bigint limit 1),
+    -- 2.25 (V158): my ride with the oldest live time ask waiting for my answer; 2.26 (V162): all of them
+    'timeAsk', v_asks -> 0,
+    'timeAsks', v_asks,
     'bookings', (select count(*) from rides x where x.status = 'scheduled' and x.rider_id = p_user),
     'driverBookings', (select count(*) from rides x where x.status = 'scheduled' and x.driver_id = p_user),
     'hasProfile', exists (select 1 from profiles where user_id = p_user and not deleted),
@@ -2694,7 +2794,9 @@ returns jsonb language sql stable security definer set search_path = public as $
                                 -- 2.24 (FR-418): heading home ends a running childcare appointment
                                 'comingEnd',
                                 -- 2.25 (FR-420–422): a new pickup time by agreement (siosia_ask_ride_time)
-                                'rideTime'))
+                                'rideTime',
+                                -- 2.26 (FR-424): the driver says "running late" (siosia_running_late)
+                                'runningLate'))
   from app_config where id = 1;
 $$;
 
@@ -3492,24 +3594,56 @@ returns boolean language sql stable security definer set search_path = public as
        and x.scheduled_for >= coalesce(r.scheduled_for, now()) + make_interval(mins => greatest(r.est_min, 1))));
 $$;
 
--- V158: the ride takes its new time; status, driver and fare stay.
+-- 2.26 (V160): minutes after its appointment's start that a ride there, picked up at p_at, arrives
+-- (twin of Engine.lateMin / lateForStart).
+create or replace function public.siosia_late_min(r public.rides, p_at timestamptz)
+returns int language sql stable security definer set search_path = public as $$
+  select coalesce((select greatest(0, ceil(extract(epoch from (p_at + make_interval(mins => r.est_min) - a.starts_at)) / 60.0))::int
+                     from appointments a
+                    where r.leg = 'there' and a.id = r.appointment_id and a.status = 'accepted' and p_at is not null), 0);
+$$;
+
+-- 2.26 (FR-423, V160): the new time counts — the appointment's other person hears how late the passenger
+-- will be, or that they are on time again; never the ride's driver, who agreed to it (twin of Engine.tellLate).
+create or replace function public.siosia_tell_late(r public.rides, p_old timestamptz)
+returns void language plpgsql security definer set search_path = public as $$
+declare a appointments; v_late int; v_other uuid;
+begin
+  v_late := siosia_late_min(r, r.scheduled_for);
+  if v_late = siosia_late_min(r, p_old) then return; end if;
+  select * into a from appointments where id = r.appointment_id;
+  v_other := case when r.rider_id = a.client_id then a.provider_id else a.client_id end;
+  if v_other is null or v_other = r.rider_id or v_other is not distinct from r.driver_id then return; end if;
+  perform siosia_push_appt(v_other, 'ride_late', a.id, siosia_appt_params(a)
+    || jsonb_build_object('who', siosia_nick(r.rider_id), 'minutes', v_late,
+                          'etaAt', r.scheduled_for + make_interval(mins => r.est_min)));
+end $$;
+
+-- V158: the ride takes its new time; status, driver and fare stay. Both callers come through here, so
+-- the lateness (V160) is told from here.
 create or replace function public.siosia_apply_ride_time(p_ride uuid, p_to timestamptz)
-returns public.rides language sql security definer set search_path = public as $$
+returns public.rides language plpgsql security definer set search_path = public as $$
+declare o rides; r rides;
+begin
+  select * into o from rides where id = p_ride for update;
   update rides set
     -- a ride for now gets a booked time: "will set off" must not be said after it did
     departed_at = case when scheduled_for is null then coalesce(departed_at, accepted_at) else departed_at end,
     dispatch_started_at = case when status = 'scheduled' then p_to else dispatch_started_at end,
     scheduled_for = p_to,
-    time_ask = null
+    time_ask = null,
+    late_note = null -- 2.26: agreed back to the old time, an old "running late" must not come back
   where id = p_ride
-  returning *;
-$$;
+  returning * into r;
+  perform siosia_tell_late(r, o.scheduled_for);
+  return r;
+end $$;
 
 create or replace function public.siosia_ask_ride_time(p_ride uuid, p_to timestamptz)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v_err text := siosia_guard(true); v_uid uuid := auth.uid(); r rides; v_driver uuid; v_role text;
-  v_to timestamptz; v_min timestamptz; v_max timestamptz; v_from timestamptz;
+  v_to timestamptz; v_min timestamptz; v_max timestamptz; v_from timestamptz; v_at bigint;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   select driver_id into v_driver from rides where id = p_ride and (rider_id = v_uid or driver_id = v_uid);
@@ -3537,8 +3671,11 @@ begin
     return siosia_ok(siosia_ride_json(r, v_uid));
   end if;
   v_from := r.scheduled_for;
+  v_at := siosia_ms(clock_timestamp());
   update rides set time_ask = jsonb_build_object('id', gen_random_uuid()::text, 'to', siosia_ms(v_to), 'from', siosia_ms(v_from),
-                                                 'by', v_role, 'driver', r.driver_id, 'at', siosia_ms(clock_timestamp()))
+                                                 'by', v_role, 'driver', r.driver_id, 'at', v_at)
+                              -- 2.26 (V159): its deadline and reminder
+                              || siosia_ask_window(v_at, siosia_ms(v_from), siosia_ms(v_to), r.status)
    where id = r.id returning * into r;
   perform siosia_push(case when v_role = 'rider' then r.driver_id else r.rider_id end, 'ride_time_asked', r.id,
                       jsonb_build_object('at', r.scheduled_for, 'to', v_to, 'from', v_from, 'booked', r.status = 'scheduled',
@@ -3842,6 +3979,31 @@ begin
     update rides set departed_at = now() where id = p_ride returning * into r;
     perform siosia_push(r.rider_id, 'driver_departed', r.id, jsonb_build_object('driver', siosia_nick(v_uid)));
   end if;
+  return siosia_ok(siosia_ride_json(r, v_uid));
+end $$;
+
+-- 2.26 (FR-424, V161, feature runningLate): the driver on the way says about how many minutes late. The
+-- agreed time stays; the rider is told (the same minutes again within a minute ring no second time).
+-- Twin of Engine.runningLate.
+create or replace function public.siosia_running_late(p_ride uuid, p_minutes int)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); r rides; v_now bigint;
+begin
+  if v_err is not null then return siosia_err(v_err); end if;
+  update driver_status set last_seen = now() where user_id = v_uid and online;
+  select * into r from rides where id = p_ride for update;
+  if r.id is null or r.driver_id is distinct from v_uid then return siosia_err('not_found'); end if;
+  if r.status <> 'accepted' then return siosia_err('illegal_transition'); end if;
+  if p_minutes is null or p_minutes not in (5, 10, 15) then return siosia_err('bad_input'); end if;
+  v_now := siosia_ms(clock_timestamp());
+  if siosia_late_live(r) and (r.late_note ->> 'min')::int = p_minutes and (r.late_note ->> 'at')::bigint > v_now - 60000 then
+    return siosia_ok(siosia_ride_json(r, v_uid));
+  end if;
+  update rides set late_note = jsonb_build_object('min', p_minutes, 'at', v_now, 'driver', v_uid, 'sched', siosia_ms(r.scheduled_for))
+   where id = p_ride returning * into r;
+  perform siosia_push(r.rider_id, 'driver_late', r.id,
+                      jsonb_build_object('at', r.scheduled_for, 'minutes', p_minutes,
+                                         'etaAt', to_timestamp(siosia_late_eta(r) / 1000.0), 'driver', siosia_nick(v_uid)));
   return siosia_ok(siosia_ride_json(r, v_uid));
 end $$;
 
@@ -9017,6 +9179,7 @@ grant execute on function public.siosia_release_booking(uuid) to authenticated;
 -- 2.25 (FR-420–422)
 grant execute on function public.siosia_ask_ride_time(uuid, timestamptz) to authenticated;
 grant execute on function public.siosia_answer_ride_time(uuid, text, text) to authenticated;
+grant execute on function public.siosia_running_late(uuid, int) to authenticated; -- 2.26 (FR-424)
 grant execute on function public.siosia_save_push(text, text, text) to authenticated;
 -- 2.0
 grant execute on function public.siosia_catalog() to authenticated;

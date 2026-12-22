@@ -4,7 +4,8 @@
 
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { pushEventKey, pushMaxAgeMin, pushText } from "../../supabase/functions/_shared/push-text";
-import { createHarness, errorOf, type Json, type SqlHarness } from "./sql-harness";
+import { askWindow } from "../../src/core/rideTime";
+import { createHarness, errorOf, MIGRATION, type Json, type SqlHarness } from "./sql-harness";
 
 const U = {
   client: "00000000-0000-4000-8000-000000000501",
@@ -80,7 +81,7 @@ describe("asking and answering (FR-420–422)", () => {
     const id = await claimed(t);
     const v = await ask("client", id, t + 10 * MIN + 30_000);
     expect(askOf(v)).toMatchObject({ to: t + 10 * MIN, from: t, by: "rider", mine: true });
-    expect(Object.keys(askOf(v)).sort()).toEqual(["at", "by", "from", "id", "mine", "to"]);
+    expect(Object.keys(askOf(v)).sort()).toEqual(["at", "by", "from", "id", "mine", "to", "until"]);
     expect(v.scheduledFor).toBe(t);
     expect(askOf(await view("driver", id))).toMatchObject({ mine: false });
     expect((await state("driver")).timeAsk).toMatchObject({ id });
@@ -274,11 +275,19 @@ describe("twins and privileges", () => {
       ["select public.siosia_apply_ride_time($1, now())", [id]],
       ["select public.siosia_time_live(null::public.rides)", []],
       ["select public.siosia_time_clash(null::public.rides, now())", []],
-      ["select public.siosia_time_ask_json(null::public.rides, $1)", [U.client]]
+      ["select public.siosia_time_ask_json(null::public.rides, $1)", [U.client]],
+      ["select public.siosia_time_matches(null::public.rides)", []],
+      ["select public.siosia_ask_window(1, 2, 3, 'scheduled')", []],
+      ["select public.siosia_late_live(null::public.rides)", []],
+      ["select public.siosia_late_eta(null::public.rides)", []],
+      ["select public.siosia_late_json(null::public.rides, $1)", [U.client]],
+      ["select public.siosia_late_min(null::public.rides, now())", []],
+      ["select public.siosia_tell_late(null::public.rides, now())", []]
     ] as const)
       expect(await errorOf(h.as(U.client, sql, [...args]))).toMatch(/permission denied for function/);
     expect(await errorOf(h.asAnonRole("select public.siosia_ask_ride_time($1, now())", [id]))).toMatch(/permission denied for function/);
-    expect((await h.asAnonRole<Json>("select public.siosia_config()")).features).toContain("rideTime");
+    expect(await errorOf(h.asAnonRole("select public.siosia_running_late($1, 5)", [id]))).toMatch(/permission denied for function/);
+    expect((await h.asAnonRole<Json>("select public.siosia_config()")).features).toEqual(expect.arrayContaining(["rideTime", "runningLate"]));
   });
 });
 
@@ -368,5 +377,327 @@ describe("offers (V156, V158)", () => {
     await h.db.exec("delete from public.rides;");
     await call("client", "siosia_request_ride", [PARK, HOME, 5, 15, false]);
     expect((await call<Json>("other", "siosia_heartbeat", [PARK.lat, PARK.lng])).offer).toMatchObject({ scheduledFor: null });
+  });
+});
+
+// ---------- 2.26 (FR-423–426, V159–V162). Same cases as ride-time.test.ts (V19). ----------
+
+const told = async () => (await sent()).filter((s) => /^(ride_time_asked|ride_time_unanswered|ride_late|driver_late)>/.test(s));
+const stored = async (id: unknown) => (await h.admin("select time_ask from public.rides where id = $1", [id])).rows[0]?.time_ask as Json | null;
+/** Moves the ask's deadline and/or reminder into the past (SQL has no fake clock). */
+const due = (id: unknown, ...keys: ("until" | "remind")[]) =>
+  h.admin(`update public.rides set time_ask = time_ask ${keys.map((k) => `|| jsonb_build_object('${k}', public.siosia_ms(now()) - 1000)`).join(" ")} where id = $1`, [id]);
+const sweep = () => h.admin("select public.siosia_sweep()");
+
+describe("how long an ask waits (V159)", () => {
+  it("siosia_ask_window is the twin of askWindow", async () => {
+    const at = Date.UTC(2026, 9, 20, 10, 0) + 1;
+    const H = 60 * MIN;
+    for (const [from, to, status] of [
+      [at + 24 * H, at + 25 * H, "scheduled"],
+      [at + 2 * H, at + 2 * H + 10 * MIN, "scheduled"],
+      [at + H + MIN, at + H + 5 * MIN, "scheduled"],
+      [at + H, at + H + 10 * MIN, "scheduled"],
+      [at + 3 * MIN, at + 10 * MIN, "scheduled"],
+      [at + MIN, at + 10 * MIN, "scheduled"],
+      [at - 10 * MIN, at + 5 * MIN, "arrived"],
+      [at + 2 * H, at + 2 * H + MIN, "accepted"],
+      [null, at + 20 * MIN - 1, "accepted"],
+      [null, at + 4 * MIN, "accepted"],
+      [null, at + 3 * MIN, "accepted"],
+      [null, at + MIN, "accepted"],
+      [null, at + 4 * MIN + 1, "accepted"] // an odd half: both round down
+    ] as const) {
+      const r = (await h.admin("select public.siosia_ask_window($1, $2, $3, $4) as w", [at, from, to, status])).rows[0];
+      expect(r.w).toEqual(askWindow(at, from, to, status));
+    }
+  });
+});
+
+describe("reminded once, then silence is said (V159)", () => {
+  for (const [who, other] of [["client", "driver"], ["driver", "client"]] as const)
+    it(`${who} asks: one reminder to ${other}, one "no answer" to ${who}`, async () => {
+      const t = soon(120);
+      const id = await claimed(t);
+      const a = askOf(await ask(who, id, t + 10 * MIN));
+      expect(a.until).toBe(t - 30 * MIN);
+      await clearOutbox();
+      await sweep();
+      expect(await told()).toEqual([]);
+      await due(id, "remind");
+      await sweep();
+      await sweep();
+      expect(await told()).toEqual([`ride_time_asked>${other}`]);
+      const p = (await outbox())[0].params;
+      expect(p).toMatchObject({ again: true, booked: true, who: NAMES[who] });
+      expect([Date.parse(String(p.to)), Date.parse(String(p.from)), Date.parse(String(p.at))]).toEqual([t + 10 * MIN, t, t]);
+      expect(pushText("ride_time_asked", p as never, "en", "Europe/Warsaw", String(id)).title).toBe(`Still waiting: ${NAMES[who]} asks for a later pickup`);
+      expect(askOf(await view(other, id))).toMatchObject({ id: a.id, until: a.until });
+      await clearOutbox();
+      await due(id, "until");
+      expect(await view(other, id)).not.toHaveProperty("timeAsk");
+      await sweep();
+      await sweep();
+      expect(await told()).toEqual([`ride_time_unanswered>${who}`]);
+      expect((await outbox())[0].params).toMatchObject({ who: NAMES[other], booked: true });
+      expect(await stored(id)).toBeNull();
+      expect((await view(who, id)).scheduledFor).toBe(t);
+      expect(await errorOf(answer(other, id, a.id, "accept"))).toBe("changed");
+    });
+
+  it("an answer after the deadline gets changed, and the asker has been told", async () => {
+    const id = await nowRide();
+    const a = askOf(await ask("client", id, soon(20)));
+    expect(Number(a.until) - Number(a.at)).toBe(5 * MIN);
+    await clearOutbox();
+    await due(id, "until");
+    expect(await errorOf(answer("driver", id, a.id, "accept"))).toBe("changed");
+    expect(await told()).toEqual(["ride_time_unanswered>client"]);
+  });
+
+  describe("an ask that ended another way says nothing", () => {
+    const quiet = async (id: unknown) => {
+      await clearOutbox();
+      // only the stored ask is touched: the cause is already there when the deadline and reminder come due
+      await h.admin("update public.rides set time_ask = time_ask || jsonb_build_object('until', 1, 'remind', 1) where id = $1 and time_ask is not null", [id]);
+      await sweep();
+      expect(await told()).toEqual([]);
+      expect(await stored(id)).toBeNull();
+    };
+    const asked = async () => {
+      const t = soon(300);
+      const id = await claimed(t);
+      await ask("client", id, t + 10 * MIN);
+      return { t, id };
+    };
+    it("the trip starts", async () => {
+      const { id } = await asked();
+      await h.admin("update public.rides set status = 'in_progress', started_at = now() where id = $1", [id]);
+      await quiet(id);
+    });
+    it("the ride is cancelled", async () => {
+      const { id } = await asked();
+      await call("client", "siosia_cancel_ride", [id, "other"]);
+      await quiet(id);
+    });
+    it("the driver releases it", async () => {
+      const { id } = await asked();
+      await call("driver", "siosia_release_booking", [id]);
+      await quiet(id);
+    });
+    it("it is redispatched", async () => {
+      const { id } = await asked();
+      await h.admin("update public.rides set status = 'accepted', accepted_at = now() where id = $1", [id]);
+      await call("driver", "siosia_cancel_ride", [id, "other"]);
+      await quiet(id);
+    });
+    it("an appointment change moves it", async () => {
+      const t = soon(300);
+      const apptId = await appointment(t - 90 * MIN);
+      const r = await book(t, apptId);
+      await call("driver", "siosia_claim_booking", [r.id]);
+      await ask("client", r.id, t + 10 * MIN);
+      await call("client", "siosia_propose_change", [apptId, { kind: "move", startsAt: t - 30 * MIN, durationMin: 60 }]);
+      await call("driver", "siosia_answer_change", [apptId, "accept"]);
+      await quiet(r.id);
+    });
+    it("heading home moves it", async () => {
+      const a = await call<Json>("client", "siosia_request_service", ["childcare", pub.driver, iso(soon(120)), 300, HOME, "", null]);
+      await call("driver", "siosia_answer_appointment", [a.id, "accept"]);
+      await h.admin("update public.appointments set starts_at = now() - interval '220 minutes', requested_at = now() - interval '30 days' where id = $1", [a.id]);
+      const t = soon(100);
+      const r = await book(t, a.id);
+      await call("other", "siosia_claim_booking", [r.id]);
+      await ask("client", r.id, t + 10 * MIN);
+      await call("client", "siosia_coming_home", [a.id, 20]);
+      await quiet(r.id);
+    });
+  });
+
+  it("2.25 leftovers: the migration drops a dead ask quietly and keeps a live one", async () => {
+    const t = soon(120);
+    const dead = await claimed(t);
+    await ask("client", dead, t + 10 * MIN);
+    const live = await claimed(t + 24 * 60 * MIN);
+    const a = askOf(await ask("client", live, t + 24 * 60 * MIN + 10 * MIN));
+    await h.admin("update public.rides set time_ask = time_ask - 'until' - 'remind'");
+    // dead though it still matches: the asked time has passed — the sweep alone would say "no answer"
+    await h.admin("update public.rides set time_ask = jsonb_set(time_ask, '{to}', to_jsonb(public.siosia_ms(now()) - 1000)) where id = $1", [dead]);
+    await clearOutbox();
+    await h.db.exec(MIGRATION);
+    expect(await stored(dead)).toBeNull(); // the migration's doing, before any sweep
+    await sweep();
+    expect(await sent()).toEqual([]);
+    expect(await stored(dead)).toBeNull();
+    expect(askOf(await view("driver", live))).not.toHaveProperty("until");
+    expect(await answer("driver", live, a.id, "accept")).toMatchObject({ scheduledFor: t + 24 * 60 * MIN + 10 * MIN });
+  });
+});
+
+describe("late for the appointment (V160)", () => {
+  const thereBook = (t: number, apptId: unknown) => call<Json>("client", "siosia_book_ride", [PARK, HOME, 5, 15, false, iso(t), apptId, "there"]);
+  /** A ride there for the client, arriving 5 minutes early, driven by `driver`. */
+  async function there(driver: Who | null = "other") {
+    const t = soon(300);
+    const apptId = await appointment(t + 20 * MIN);
+    const r = await thereBook(t, apptId);
+    if (driver) await call(driver, "siosia_claim_booking", [r.id]);
+    await clearOutbox();
+    return { t, apptId, id: r.id };
+  }
+  const agree = async (asker: Who, id: unknown, to: number, other: Who) => answer(other, id, askOf(await ask(asker, id, to)).id, "accept");
+  const lates = async () => (await outbox()).filter((r) => r.kind === "ride_late");
+
+  it("the carer hears how late, then that the passenger is on time again; unchanged says nothing", async () => {
+    const { t, id } = await there();
+    await agree("client", id, t + 4 * MIN, "other");
+    expect(await lates()).toEqual([]);
+    await agree("client", id, t + 8 * MIN, "other");
+    expect((await lates())[0].params).toMatchObject({ minutes: 3 });
+    await clearOutbox();
+    await agree("client", id, t + 14 * MIN, "other"); // late already, now later: told again
+    const [p] = await lates();
+    expect(p.who).toBe("driver");
+    expect(p.params).toMatchObject({ who: "Toria", minutes: 9, client: "Toria", provider: "Roman" });
+    expect([Date.parse(String(p.params.etaAt)), Date.parse(String(p.params.at))]).toEqual([t + 29 * MIN, t + 20 * MIN]);
+    expect(p.params.service).toBeTruthy();
+    await clearOutbox();
+    await agree("other", id, t + 2 * MIN, "client");
+    expect((await lates())[0].params).toMatchObject({ minutes: 0 });
+  });
+
+  it("not the driver who agreed to it", async () => {
+    const { t, id } = await there("driver");
+    await agree("client", id, t + 14 * MIN, "driver");
+    expect(await lates()).toEqual([]);
+  });
+
+  it("a booking nobody took tells at once", async () => {
+    const { t, id } = await there(null);
+    await ask("client", id, t + 15 * MIN);
+    expect((await lates()).map((r) => [r.who, r.params.minutes])).toEqual([["driver", 10]]);
+  });
+
+  it("only the passenger sees the start and the minutes: never a driver (FR-114)", async () => {
+    const { t, apptId, id } = await there(null);
+    expect((await view("client", id)).apptStartsAt).toBe(t + 20 * MIN);
+    const open = await call<Json[]>("other", "siosia_open_bookings", [PARK.lat, PARK.lng]);
+    expect(open).toHaveLength(1);
+    expect(open[0].ride).not.toHaveProperty("apptStartsAt");
+    await call("other", "siosia_claim_booking", [id]);
+    expect(await view("other", id)).not.toHaveProperty("apptStartsAt");
+    const rides = async (who: Who) => (await call<Json>(who, "siosia_get_appointment", [apptId])).rides as Json[];
+    expect((await rides("client"))[0]).toMatchObject({ mine: true, estMin: 15 });
+    expect((await rides("driver"))[0]).not.toHaveProperty("estMin");
+    await shift(id, soon(10));
+    await call("other", "siosia_cancel_ride", [id, "other"]);
+    await h.admin("update public.rides set excluded = '{}' where id = $1", [id]);
+    await call("other", "siosia_set_online", [true]);
+    const offer = (await call<Json>("other", "siosia_heartbeat", [PARK.lat, PARK.lng])).offer as Json;
+    expect(offer.rideId).toBe(id);
+    expect(offer).not.toHaveProperty("apptStartsAt");
+  });
+});
+
+describe("running late (V161)", () => {
+  const late = (who: Who, id: unknown, min: number | null) => call<Json>(who, "siosia_running_late", [id, min]);
+  const accepted = async (t = soon(120)) => {
+    const id = await claimed(t);
+    await h.admin("update public.rides set status = 'accepted', accepted_at = now() where id = $1", [id]);
+    await clearOutbox();
+    return id;
+  };
+
+  it("a time agreed away and back does not bring the old note back", async () => {
+    const t = soon(120);
+    const id = await accepted(t);
+    await late("driver", id, 10);
+    for (const to of [t + 10 * MIN, t]) {
+      const a = (await call<Json>("driver", "siosia_ask_ride_time", [id, new Date(to).toISOString()])).timeAsk as Json;
+      await call("client", "siosia_answer_ride_time", [id, a.id, "accept"]);
+    }
+    expect((await view("client", id)).scheduledFor).toBe(t);
+    expect((await view("client", id)).late).toBeUndefined();
+  });
+
+  it("the driver says it, both see it, the rider is told once per minutes and time", async () => {
+    const t = soon(120);
+    const id = await accepted(t);
+    const v = await late("driver", id, 10);
+    expect(v.late).toMatchObject({ min: 10, eta: t + 10 * MIN });
+    expect((await view("client", id)).late).toEqual(v.late);
+    expect(v.scheduledFor).toBe(t);
+    expect(await told()).toEqual(["driver_late>client"]);
+    const p = (await outbox())[0].params;
+    expect(p).toMatchObject({ minutes: 10, driver: "Roman" });
+    expect([Date.parse(String(p.etaAt)), Date.parse(String(p.at))]).toEqual([t + 10 * MIN, t]);
+    expect((await late("driver", id, 10)).late).toEqual(v.late);
+    expect(await told()).toHaveLength(1);
+    expect((await late("driver", id, 15)).late).toMatchObject({ min: 15 });
+    await h.admin("update public.rides set late_note = late_note || jsonb_build_object('at', public.siosia_ms(now()) - 61000) where id = $1", [id]);
+    await late("driver", id, 15);
+    expect(await told()).toHaveLength(3);
+  });
+
+  it("who and when; ends on arrival or a change of time", async () => {
+    const t = soon(120);
+    const id = await claimed(t);
+    expect(await errorOf(late("client", id, 5))).toBe("not_found");
+    expect(await errorOf(late("other", id, 5))).toBe("not_found");
+    expect(await errorOf(late("driver", "00000000-0000-4000-8000-0000000005ff", 5))).toBe("not_found");
+    expect(await errorOf(late("driver", id, 5))).toBe("illegal_transition");
+    await h.admin("update public.rides set status = 'accepted', accepted_at = now() where id = $1", [id]);
+    for (const bad of [7, null]) expect(await errorOf(late("driver", id, bad))).toBe("bad_input");
+    await late("driver", id, 5);
+    await answer("driver", id, askOf(await ask("client", id, t + 10 * MIN)).id, "accept");
+    expect(await view("client", id)).not.toHaveProperty("late");
+    await late("driver", id, 5);
+    await call("driver", "siosia_advance", [id, "arrived", null]);
+    expect(await view("client", id)).not.toHaveProperty("late");
+  });
+
+  it("a ride for now has no expected time", async () => {
+    const id = await nowRide();
+    expect((await late("driver", id, 5)).late).toMatchObject({ eta: null });
+    expect((await outbox())[0].params).toMatchObject({ etaAt: null });
+  });
+
+  it("a silent driver who said so is given that much longer", async () => {
+    const id = await accepted();
+    await late("driver", id, 15);
+    /** The ride booked `ago` minutes back, the note said a minute before it, the driver silent since. */
+    const age = async (ago: number) => {
+      await shift(id, soon(-ago));
+      await h.admin(
+        "update public.rides set late_note = late_note || jsonb_build_object('sched', public.siosia_ms(scheduled_for), 'at', public.siosia_ms(scheduled_for) - 60000) where id = $1",
+        [id]
+      );
+      await h.admin("update public.driver_status set last_seen = now() - interval '1 hour' where user_id = $1", [U.driver]);
+      await sweep();
+      return (await h.admin("select status from public.rides where id = $1", [id])).rows[0].status;
+    };
+    expect(await age(25)).toBe("accepted"); // without the note: lost since 15 minutes after the booked time
+    expect(await age(32)).toBe("requested");
+  });
+
+  it("push ages and event keys of the 2.26 kinds match push-text", async () => {
+    for (const k of ["ride_time_unanswered", "ride_late", "driver_late"]) {
+      const r = (await h.admin("select extract(epoch from public.siosia_push_max_age($1))/60 as m, public.siosia_push_event_key($1) as k", [k])).rows[0];
+      expect([Number(r.m), r.k]).toEqual([pushMaxAgeMin(k), pushEventKey(k)]);
+    }
+  });
+});
+
+describe("several asks (V162)", () => {
+  it("timeAsks holds every live ask awaiting me, oldest first; timeAsk is the first", async () => {
+    const t = soon(120);
+    const a = await claimed(t);
+    const b = await claimed(t + 24 * 60 * MIN);
+    await ask("client", b, t + 24 * 60 * MIN + 5 * MIN);
+    await ask("client", a, t + 5 * MIN);
+    const s = await state("driver");
+    expect((s.timeAsks as Json[]).map((r) => r.id)).toEqual([b, a]);
+    expect((s.timeAsk as Json).id).toBe(b);
+    expect(await state("client")).toMatchObject({ timeAsk: null, timeAsks: [] });
   });
 });

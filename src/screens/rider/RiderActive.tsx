@@ -4,6 +4,7 @@
 import { BookedFor } from "../../components/BookedFor";
 import { ChatButton } from "../../components/ChatSheet";
 import { RideTimeBox, timeRideOf } from "../../components/RideTime";
+import { timeText } from "../../components/when";
 import { DriverIcon } from "../../components/ProfileIcon";
 import { useEffect, useState } from "react";
 import { Confirm, Money, RatingBadge, Sheet, fmtMin } from "../../components/ui";
@@ -30,7 +31,7 @@ interface Props {
 }
 
 export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd, min, onMin }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const app = useApp();
   const store = useStore();
   const [confirm, setConfirm] = useState(false);
@@ -78,6 +79,14 @@ export function RiderActive({ ride, rt, route, busy, error, onCancel, onEnd, min
         {statusText}
         {eta && <strong> · {eta}</strong>}
       </p>
+      {/* 2.26 (FR-424): the driver said they are late; the agreed time stays */}
+      {status === "accepted" && ride.late && (
+        <p className="late-warn" role="status" data-testid="driver-late">
+          {ride.late.eta === null || ride.late.eta <= store.serverNow()
+            ? t("late.note", { name: d?.nickname ?? "", n: ride.late.min })
+            : t("late.noteEta", { name: d?.nickname ?? "", n: ride.late.min, time: timeText(ride.late.eta, locale) })}
+        </p>
+      )}
       {rt.driverPresent === false && status === "in_progress" && <p className="hint">{t("active.reconnecting")}</p>}
       {paused && status !== "in_progress" && (
         <p className="hint" data-testid="driver-paused">

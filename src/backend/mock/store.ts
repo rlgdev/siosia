@@ -13,7 +13,11 @@ function load(): DbState {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as DbState;
-      if (parsed && parsed.version === 1) return parsed;
+      if (parsed && parsed.version === 1) {
+        // 2.26 (V159): an ask left over from 2.25 whose time has passed ends quietly (as the SQL migration does).
+        for (const r of Object.values(parsed.rides)) if (r.timeAsk && r.timeAsk.until === undefined && r.timeAsk.to <= Date.now()) r.timeAsk = null;
+        return parsed;
+      }
     }
     return emptyDb();
   } catch {

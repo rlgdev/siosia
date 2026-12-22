@@ -1190,7 +1190,16 @@ export const en = {
   "rtime.clash": "That time clashes with another ride or appointment — pick another.",
   "rtime.accepted": "{name} accepted: pickup {time}",
   "rtime.stays": "The pickup time stays {time}",
-  "rtime.staysNow": "The pickup time doesn't change"
+  "rtime.staysNow": "The pickup time doesn't change",
+  "rtime.waitingUntil": "Asked for {time} — waiting for {name} until {until}",
+  "rtime.late": "You'd arrive about {n} min after the start.",
+  "rtime.more": "{n} more waiting",
+  "late.ask": "Running late?",
+  "late.button": "Running about {n} minutes late",
+  "late.minutes": "+{n} min",
+  "late.known": "{name} knows: about {n} min late",
+  "late.note": "{name} is running about {n} min late",
+  "late.noteEta": "{name} is running about {n} min late — expected about {time}"
 } as const;
 
 export type MessageKey = keyof typeof en;

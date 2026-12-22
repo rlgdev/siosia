@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/App";
 import type { Backend, RideChannel } from "../../src/backend/types";
 import { RiderBookingCard } from "../../src/screens/Bookings";
-import { RideTimeBox, timeRideOf } from "../../src/components/RideTime";
+import { DriverTrip } from "../../src/screens/driver/DriverTrip";
+import { notificationIcon } from "../../src/components/Notifications";
+import { RideTimeBox, timeRideOf, timeRideOfAttached } from "../../src/components/RideTime";
 import { RiderActive } from "../../src/screens/rider/RiderActive";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
-import { ServerError, type MyState, type Profile, type RideTimeAsk, type RideView } from "../../src/core/types";
+import { ServerError, type AttachedRide, type MyState, type Profile, type RideTimeAsk, type RideView } from "../../src/core/types";
 import { I18nProvider } from "../../src/i18n";
 import * as device from "../../src/services/device";
 import { AppStore, StoreContext } from "../../src/state/store";
@@ -413,5 +415,217 @@ describe("the card on every screen", () => {
     await settle();
     await app.push({ ride: ride({ status: "accepted" }) });
     expect(screen.queryByTestId("ride-time-toast")).toBeNull();
+  });
+});
+
+// ---------- 2.26 (FR-423–426) ----------
+
+/** The appointment starts 14:45; the ride takes 12 min: a pickup after 14:33 is late. */
+const START = AT + 15 * MIN;
+const there = (over: Partial<RideView> = {}) => ride({ apptStartsAt: START, ...over });
+
+describe("late for the appointment", () => {
+  it("the slider says it while sliding, politely once it rests, and Send stays open", async () => {
+    await box(there());
+    const s = await open();
+    slide(s, 3);
+    expect(screen.queryByTestId("ride-time-late")).toBeNull();
+    slide(s, 10);
+    expect(screen.getByTestId("ride-time-late")).toHaveTextContent("You'd arrive about 7 min after the start.");
+    expect(screen.getByTestId("ride-time-late-said")).toHaveTextContent("");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("ride-time-late-said")).toHaveTextContent("about 7 min");
+    expect(screen.getByTestId("ride-time-send")).toBeEnabled();
+  });
+
+  it("never for a driver, and nothing from an older backend", async () => {
+    const d = await box(there({ role: "driver" }));
+    slide(await open(), 15);
+    expect(screen.queryByTestId("ride-time-late")).toBeNull();
+    d.view.unmount();
+    await box(ride());
+    slide(await open(), 15);
+    expect(screen.queryByTestId("ride-time-late")).toBeNull();
+  });
+
+  it("the passenger sees it in the box when the driver asked", async () => {
+    await box(there({ timeAsk: ask({ by: "driver" }) }));
+    expect(screen.getByTestId("ride-time-late")).toHaveTextContent("about 7 min");
+  });
+
+  it("in the appointment: only the ride there, only when confirmed", () => {
+    const r = { rideId: "r1", leg: "there", scheduledFor: AT, driver: null, estMin: 12 } as unknown as AttachedRide;
+    expect(timeRideOfAttached(r, { status: "accepted", startsAt: START }).startsAt).toBe(START);
+    expect(timeRideOfAttached(r, { status: "requested", startsAt: START }).startsAt).toBeNull();
+    expect(timeRideOfAttached({ ...r, leg: "back" }, { status: "accepted", startsAt: START }).startsAt).toBeNull();
+  });
+});
+
+describe("how long an ask waits", () => {
+  it("says until when, within the next hour only, and lapses then", async () => {
+    await box(ride({ timeAsk: ask({ mine: true, until: NOW + 3 * MIN }) }));
+    expect(screen.getByTestId("ride-time-waiting")).toHaveTextContent("Asked for 14:40 — waiting for Ewa until 14:03");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4 * MIN);
+    });
+    expect(screen.queryByTestId("ride-time-waiting")).toBeNull();
+    expect(screen.getByTestId("ride-time-change")).toBeInTheDocument();
+  });
+
+  it("further off: no 'until'", async () => {
+    await box(ride({ timeAsk: ask({ mine: true, until: NOW + 90 * MIN, to: AT + 120 * MIN }) }));
+    expect(screen.getByTestId("ride-time-waiting")).not.toHaveTextContent("until");
+  });
+});
+
+describe("nobody answered", () => {
+  it("the card goes at the deadline, not at the asked time", async () => {
+    vi.spyOn(device, "chime").mockImplementation(() => {});
+    await start(state({ timeAsks: [ride({ role: "driver", timeAsk: ask({ id: "lapse", until: NOW + 3000 }) })] }));
+    expect(screen.getByTestId("ride-time-card")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.queryByTestId("ride-time-card")).toBeNull();
+  });
+
+  it("the asker is told the old time stays", async () => {
+    const app = await start(state({ ride: ride({ status: "accepted", timeAsk: ask({ id: "silent", mine: true, until: NOW + 3000 }) }) }));
+    await app.push({ ride: ride({ status: "accepted" }) });
+    expect(screen.getByTestId("ride-time-toast")).toHaveTextContent("The pickup time stays 14:30");
+  });
+
+  it("the bell's new kinds open the ride under way, or the appointment", () => {
+    const store = makeStore(calls() as unknown as Partial<Backend>);
+    (store as unknown as { snap: object }).snap = { ...store.get(), my: state({ ride: ride({ status: "accepted" }) }) };
+    const go = vi.spyOn(store, "go").mockImplementation(() => {});
+    const panel = vi.spyOn(store, "openPanel").mockImplementation(() => {});
+    const tap = (kind: string, params = {}, appointmentId: string | null = null) =>
+      store.openNotification({ id: "n", kind, params, appointmentId, rideId: "r1", read: false, createdAt: NOW } as never);
+    tap("driver_late");
+    tap("ride_time_unanswered");
+    expect(go.mock.calls).toEqual([["ride"], ["ride"]]);
+    tap("ride_late", {}, "a1");
+    expect(panel).toHaveBeenCalledWith("appointment", "a1");
+  });
+});
+
+describe("several asks", () => {
+  const one = (id: string, label: string, over: Partial<RideView> = {}) =>
+    ride({ id, role: "driver", pickup: { lat: 52.2, lng: 21, label }, timeAsk: ask({ id: `ask-${id}` }), ...over });
+
+  it("one card at a time with the number waiting; hiding and answering bring the next, each with its chime", async () => {
+    const chime = vi.spyOn(device, "chime").mockImplementation(() => {});
+    const asks = [one("a", "First"), one("b", "Second"), one("c", "Third")];
+    const app = await start(state({ timeAsk: asks[0], timeAsks: asks }));
+    const card = () => screen.getByTestId("ride-time-card");
+    expect(card()).toHaveTextContent("First");
+    expect(screen.getByTestId("ride-time-more")).toHaveTextContent("2 more waiting");
+    fireEvent.click(screen.getByTestId("ride-time-hide"));
+    await settle();
+    expect(card()).toHaveTextContent("Second");
+    expect(screen.getByTestId("ride-time-more")).toHaveTextContent("1 more waiting");
+    // the same finger's second tap was not meant for the card that slid in
+    fireEvent.click(screen.getByTestId("ride-time-hide"));
+    fireEvent.click(screen.getByTestId("ride-time-card-accept"));
+    await settle();
+    expect(card()).toHaveTextContent("Second");
+    expect(app.answerRideTime).not.toHaveBeenCalled();
+    const real = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(real + 600);
+    fireEvent.click(screen.getByTestId("ride-time-card-accept"));
+    await settle();
+    expect(app.answerRideTime).toHaveBeenCalledWith("b", "ask-b", "accept");
+    await app.push({ timeAsk: asks[0], timeAsks: [asks[0], asks[2]] });
+    expect(card()).toHaveTextContent("Third");
+    expect(screen.queryByTestId("ride-time-more")).toBeNull();
+    expect(chime).toHaveBeenCalledTimes(3);
+  });
+
+  it("the passenger's card says they would be late", async () => {
+    vi.spyOn(device, "chime").mockImplementation(() => {});
+    await start(state({ timeAsks: [there({ timeAsk: ask({ id: "late-card", by: "driver" }) })] }));
+    expect(screen.getByTestId("ride-time-card")).toHaveTextContent("You'd arrive about 7 min after the start.");
+  });
+});
+
+describe("running late", () => {
+  const rt = { fix: null, wakeOk: true, riderPos: null, riderStopped: false, tripKm: 0 } as never;
+  const trip = (store: AppStore, r: RideView) => (
+    <StoreContext.Provider value={store}>
+      <I18nProvider lang="en">
+        <DriverTrip ride={r} rt={rt} route={{ line: null, km: 4, min: 11, estimate: false }} timers={DEFAULT_CONFIG.timers} busy={false} error={null} onAdvance={() => {}} onCancel={() => {}} />
+      </I18nProvider>
+    </StoreContext.Provider>
+  );
+  const driving = (over: Partial<RideView> = {}) => ride({ role: "driver", status: "accepted", ...over });
+
+  it("one tap sends once, the chosen one stays marked", async () => {
+    const runningLate = vi.fn(async () => driving());
+    const store = makeStore({ ...calls(), runningLate } as unknown as Partial<Backend>);
+    const view = render(trip(store, driving()));
+    const ten = screen.getByRole("button", { name: "Running about 10 minutes late" });
+    expect(screen.queryByText(/knows:/)).toBeNull();
+    fireEvent.click(ten);
+    fireEvent.click(ten);
+    await settle();
+    expect(runningLate).toHaveBeenCalledTimes(1);
+    expect(runningLate).toHaveBeenCalledWith("r1", 10);
+    view.rerender(trip(store, driving({ late: { min: 10, at: NOW, eta: AT + 10 * MIN } })));
+    expect(screen.getByTestId("late-known")).toHaveTextContent("Toria knows: about 10 min late");
+    expect(screen.getByTestId("late-10")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("late-5")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("a refusal is shown", async () => {
+    const runningLate = vi.fn(async () => {
+      throw new ServerError("illegal_transition");
+    });
+    render(trip(makeStore({ ...calls(), runningLate } as unknown as Partial<Backend>), driving()));
+    fireEvent.click(screen.getByTestId("late-5"));
+    await settle();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("only on the way, and only with the feature", () => {
+    const arrived = render(trip(makeStore(calls() as unknown as Partial<Backend>), driving({ status: "arrived" })));
+    expect(screen.queryByTestId("running-late")).toBeNull();
+    arrived.unmount();
+    render(trip(makeStore(calls() as unknown as Partial<Backend>, false), driving()));
+    expect(screen.queryByTestId("running-late")).toBeNull();
+  });
+
+  it("the rider is told, with the time when there is one", async () => {
+    const active = (r: RideView) => (
+      <StoreContext.Provider value={makeStore(calls() as unknown as Partial<Backend>)}>
+        <I18nProvider lang="en">
+          <RiderActive
+            ride={r}
+            rt={{ driverPos: null, driverSeenAt: null, driverPresent: true, sharingOn: false, setSharingOn: () => {}, fix: null }}
+            route={{ line: null, km: null, min: null, estimate: false }}
+            busy={false}
+            error={null}
+            onCancel={() => {}}
+          />
+        </I18nProvider>
+      </StoreContext.Provider>
+    );
+    const view = render(active(ride({ status: "accepted", late: { min: 5, at: NOW, eta: AT + 5 * MIN } })));
+    expect(screen.getByTestId("driver-late")).toHaveTextContent("Ewa is running about 5 min late — expected about 14:35");
+    view.rerender(active(ride({ status: "accepted", scheduledFor: null, late: { min: 15, at: NOW, eta: null } })));
+    expect(screen.getByTestId("driver-late").textContent).toBe("Ewa is running about 15 min late");
+    // that moment has passed too: no time that is no longer true
+    view.rerender(active(ride({ status: "accepted", late: { min: 5, at: NOW - 30 * MIN, eta: NOW - 25 * MIN } })));
+    expect(screen.getByTestId("driver-late").textContent).toBe("Ewa is running about 5 min late");
+    view.rerender(active(ride({ status: "arrived", late: { min: 5, at: NOW, eta: null } })));
+    expect(screen.queryByTestId("driver-late")).toBeNull();
+  });
+
+  it("the bell's glyphs: the appointment's for a late passenger, the car for the ride's own", () => {
+    expect(notificationIcon("ride_late")).toBe("calendar");
+    expect(notificationIcon("driver_late")).toBe("car");
+    expect(notificationIcon("ride_time_unanswered")).toBe("car");
   });
 });

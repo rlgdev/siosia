@@ -19,7 +19,7 @@ import { isActive, rideOverdueMs } from "./lifecycle";
 import { summarizeRatings } from "./rating";
 import { addDays, addWeeksWallClock, localDate, localMidnight, weekOf } from "./time";
 import { comingEndLength, isChildcare, RIDE_HOME_AFTER_MIN } from "./comingEnd";
-import { timeAskLive, timeBounds } from "./rideTime";
+import { askWindow, lateForStart, timeAskLive, timeAskMatches, timeBounds } from "./rideTime";
 import { cents, priceFor, round2 } from "./money";
 import {
   ServerError,
@@ -27,6 +27,7 @@ import {
   type AppointmentView,
   type AttachedKid,
   type AttachedRide,
+  type RideLate,
   type RideTimeAsk,
   type AttachedStatus,
   type CatalogEntry,
@@ -252,7 +253,9 @@ export interface RideRow {
   /** Review of 2.16 (FR-372): when the rider took "paid" back — once per ride. */
   unpaidAt?: number | null;
   /** 2.25 (FR-420, V157): a new pickup time asked, with the driver and time it was asked about; live per timeAskLive. */
-  timeAsk?: { id: string; to: number; from: number | null; by: Role; driver: string; at: number } | null;
+  timeAsk?: { id: string; to: number; from: number | null; by: Role; driver: string; at: number; until?: number; remind?: number | null } | null;
+  /** 2.26 (FR-424, V161): "running late", with the driver and time it was said about; live per lateLive. */
+  lateNote?: { min: number; at: number; driver: string; sched: number | null } | null;
 }
 
 /** 2.0: an appointment (one occurrence of a series, or a single one). */
@@ -1672,6 +1675,7 @@ export class Engine {
     const offerRow = Object.values(this.db.offers).find((o) => o.driverId === uid && o.status === "offered") ?? null;
     const queued = Object.values(this.db.offers).filter((o) => o.driverId === uid && o.status === "queued").length;
     const driver = this.db.drivers[uid];
+    const timeAsks = this.awaitingTimes(uid);
     return {
       serverNow: this.now,
       ride: ride ? this.rideView(ride, uid) : null,
@@ -1681,7 +1685,8 @@ export class Engine {
       hasVehicle: !!this.db.vehicles[uid],
       nearbyRequests: pos && isValidLatLng(pos) ? this.countNearby(uid, pos) : null,
       pendingReceipt: this.pendingReceipt(uid),
-      timeAsk: this.awaitingTime(uid),
+      timeAsk: timeAsks[0] ?? null,
+      timeAsks,
       bookings: Object.values(this.db.rides).filter((r) => r.status === "scheduled" && r.riderId === uid).length,
       driverBookings: Object.values(this.db.rides).filter((r) => r.status === "scheduled" && r.driverId === uid).length,
       hasProfile: !!this.db.users[uid] && !this.db.users[uid].deleted,
@@ -2068,7 +2073,7 @@ export class Engine {
       return this.rideView(r, uid);
     }
     const from = r.scheduledFor ?? null;
-    r.timeAsk = { id: this.nextId("ta"), to: t, from, by: role, driver: r.driverId, at: this.now };
+    r.timeAsk = { id: this.nextId("ta"), to: t, from, by: role, driver: r.driverId, at: this.now, ...askWindow(this.now, from, t, r.status) };
     this.notifyRide(r);
     this.pushTo(role === "rider" ? r.driverId : r.riderId, "ride_time_asked", r, {
       to: t,
@@ -2105,12 +2110,68 @@ export class Engine {
 
   /** 2.25 (V158): the ride takes its new time; status, driver and fare stay. Twin of siosia_apply_ride_time. */
   private applyRideTime(r: RideRow, to: number): void {
+    const lateBefore = r.scheduledFor == null ? 0 : this.lateMin(r, r.scheduledFor);
     // A ride for now gets a booked time: "will set off" must not be said after it did.
     if (r.scheduledFor == null) r.departedAt = r.departedAt ?? r.acceptedAt;
     r.scheduledFor = to;
     if (r.status === "scheduled") r.dispatchStartedAt = to;
     r.timeAsk = null;
+    r.lateNote = null; // 2.26: agreed back to the old time, an old "running late" must not come back
     this.notifyRide(r);
+    this.tellLate(r, to, lateBefore);
+  }
+
+  /** 2.26 (V160): minutes after its appointment's start that a ride there, picked up at `t`, arrives. */
+  private lateMin(r: RideRow, t: number): number {
+    const a = r.leg === "there" && r.appointmentId ? this.db.appointments?.[r.appointmentId] : undefined;
+    return a && a.status === "accepted" ? lateForStart(a.startsAt, r.estMin, t) : 0;
+  }
+
+  /**
+   * 2.26 (FR-423, V160): the new time counts — the appointment's other person hears how late the
+   * passenger will be, or that they are on time again; never the ride's driver, who agreed to it.
+   * Twin of siosia_tell_late.
+   */
+  private tellLate(r: RideRow, to: number, before: number): void {
+    const late = this.lateMin(r, to);
+    if (late === before) return;
+    const a = this.db.appointments![r.appointmentId!];
+    const other = r.riderId === a.clientId ? a.providerId : a.clientId;
+    if (!other || other === r.riderId || other === r.driverId) return;
+    this.pushAppt(other, "ride_late", a, { who: this.nick(r.riderId), minutes: late, etaAt: to + r.estMin * 60_000 });
+  }
+
+  /**
+   * 2.26 (FR-425, V159): an ask whose ride moved on is dropped silently; past its deadline it ends and
+   * the asker is told; half-way the other side is reminded once. Twin of step 0a of siosia_sweep.
+   */
+  private sweepTimeAsks(): void {
+    for (const r of Object.values(this.db.rides)) {
+      const a = r.timeAsk;
+      if (!a) continue;
+      // One row must never stop the sweep, which runs inside every call.
+      try {
+        const matches = timeAskMatches(r);
+        const over = this.now >= (a.until ?? a.to);
+        if (matches && !over && !(a.remind != null && a.remind <= this.now)) continue;
+        const asker = a.by === "rider" ? r.riderId : a.driver;
+        const other = a.by === "rider" ? a.driver : r.riderId;
+        const params = { to: a.to, from: a.from, booked: r.status === "scheduled", pickup: r.pickup.label };
+        if (!matches) {
+          r.timeAsk = null;
+          this.notifyRide(r);
+        } else if (over) {
+          r.timeAsk = null;
+          this.notifyRide(r);
+          this.pushTo(asker, "ride_time_unanswered", r, { ...params, who: this.nick(other) });
+        } else {
+          a.remind = null;
+          this.pushTo(other, "ride_time_asked", r, { ...params, who: this.nick(asker), again: true });
+        }
+      } catch (e) {
+        console.warn("sweep: time ask skipped", r.id, e);
+      }
+    }
   }
 
   /**
@@ -2158,15 +2219,15 @@ export class Engine {
   private timeAskView(r: RideRow, viewer: string | null): { timeAsk?: RideTimeAsk } {
     const a = r.timeAsk;
     if (!a || (r.riderId !== viewer && r.driverId !== viewer) || !timeAskLive(r, this.now)) return {};
-    return { timeAsk: { id: a.id, to: a.to, from: a.from, by: a.by, mine: a.by === (r.riderId === viewer ? "rider" : "driver"), at: a.at } };
+    return { timeAsk: { id: a.id, to: a.to, from: a.from, by: a.by, mine: a.by === (r.riderId === viewer ? "rider" : "driver"), at: a.at, ...(a.until === undefined ? {} : { until: a.until }) } };
   }
 
-  /** 2.25 (V158): my ride with the oldest live ask waiting for my answer. */
-  private awaitingTime(uid: string): RideView | null {
-    const r = Object.values(this.db.rides)
+  /** 2.26 (V162): my rides with a live ask waiting for my answer, oldest ask first. */
+  private awaitingTimes(uid: string): RideView[] {
+    return Object.values(this.db.rides)
       .filter((x) => x.timeAsk && (x.riderId === uid || x.driverId === uid) && x.timeAsk.by !== (x.riderId === uid ? "rider" : "driver") && timeAskLive(x, this.now))
-      .sort((a, b) => a.timeAsk!.at - b.timeAsk!.at)[0];
-    return r ? this.rideView(r, uid) : null;
+      .sort((a, b) => a.timeAsk!.at - b.timeAsk!.at)
+      .map((r) => this.rideView(r, uid));
   }
 
   // ---------- driver ----------
@@ -2296,6 +2357,43 @@ export class Engine {
     return this.rideView(r, uid);
   }
 
+  /**
+   * 2.26 (FR-424, V161): the driver on the way says about how late. The agreed time stays; the rider is
+   * told (the same minutes again within a minute ring no second time). Twin of siosia_running_late.
+   */
+  runningLate(uid: string, rideId: string, minutes: number): RideView {
+    this.requireUser(uid);
+    this.touchDriver(uid);
+    const r = this.db.rides[rideId];
+    if (!r || r.driverId !== uid) throw new ServerError("not_found");
+    if (r.status !== "accepted") throw new ServerError("illegal_transition");
+    if (minutes !== 5 && minutes !== 10 && minutes !== 15) throw new ServerError("bad_input");
+    const cur = r.lateNote;
+    if (cur && this.lateLive(r) && cur.min === minutes && this.now - cur.at < 60_000) return this.rideView(r, uid);
+    r.lateNote = { min: minutes, at: this.now, driver: uid, sched: r.scheduledFor ?? null };
+    this.notifyRide(r);
+    this.pushTo(r.riderId, "driver_late", r, { minutes, etaAt: this.lateEta(r), driver: this.nick(uid) });
+    return this.rideView(r, uid);
+  }
+
+  /** 2.26 (V161): the note stands while the same driver is still on the way to the same time (twin of siosia_late_live). */
+  private lateLive(r: RideRow): boolean {
+    const n = r.lateNote;
+    return !!n && r.status === "accepted" && r.driverId === n.driver && (r.scheduledFor ?? null) === n.sched;
+  }
+
+  /** 2.26: when the pickup is now expected; null for a ride ordered for now. */
+  private lateEta(r: RideRow): number | null {
+    const n = r.lateNote!;
+    return n.sched === null ? null : Math.max(n.sched, n.at) + n.min * 60_000;
+  }
+
+  /** 2.26: the live note as a party sees it; nothing for anyone else. Twin of siosia_late_json. */
+  private lateView(r: RideRow, viewer: string | null): { late?: RideLate } {
+    if ((r.riderId !== viewer && r.driverId !== viewer) || !this.lateLive(r)) return {};
+    return { late: { min: r.lateNote!.min, at: r.lateNote!.at, eta: this.lateEta(r) } };
+  }
+
   advance(uid: string, rideId: string, to: "arrived" | "in_progress" | "completed", actualKm?: number): RideView {
     this.requireUser(uid);
     this.touchDriver(uid);
@@ -2407,6 +2505,7 @@ export class Engine {
     const { offerS } = this.cfg.timers;
     this.sweepAppointments();
     this.sweepFamily();
+    this.sweepTimeAsks();
     this.sweepBookings();
     this.sweepDirect(); // 2.17 (V126): the 12-month retention of General threads
     for (const o of Object.values(this.db.offers)) {
@@ -2432,6 +2531,9 @@ export class Engine {
       } else if ((r.status === "accepted" || r.status === "arrived") && r.driverId) {
         // A booked ride gives its driver until 15 min after the booked time to show up.
         if (r.scheduledFor != null && this.now < r.scheduledFor + SERVER.bookingLateS * 1000) continue;
+        // 2.26 (V161): a driver who said "running late" is given that much longer.
+        const n = r.lateNote;
+        if (n && this.lateLive(r) && this.now < Math.max(n.sched ?? n.at, n.at) + n.min * 60_000 + SERVER.rideDriverLostS * 1000) continue;
         const d = this.db.drivers[r.driverId];
         // Silent for minutes is normal on an iPhone (screen locked, Maps in front): wait longer.
         if (!d || this.now - d.lastSeen > SERVER.rideDriverLostS * 1000) {
@@ -4519,7 +4621,8 @@ export class Engine {
               unread: r.driverId ? this.unreadIn(`ride:${r.id}`, viewer) : 0,
               // 2.25 (FR-420): may I ask for another pickup time, and the live ask
               canAskTime: r.status === "scheduled" || r.status === "accepted" || r.status === "arrived",
-              ...this.timeAskView(r, viewer)
+              ...this.timeAskView(r, viewer),
+              estMin: r.estMin
             }
           : {})
       }));
@@ -6827,8 +6930,16 @@ export class Engine {
       appointmentId: role === "rider" ? r.appointmentId ?? null : null,
       leg: role === "rider" ? r.leg ?? null : null,
       ...this.timeAskView(r, viewer),
+      ...this.lateView(r, viewer),
+      ...this.apptStartView(r, viewer),
       calendar: { google: null, ics: null }
     };
+  }
+
+  /** 2.26 (FR-423, V160): the start of the confirmed appointment a ride there goes to — its rider's only. */
+  private apptStartView(r: RideRow, viewer: string): { apptStartsAt?: number } {
+    const a = r.riderId === viewer && r.leg === "there" && r.appointmentId ? this.db.appointments?.[r.appointmentId] : undefined;
+    return a && a.status === "accepted" ? { apptStartsAt: a.startsAt } : {};
   }
 
   private offerView(o: OfferRow): OfferView {

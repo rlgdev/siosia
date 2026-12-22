@@ -136,6 +136,16 @@ describe("the rider's waiting sheet lowers to one line (FR-411, V147)", () => {
     expect(screen.getByTestId("sheet-toggle")).toHaveFocus();
   });
 
+  it("2.26: the driver says they run late: it comes back raised", () => {
+    const on = (over: Partial<RideView> = {}) => ride({ status: "accepted", driver: { nickname: "Ewa", rating: { mean: null, count: 0 }, vehicle: null }, ...over });
+    const { store } = mount("en", on());
+    fireEvent.click(screen.getByTestId("sheet-toggle"));
+    expect(screen.getByTestId("ride-sheet")).toHaveAttribute("data-min", "1");
+    setRide(store, on({ late: { min: 10, at: Date.now(), eta: null } }));
+    expect(screen.getByTestId("ride-sheet")).not.toHaveAttribute("data-min");
+    expect(screen.getByTestId("driver-late")).toHaveTextContent("Ewa is running about 10 min late");
+  });
+
   it("a new status raises it again (what changed is seen)", () => {
     const r = ride({ status: "accepted", acceptedAt: Date.now(), driver: { nickname: "Roman", rating: { mean: null, count: 0 }, icon: null, vehicle: null } } as Partial<RideView>);
     const { store } = mount("en", r);

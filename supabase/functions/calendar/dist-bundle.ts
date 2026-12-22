@@ -99,7 +99,11 @@ var TEXTS = {
     // 2.25 (FR-420, FR-421): the earlier / no-old-time words come from TIME_TEXTS below.
     ride_time_asked: ["{who} asks for a later pickup", "{oldwhen} \u2192 {newtime}, from {pickup}. Accept or decline."],
     ride_time_accepted: ["{who} accepted the new pickup time", "Pickup at {pickup} is now {newwhen}."],
-    ride_time_declined: ["{who} declined the new pickup time", "Pickup at {pickup} stays {oldwhen}."]
+    ride_time_declined: ["{who} declined the new pickup time", "Pickup at {pickup} stays {oldwhen}."],
+    // 2.26 (FR-423–425)
+    ride_time_unanswered: ["No answer from {who}", "The pickup stays {oldwhen}."],
+    ride_late: ["{who} will be about {minutes} min late", "{service} {when}: expected about {eta}."],
+    driver_late: ["{driver} is running late", "About {minutes} min late \u2014 expect pickup around {eta}."]
   },
   pl: {
     booking_new: ["Nowa rezerwacja {when}", "{pickup} \u2192 {dropoff}. We\u017A j\u0105 w Siosi \u2192 Rezerwacje."],
@@ -159,7 +163,10 @@ var TEXTS = {
     ride_ended: ["Kurs zako\u0144czony", "Przejazd do {dropoff} jest oznaczony jako zako\u0144czony. Zobacz rachunek."],
     ride_time_asked: ["{who} prosi o p\xF3\u017Aniejszy odbi\xF3r", "{oldwhen} \u2192 {newtime}, z {pickup}. Zaakceptuj lub odrzu\u0107."],
     ride_time_accepted: ["{who} akceptuje now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} teraz: {newwhen}."],
-    ride_time_declined: ["{who} odrzuca now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} bez zmian: {oldwhen}."]
+    ride_time_declined: ["{who} odrzuca now\u0105 godzin\u0119 odbioru", "Odbi\xF3r z {pickup} bez zmian: {oldwhen}."],
+    ride_time_unanswered: ["Brak odpowiedzi: {who}", "Odbi\xF3r bez zmian: {oldwhen}."],
+    ride_late: ["{who} sp\xF3\u017Ani si\u0119 ok. {minutes} min", "{service} {when}: na miejscu ok. {eta}."],
+    driver_late: ["{driver} si\u0119 sp\xF3\u017Ani", "Sp\xF3\u017Anienie ok. {minutes} min \u2014 odbi\xF3r ok. {eta}."]
   }
 };
 var PUSH_KINDS = Object.keys(TEXTS.en);

@@ -345,7 +345,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
           {a.rides
             .filter((r) => r.mine && (r.canAskTime || r.timeAsk))
             .map((r) => (
-              <RideTimeBox key={`time-${r.rideId}`} ride={timeRideOfAttached(r)} title={t(`appt.leg.${r.leg}` as MessageKey)} onChanged={reload} />
+              <RideTimeBox key={`time-${r.rideId}`} ride={timeRideOfAttached(r, a)} title={t(`appt.leg.${r.leg}` as MessageKey)} onChanged={reload} />
             ))}
           {/* 2.15 (FR-350): my ride's thread with its driver, from the moment one took it (not only once it is live) */}
           {a.rides

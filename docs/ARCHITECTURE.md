@@ -732,3 +732,20 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   answer toast for the asker where the backend has no in-app push). Feature `rideTime` (V89).
   Release order: Edge Functions, then the SQL, then the app.
 
+### 2.26: late is said, silence is said (FR-423–426, V159–V162)
+
+- Deadline: `askWindow` (`src/core/rideTime.ts`) / `siosia_ask_window` set `until` and `remind` in
+  `rides.time_ask` when the ask is made. An ask without `until` (2.25) lasts until `to`; the migration
+  silently clears those that no longer stand. Partial index `rides_time_ask_idx`.
+- Sweep (`Engine.sweepTimeAsks`, step 0a of `siosia_sweep`, before the bookings): ride moved on →
+  cleared silently; deadline passed → cleared, `ride_time_unanswered` to the asker; reminder due →
+  `ride_time_asked` with `again` to the other side. Each row isolated, `for update skip locked`.
+- Late for the appointment: told from `applyRideTime` / `siosia_apply_ride_time` (`ride_late`, never to
+  the ride's driver). `RideView.apptStartsAt` and `AttachedRide.estMin` go to the passenger only
+  (FR-114). `lateForStart` is the shared formula for the screens.
+- Running late: `rides.late_note` `{min, at, driver, sched}`, RPC `siosia_running_late(p_ride,
+  p_minutes)`; live while the same driver is on the way to the same time (`siosia_late_live`), so
+  nothing clears it. View `late`, push `driver_late`, and the driver-lost step waits that much longer.
+  Feature `runningLate`.
+- `MyState.timeAsks`: every live ask awaiting me, oldest first (`timeAsk` = the first).
+

@@ -167,6 +167,8 @@ export interface Backend {
   askRideTime(rideId: string, to: number): Promise<RideView>;
   /** 2.25: accept or decline the other side's ask, or take one's own back. */
   answerRideTime(rideId: string, askId: string, answer: "accept" | "decline" | "withdraw"): Promise<RideView>;
+  /** 2.26 (FR-424, feature runningLate): the driver on the way says about how many minutes late (5, 10 or 15). */
+  runningLate(rideId: string, minutes: number): Promise<RideView>;
   cancelRide(rideId: string, reason?: string): Promise<void>;
 
   setOnline(online: boolean): Promise<void>;

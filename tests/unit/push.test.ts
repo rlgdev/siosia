@@ -1337,3 +1337,56 @@ describe("2.25 ride time asks (FR-420–422, V158)", () => {
     for (const k of KINDS) expect(bundle).toContain(k);
   });
 });
+
+describe("2.26 late is said, silence is said (FR-423–425, V159–V161)", () => {
+  const TZ = "Europe/Warsaw";
+  const p = { at: AT, from: AT, to: AT + 10 * 60_000, booked: true, pickup: "Park", who: "Roman" };
+  const now = { ...p, from: null, booked: false };
+
+  it("the reminder says it is still waiting: later, earlier, for now", () => {
+    const again = (x: object, lang: "en" | "pl") => pushText("ride_time_asked", { ...x, again: true }, lang, TZ, "r1");
+    expect(again(p, "en")).toEqual({ title: "Still waiting: Roman asks for a later pickup", body: "Mon 12 Oct, 14:30 → 14:40, from Park. Accept or decline.", tag: "time:r1" });
+    expect(again({ ...p, to: AT - 10 * 60_000 }, "en").title).toBe("Still waiting: Roman asks for an earlier pickup");
+    expect(again(now, "en").title).toBe("Still waiting: Roman proposes a pickup time");
+    expect(again(p, "pl").title).toBe("Przypomnienie: Roman prosi o późniejszy odbiór");
+    expect(again({ ...p, to: AT - 10 * 60_000 }, "pl").title).toBe("Przypomnienie: Roman prosi o wcześniejszy odbiór");
+    expect(again(now, "pl").title).toBe("Przypomnienie: Roman proponuje godzinę odbioru");
+  });
+
+  it("no answer: the old time stands", () => {
+    expect(pushText("ride_time_unanswered", p, "en", TZ, "r1")).toEqual({ title: "No answer from Roman", body: "The pickup stays Mon 12 Oct, 14:30.", tag: "time:r1" });
+    expect(pushText("ride_time_unanswered", now, "en", TZ, "r1").body).toBe("The ride from Park goes on as before.");
+    expect(pushText("ride_time_unanswered", p, "pl", TZ, "r1")).toMatchObject({ title: "Brak odpowiedzi: Roman", body: "Odbiór bez zmian: pon., 12 paź, 14:30." });
+    expect(pushText("ride_time_unanswered", now, "pl", TZ, "r1").body).toBe("Kurs z Park bez zmian.");
+  });
+
+  it("late for the appointment, and on time again", () => {
+    const l = { at: AT, service: "Childcare", who: "Toria", minutes: 9, etaAt: AT + 9 * 60_000 };
+    expect(pushText("ride_late", l, "en", TZ, "a1")).toEqual({ title: "Toria will be about 9 min late", body: "Childcare Mon 12 Oct, 14:30: expected about 14:39.", tag: "ride_late:a1" });
+    expect(pushText("ride_late", { ...l, minutes: 0 }, "en", TZ, "a1").title).toBe("Toria will be on time after all");
+    expect(pushText("ride_late", l, "pl", TZ, "a1").title).toBe("Toria spóźni się ok. 9 min");
+    expect(pushText("ride_late", { ...l, minutes: 0 }, "pl", TZ, "a1").title).toBe("Toria jednak zdąży na czas");
+    expect(pushUrl("ride_late", l, "a1", null)).toBe("./?appointment=a1");
+    expect([pushMaxAgeMin("ride_late"), pushEventKey("ride_late")]).toEqual([72 * 60, "etaAt"]);
+  });
+
+  it("the driver is running late, with and without an expected time", () => {
+    const l = { at: AT, driver: "Roman", minutes: 10, etaAt: AT + 10 * 60_000 };
+    expect(pushText("driver_late", l, "en", TZ, "r1")).toEqual({ title: "Roman is running late", body: "About 10 min late — expect pickup around 14:40.", tag: "driver_late:r1" });
+    expect(pushText("driver_late", { ...l, etaAt: null }, "en", TZ, "r1").body).toBe("About 10 min late.");
+    expect(pushText("driver_late", l, "pl", TZ, "r1")).toMatchObject({ title: "Roman się spóźni", body: "Spóźnienie ok. 10 min — odbiór ok. 14:40." });
+    expect(pushText("driver_late", { ...l, etaAt: null }, "pl", TZ, "r1").body).toBe("Spóźnienie ok. 10 min.");
+    expect(pushUrl("driver_late", l, null, "r1")).toBe("./");
+    expect(pushMaxAgeMin("driver_late")).toBe(10);
+  });
+
+  it("the sender knows the new kinds; an unanswered ask is not dropped when its time passed", () => {
+    const bundle = readFileSync("supabase/functions/push-dispatch/dist-bundle.ts", "utf-8");
+    for (const k of ["ride_time_unanswered", "ride_late", "driver_late"] as const) {
+      expect(PUSH_KINDS).toContain(k);
+      expect(bundle).toContain(k);
+    }
+    expect([pushMaxAgeMin("ride_time_unanswered"), pushEventKey("ride_time_unanswered")]).toEqual([60, null]);
+    expect(pushUrl("ride_time_unanswered", p, null, "r1")).toBe("./?open=planned");
+  });
+});

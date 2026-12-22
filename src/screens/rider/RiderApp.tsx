@@ -103,8 +103,8 @@ export function RiderApp() {
   const [booked, setBooked] = useState<string | null>(null);
   // 2.19 (FR-411): the waiting sheet lowered — for this ride in this status only
   // (review of 2.19: any change of the key clears it — a ride searched for again comes back raised)
-  // (2.25: a new time ask or its answer raises it too)
-  const sheetKey = ride ? `${ride.id}:${ride.status}:${ride.redispatchCount}:${ride.timeAsk?.id ?? ""}` : "";
+  // (2.25: a new time ask or its answer raises it too; 2.26: so does "running late")
+  const sheetKey = ride ? `${ride.id}:${ride.status}:${ride.redispatchCount}:${ride.timeAsk?.id ?? ""}:${ride.late?.at ?? ""}` : "";
   const [loweredFor, setLoweredFor] = useState("");
   const [keySeen, setKeySeen] = useState(sheetKey);
   if (keySeen !== sheetKey) {

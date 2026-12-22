@@ -1182,5 +1182,14 @@ export const pl: Record<MessageKey, string> = {
   "rtime.clash": "Ta godzina koliduje z innym przejazdem lub terminem — wybierz inną.",
   "rtime.accepted": "{name} akceptuje: odbiór {time}",
   "rtime.stays": "Godzina odbioru bez zmian: {time}",
-  "rtime.staysNow": "Godzina odbioru się nie zmienia"
+  "rtime.staysNow": "Godzina odbioru się nie zmienia",
+  "rtime.waitingUntil": "Prośba o {time} — czekamy na: {name} do {until}",
+  "rtime.late": "Dotrzesz około {n} min po rozpoczęciu.",
+  "rtime.more": "W kolejce jeszcze: {n}",
+  "late.ask": "Spóźnisz się?",
+  "late.button": "Spóźnienie około {n} minut",
+  "late.minutes": "+{n} min",
+  "late.known": "{name} już wie: około {n} min spóźnienia",
+  "late.note": "{name} spóźni się około {n} min",
+  "late.noteEta": "{name} spóźni się około {n} min — na miejscu ok. {time}"
 };

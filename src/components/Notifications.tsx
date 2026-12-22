@@ -29,7 +29,8 @@ export function notificationIcon(kind: PushKind): IconName {
   if (
     kind.startsWith("appt_") ||
     kind === "session_update" ||
-    kind === "client_coming"
+    kind === "client_coming" ||
+    kind === "ride_late" // 2.26: about the appointment, though it starts like a ride's
   )
     return "calendar";
   return "car";

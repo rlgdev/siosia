@@ -224,7 +224,8 @@ describe("SQL backend (PGlite)", () => {
     expect(p.rating).toEqual({ mean: null, count: 1 });
     // the stored record holds endpoints and totals only (FR-043)
     const cols = (await admin("select column_name from information_schema.columns where table_schema='public' and table_name='rides'")).rows.map((r) => String(r.column_name));
-    expect(cols.filter((c) => /lat|lng/.test(c)).sort()).toEqual(["dropoff_lat", "dropoff_lng", "pickup_lat", "pickup_lng"]);
+    // late_note (2.26: minutes a driver is late) is no position
+    expect(cols.filter((c) => /lat|lng/.test(c) && c !== "late_note").sort()).toEqual(["dropoff_lat", "dropoff_lng", "pickup_lat", "pickup_lng"]);
   });
 
   it("keeps a request open for request_expiry_s (20 min), then expires it on read (§6 rule 7)", async () => {

@@ -165,6 +165,9 @@ export class MockBackend implements Backend {
   answerRideTime(rideId: string, askId: string, answer: "accept" | "decline" | "withdraw") {
     return this.call((e) => e.answerRideTime(this.uid, rideId, askId, answer));
   }
+  runningLate(rideId: string, minutes: number) {
+    return this.call((e) => e.runningLate(this.uid, rideId, minutes));
+  }
   createTransfer() {
     return this.call((e) => e.createTransfer(this.uid));
   }

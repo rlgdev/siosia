@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/core/defaults";
 import { Engine, emptyDb, type DbState, type EngineConfig, type PushEvent } from "../../src/core/engine";
-import { timeAskLive, timeBounds } from "../../src/core/rideTime";
+import { askWindow, lateForStart, timeAskLive, timeBounds } from "../../src/core/rideTime";
 import type { Place } from "../../src/core/types";
 
 const MIN = 60_000;
@@ -18,9 +18,11 @@ let now: number;
 let pushes: PushEvent[];
 const at = <T>(fn: (e: Engine) => T): T => {
   const e = new Engine(db, CFG, now);
-  const out = fn(e);
-  pushes.push(...e.effects.push);
-  return out;
+  try {
+    return fn(e);
+  } finally {
+    pushes.push(...e.effects.push); // a refused call may still have told something (the sweep)
+  }
 };
 const code = (fn: () => unknown) => {
   try {
@@ -38,7 +40,7 @@ function user(uid: string, nick: string, vehicle = false) {
 
 const trip = { pickup: PARK, dropoff: HOME, estKm: 5, estMin: 15, fareIsEstimate: false };
 const PICKUP = T0 + 120 * MIN;
-const booking = (t = PICKUP, extra: { appointmentId?: string; leg?: "back" } = {}) => at((e) => e.bookRide("client", { ...trip, scheduledFor: t, ...extra }));
+const booking = (t = PICKUP, extra: { appointmentId?: string; leg?: "there" | "back" } = {}) => at((e) => e.bookRide("client", { ...trip, scheduledFor: t, ...extra }));
 function claimed(t = PICKUP) {
   const r = booking(t);
   at((e) => e.claimBooking("driver", r.id));
@@ -228,6 +230,7 @@ describe("an ask ends by itself (V157)", () => {
   });
 
   it("when the booking's start window begins the ask stays", () => {
+    now = PICKUP - 31 * MIN; // 2.26: an ask made long before would have lapsed 30 minutes before the pickup
     const { id, a } = asked();
     now = PICKUP - 30 * MIN;
     expect(view("driver", id)).toMatchObject({ status: "accepted", timeAsk: { id: a.id } });
@@ -403,5 +406,331 @@ describe("offers (V156, V158)", () => {
     db.offers = {};
     at((e) => e.requestRide("client", trip));
     expect(at((e) => e.heartbeat("other", PARK)).offer).toMatchObject({ scheduledFor: null });
+  });
+});
+
+// ---------- 2.26 (FR-423–426, V159–V162). Same cases as sql-ride-time.test.ts (V19). ----------
+
+const told = () => pushes.filter((p) => ["ride_time_asked", "ride_time_unanswered", "ride_late", "driver_late"].includes(p.kind)).map((p) => `${p.kind}>${p.userId}`);
+const sweep = () => at((e) => e.sweep());
+function carer(start: number, durationMin = 60) {
+  at((e) => e.setOffers("driver", ["childcare"]));
+  const pub = at((e) => e.getProfile("driver"))!.publicId!;
+  const a = at((e) => e.requestService("client", { serviceId: "childcare", providerId: pub, startsAt: start, durationMin, place: HOME, note: "" }));
+  at((e) => e.answerAppointment("driver", a.id, "accept"));
+  return a.id;
+}
+
+describe("how long an ask waits (V159)", () => {
+  const H = 60 * MIN;
+  const w = (from: number | null, to: number, status: "scheduled" | "accepted" | "arrived" = "scheduled") => {
+    const r = askWindow(T0, from, to, status);
+    return [(r.until - T0) / MIN, r.remind === null ? null : (r.remind - T0) / MIN];
+  };
+  it("far: 12 hours, never into the last 30 minutes; near and for now: 5 minutes, at least 2", () => {
+    expect(w(T0 + 24 * H, T0 + 24 * H + 10 * MIN)).toEqual([720, 60]);
+    expect(w(T0 + 2 * H, T0 + 2 * H + 10 * MIN)).toEqual([90, 45]);
+    expect(w(T0 + H + MIN, T0 + H + 5 * MIN)).toEqual([31, 15.5]);
+    expect(w(T0 + H, T0 + H + 10 * MIN)).toEqual([5, 2.5]);
+    expect(w(T0 + 3 * MIN, T0 + 10 * MIN)).toEqual([3, null]);
+    expect(w(T0 + MIN, T0 + 10 * MIN)).toEqual([2, null]);
+    expect(w(T0 - 10 * MIN, T0 + 5 * MIN, "arrived")).toEqual([2, null]);
+    expect(w(T0 + 2 * H, T0 + 2 * H + MIN, "accepted")).toEqual([5, 2.5]);
+    expect(w(null, T0 + 20 * MIN, "accepted")).toEqual([5, 2.5]);
+    expect(w(null, T0 + 4 * MIN, "accepted")).toEqual([4, 2]);
+    expect(w(null, T0 + 3 * MIN, "accepted")).toEqual([3, null]);
+    expect(w(null, T0 + MIN, "accepted")).toEqual([1, null]);
+    expect(askWindow(T0, null, T0 + 4 * MIN + 1, "accepted").remind).toBe(T0 + 2 * MIN); // whole ms
+  });
+  it("late for a start, whole minutes rounded up", () => {
+    expect(lateForStart(null, 15, T0)).toBe(0);
+    expect(lateForStart(T0 + 15 * MIN, 15, T0)).toBe(0);
+    expect(lateForStart(T0 + 15 * MIN, 15, T0 + 1)).toBe(1);
+    expect(lateForStart(T0 + H, 15, T0)).toBe(0);
+    expect(lateForStart(T0, 15.5, T0)).toBe(16);
+  });
+});
+
+describe("reminded once, then silence is said (V159)", () => {
+  for (const [who, other] of [["client", "driver"], ["driver", "client"]] as const)
+    it(`${who} asks: one reminder to ${other}, one "no answer" to ${who}`, () => {
+      const id = claimed();
+      const a = ask(who, id, PICKUP + 10 * MIN).timeAsk!;
+      expect(a.until).toBe(PICKUP - 30 * MIN);
+      pushes = [];
+      now = T0 + 45 * MIN - 1;
+      sweep();
+      expect(told()).toEqual([]);
+      now = T0 + 45 * MIN;
+      sweep();
+      sweep();
+      expect(told()).toEqual([`ride_time_asked>${other}`]);
+      expect(pushes[0].params).toMatchObject({ again: true, to: PICKUP + 10 * MIN, from: PICKUP, booked: true, who: who === "client" ? "Toria" : "Roman", at: PICKUP });
+      expect(view(other, id).timeAsk).toMatchObject({ id: a.id, until: a.until });
+      pushes = [];
+      now = a.until!;
+      expect(view(other, id).timeAsk).toBeUndefined(); // at the deadline it is over, swept or not
+      sweep();
+      sweep();
+      expect(told()).toEqual([`ride_time_unanswered>${who}`]);
+      expect(pushes[0].params).toMatchObject({ who: who === "client" ? "Roman" : "Toria", from: PICKUP });
+      expect(row(id)).toMatchObject({ scheduledFor: PICKUP, timeAsk: null });
+      expect(code(() => answer(other, id, a.id, "accept"))).toBe("changed");
+    });
+
+  it("an answer after the deadline gets changed, and the asker has been told", () => {
+    const id = nowRide();
+    const a = ask("client", id, T0 + 20 * MIN).timeAsk!;
+    expect(a.until).toBe(T0 + 5 * MIN);
+    pushes = [];
+    now = T0 + 6 * MIN;
+    expect(code(() => answer("driver", id, a.id, "accept"))).toBe("changed");
+    expect(told()).toEqual(["ride_time_unanswered>client"]);
+  });
+
+  it("answered in time: nothing more is sent", () => {
+    const id = claimed();
+    const a = ask("client", id, PICKUP + 10 * MIN).timeAsk!;
+    answer("driver", id, a.id, "decline");
+    pushes = [];
+    now = PICKUP - 30 * MIN;
+    sweep();
+    expect(told()).toEqual([]);
+  });
+
+  describe("an ask that ended another way says nothing", () => {
+    const late = (id: string) => {
+      pushes = [];
+      now = PICKUP - 29 * MIN; // past the reminder and the deadline
+      sweep();
+      expect(told()).toEqual([]);
+      expect(row(id).timeAsk ?? null).toBeNull();
+    };
+    const asked = () => {
+      const id = claimed();
+      ask("client", id, PICKUP + 10 * MIN);
+      return id;
+    };
+    it("the trip starts", () => {
+      const id = asked();
+      Object.assign(row(id), { status: "in_progress", startedAt: now });
+      late(id);
+    });
+    it("the ride is cancelled", () => {
+      const id = asked();
+      at((e) => e.cancelRide("client", id, "other"));
+      late(id);
+    });
+    it("the driver releases it", () => {
+      const id = asked();
+      at((e) => e.releaseBooking("driver", id));
+      late(id);
+    });
+    it("it is redispatched", () => {
+      const id = asked();
+      Object.assign(row(id), { status: "accepted", acceptedAt: now });
+      at((e) => e.cancelRide("driver", id, "other"));
+      late(id);
+    });
+    it("an appointment change moves it", () => {
+      const apptId = carer(PICKUP - 90 * MIN);
+      const r = booking(PICKUP, { appointmentId: apptId, leg: "back" });
+      at((e) => e.claimBooking("driver", r.id));
+      ask("client", r.id, PICKUP + 10 * MIN);
+      at((e) => e.proposeChange("client", apptId, { kind: "move", startsAt: PICKUP - 30 * MIN, durationMin: 60 }));
+      at((e) => e.answerChange("driver", apptId, "accept"));
+      late(r.id);
+    });
+    it("heading home moves it", () => {
+      const apptId = carer(T0 + 120 * MIN, 300);
+      now = T0 + 340 * MIN;
+      const t = now + 100 * MIN;
+      const r = booking(t, { appointmentId: apptId, leg: "back" });
+      at((e) => e.claimBooking("other", r.id));
+      ask("client", r.id, t + 10 * MIN);
+      at((e) => e.comingHome("client", apptId, 20));
+      pushes = [];
+      now = t - 29 * MIN;
+      sweep();
+      expect(told()).toEqual([]);
+      expect(row(r.id).timeAsk).toBeNull();
+    });
+  });
+
+  it("an ask from 2.25 (no deadline) lasts until the asked time and can be answered", () => {
+    const id = claimed();
+    const a = ask("client", id, PICKUP + 10 * MIN).timeAsk!;
+    const raw = row(id).timeAsk!;
+    delete raw.until;
+    delete raw.remind;
+    now = PICKUP - 29 * MIN;
+    pushes = [];
+    sweep();
+    expect(told()).toEqual([]);
+    expect(view("driver", id).timeAsk).not.toHaveProperty("until");
+    expect(answer("driver", id, a.id, "accept").scheduledFor).toBe(PICKUP + 10 * MIN);
+  });
+});
+
+describe("late for the appointment (V160)", () => {
+  /** A ride there for the client, arriving 5 minutes early, driven by `driver`. */
+  function there(driver: string | null = "other") {
+    const apptId = carer(PICKUP + 20 * MIN);
+    const r = booking(PICKUP, { appointmentId: apptId, leg: "there" });
+    if (driver) at((e) => e.claimBooking(driver, r.id));
+    pushes = [];
+    return { apptId, id: r.id };
+  }
+  const agree = (asker: string, id: string, to: number, other: string) => answer(other, id, ask(asker, id, to).timeAsk!.id, "accept");
+  const lates = () => pushes.filter((p) => p.kind === "ride_late");
+
+  it("the carer hears how late, then that the passenger is on time again; unchanged says nothing", () => {
+    const { apptId, id } = there();
+    agree("client", id, PICKUP + 4 * MIN, "other");
+    expect(lates()).toEqual([]);
+    agree("client", id, PICKUP + 8 * MIN, "other");
+    expect(lates()[0].params).toMatchObject({ minutes: 3 });
+    pushes = [];
+    agree("client", id, PICKUP + 14 * MIN, "other"); // late already, now later: told again
+    expect(lates().map((p) => p.userId)).toEqual(["driver"]);
+    expect(lates()[0]).toMatchObject({ appointmentId: apptId, rideId: null, params: { who: "Toria", minutes: 9, etaAt: PICKUP + 29 * MIN, at: PICKUP + 20 * MIN } });
+    pushes = [];
+    agree("other", id, PICKUP + 2 * MIN, "client");
+    expect(lates()[0].params).toMatchObject({ minutes: 0, etaAt: PICKUP + 17 * MIN });
+  });
+
+  it("not the driver who agreed to it", () => {
+    const { id } = there("driver");
+    agree("client", id, PICKUP + 14 * MIN, "driver");
+    expect(lates()).toEqual([]);
+  });
+
+  it("a booking nobody took tells at once", () => {
+    const { id } = there(null);
+    ask("client", id, PICKUP + 15 * MIN);
+    expect(lates().map((p) => [p.userId, p.params.minutes])).toEqual([["driver", 10]]);
+  });
+
+  it("only the passenger sees the start and the minutes: never a driver (FR-114)", () => {
+    const { apptId, id } = there(null);
+    const none = (v: unknown) => expect(v).not.toHaveProperty("apptStartsAt");
+    expect(view("client", id).apptStartsAt).toBe(PICKUP + 20 * MIN);
+    const open = at((e) => e.openBookings("other", PARK));
+    expect(open).toHaveLength(1);
+    none(open[0].ride);
+    at((e) => e.claimBooking("other", id));
+    none(view("other", id));
+    expect(at((e) => e.getAppointment("client", apptId)).rides[0]).toMatchObject({ estMin: 15, mine: true });
+    expect(at((e) => e.getAppointment("driver", apptId)).rides[0]).not.toHaveProperty("estMin");
+    at((e) => e.cancelRide("other", id, "other"));
+    now = PICKUP - 10 * MIN;
+    at((e) => e.setOnline("other", true));
+    delete db.rides[id].excluded[0];
+    db.rides[id].excluded = [];
+    db.offers = {};
+    const offer = at((e) => e.heartbeat("other", PARK)).offer!;
+    expect(offer.rideId).toBe(id);
+    none(offer);
+  });
+
+  it("a ride back says nothing about a start", () => {
+    const apptId = carer(PICKUP - 90 * MIN);
+    const r = booking(PICKUP, { appointmentId: apptId, leg: "back" });
+    expect(view("client", r.id)).not.toHaveProperty("apptStartsAt");
+  });
+});
+
+describe("running late (V161)", () => {
+  it("a time agreed away and back does not bring the old note back", () => {
+    const id = claimed();
+    Object.assign(row(id), { status: "accepted", acceptedAt: now });
+    at((e) => e.runningLate("driver", id, 10));
+    for (const to of [PICKUP + 10 * MIN, PICKUP]) {
+      const a = at((e) => e.askRideTime("driver", id, to)).timeAsk!;
+      at((e) => e.answerRideTime("client", id, a.id, "accept"));
+    }
+    expect(row(id).scheduledFor).toBe(PICKUP);
+    expect(view("client", id).late).toBeUndefined();
+  });
+
+  const late = (uid: string, id: string, min: number) => at((e) => e.runningLate(uid, id, min));
+  const accepted = () => {
+    const id = claimed();
+    Object.assign(row(id), { status: "accepted", acceptedAt: now });
+    return id;
+  };
+
+  it("the driver says it, both see it, the rider is told once per minutes and time", () => {
+    const id = accepted();
+    const v = late("driver", id, 10);
+    expect(v.late).toEqual({ min: 10, at: T0, eta: PICKUP + 10 * MIN });
+    expect(view("client", id).late).toEqual(v.late);
+    expect(v.scheduledFor).toBe(PICKUP);
+    expect(told()).toEqual(["driver_late>client"]);
+    expect(pushes[0].params).toMatchObject({ minutes: 10, etaAt: PICKUP + 10 * MIN, driver: "Roman", at: PICKUP });
+    now += 59_000;
+    expect(late("driver", id, 10).late!.at).toBe(T0);
+    expect(told()).toHaveLength(1);
+    expect(late("driver", id, 15).late!.min).toBe(15);
+    now += 61_000;
+    late("driver", id, 15);
+    expect(told()).toHaveLength(3);
+  });
+
+  it("who and when", () => {
+    const id = claimed();
+    expect(code(() => late("client", id, 5))).toBe("not_found");
+    expect(code(() => late("other", id, 5))).toBe("not_found");
+    expect(code(() => late("driver", "nope", 5))).toBe("not_found");
+    expect(code(() => late("driver", id, 5))).toBe("illegal_transition");
+    Object.assign(row(id), { status: "accepted", acceptedAt: now });
+    expect(code(() => late("driver", id, 7))).toBe("bad_input");
+    Object.assign(row(id), { status: "arrived", arrivedAt: now });
+    expect(code(() => late("driver", id, 5))).toBe("illegal_transition");
+  });
+
+  it("ends when the driver arrives, or the time or the driver changes", () => {
+    const id = accepted();
+    late("driver", id, 5);
+    const a = ask("client", id, PICKUP + 10 * MIN).timeAsk!;
+    answer("driver", id, a.id, "accept");
+    expect(view("client", id).late).toBeUndefined();
+    late("driver", id, 5);
+    at((e) => e.advance("driver", id, "arrived"));
+    expect(view("client", id).late).toBeUndefined();
+    row(id).status = "accepted";
+    row(id).driverId = "other";
+    expect(view("client", id).late).toBeUndefined();
+  });
+
+  it("a ride for now has no expected time", () => {
+    const id = nowRide();
+    expect(late("driver", id, 5).late).toMatchObject({ eta: null });
+    expect(pushes[0].params).toMatchObject({ etaAt: null });
+  });
+
+  it("a silent driver who said so is given that much longer", () => {
+    const id = accepted();
+    late("driver", id, 15);
+    now = PICKUP + 29 * MIN; // without the note: lost since PICKUP + 15
+    sweep();
+    expect(row(id).driverId).toBe("driver");
+    now = PICKUP + 30 * MIN;
+    sweep();
+    expect(row(id)).toMatchObject({ status: "requested", driverId: null });
+  });
+});
+
+describe("several asks (V162)", () => {
+  it("timeAsks holds every live ask awaiting me, oldest first; timeAsk is the first", () => {
+    const a = claimed();
+    const b = claimed(PICKUP + 24 * 60 * MIN);
+    ask("client", b, PICKUP + 24 * 60 * MIN + 5 * MIN);
+    now += MIN;
+    ask("client", a, PICKUP + 5 * MIN);
+    const s = state("driver");
+    expect(s.timeAsks!.map((r) => r.id)).toEqual([b, a]);
+    expect(s.timeAsk!.id).toBe(b);
+    expect(state("client")).toMatchObject({ timeAsk: null, timeAsks: [] });
   });
 });

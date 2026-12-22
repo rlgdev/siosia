@@ -85,6 +85,16 @@ driver may ask too, up to 15 minutes earlier or later: a card appears on any scr
 **Decline**, or on the ride **Propose another time**. You can ask again for up to 15 minutes from the
 time then agreed.
 
+**Late, or no answer** (2.26). If the ride takes you to a confirmed appointment and the new time
+would get you there after its start, the slider and the card say *You'd arrive about n min after the
+start* — only you see this, never the driver, and you can still send or accept it. Once the time
+counts, the other person of the appointment is told. An ask does not wait for ever: 5 minutes when
+the pickup is within the hour (or the ride is for now), otherwise up to 12 hours, and never into the
+last 30 minutes before the pickup. The other side is reminded once; if nobody answers you are told
+and the old time stands. With asks on several rides, the card shows one and says how many more wait.
+When your driver taps *Running late*, you get a notification and the ride screen says about how many
+minutes; the agreed time does not change.
+
 **You are told when the ride changes** (2.18) — even with the phone locked: your driver gave up or
 went silent and Siosia offers the ride to other drivers (the fare stays), your driver marked a
 no-show, or nobody took your ride. The notification opens the ride.
@@ -140,6 +150,12 @@ hides the card; the ask stays in the ride). Nothing changes until you accept; th
 counts from the new time. You may ask too: **Change pickup time** on the ride or the taken booking,
 from 15 minutes earlier to 15 later, and the rider answers. A time that would run into another ride
 or appointment of yours is refused.
+
+**Running late?** (2.26). On the way to the pickup, tap **+5**, **+10** or **+15 min**: the rider is
+told at once, nobody has to accept anything, and another tap replaces it. It ends by itself when you
+arrive or the pickup time changes, and a ride you said this about is given that much longer before it
+goes to another driver for silence. With asks on several rides, the card shows one and says how
+many more wait.
 
 You get a notification (2.18) when the rider cancels — no need to drive to the pickup — when a ride
 is taken from you after 15 minutes without a sign from your phone, and when the rider ends a trip you
@@ -642,6 +658,16 @@ też może poprosić, do 15 minut wcześniej lub później: na każdym ekranie p
 **Akceptuję**, **Odrzuć**, a w kursie **Zaproponuj inną godzinę**. Kolejna prośba to znów do 15
 minut od godziny wtedy ustalonej.
 
+**Spóźnienie albo brak odpowiedzi** (2.26). Jeśli kurs wiezie Cię na potwierdzony termin, a nowa
+godzina oznacza przyjazd po jego rozpoczęciu, suwak i karta mówią *Dotrzesz około n min po
+rozpoczęciu* — widzisz to tylko Ty, nigdy kierowca, i nadal możesz wysłać lub zaakceptować. Gdy
+godzina zaczyna obowiązywać, druga osoba z terminu dostaje wiadomość. Prośba nie czeka bez końca:
+5 minut, gdy odbiór jest w ciągu godziny (albo kurs jest na teraz), inaczej do 12 godzin i nigdy
+w ostatnich 30 minutach przed odbiorem. Druga strona dostaje jedno przypomnienie; gdy nikt nie
+odpowie, dostajesz wiadomość, a stara godzina zostaje. Przy prośbach w kilku kursach karta pokazuje
+jedną i mówi, ile jeszcze czeka. Gdy kierowca stuknie *Spóźnisz się?*, dostajesz powiadomienie, a
+ekran kursu mówi, o ile mniej więcej minut; umówiona godzina się nie zmienia.
+
 **Dostajesz wiadomość, gdy kurs się zmienia** (2.18) — także przy zablokowanym telefonie: kierowca
 zrezygnował albo zamilkł i Siosia proponuje kurs innym kierowcom (cena bez zmian), kierowca
 zaznaczył, że nie przyszedłeś/aś, albo nikt nie wziął kursu. Powiadomienie otwiera kurs.
@@ -698,6 +724,12 @@ i kartę na ekranie, na którym akurat jesteś, ze starą i nową godziną — *
 *Nie przyszedł* liczy się wtedy od nowej godziny. Możesz też sam(a) poprosić: **Zmień godzinę
 odbioru** w kursie albo przy wziętej rezerwacji, od 15 minut wcześniej do 15 później, a pasażer
 odpowiada. Godzina, która zderzyłaby się z Twoim innym kursem lub terminem, jest odrzucana.
+
+**Spóźnisz się?** (2.26). W drodze po pasażera dotknij **+5**, **+10** albo **+15 min**: pasażer
+dowiaduje się od razu, nikt nie musi niczego akceptować, a kolejne dotknięcie zastępuje poprzednie.
+Znika samo, gdy dotrzesz albo zmieni się godzina odbioru, a kurs, przy którym to zgłosisz, czeka o
+tyle dłużej, zanim z powodu ciszy trafi do innego kierowcy. Przy prośbach w kilku kursach karta
+pokazuje jedną i mówi, ile jeszcze czeka.
 
 Dostajesz powiadomienie (2.18), gdy pasażer anuluje — nie musisz jechać do odbioru — gdy kurs trafia
 do innych kierowców po 15 minutach bez znaku od Twojego telefonu i gdy pasażer kończy kurs, którego

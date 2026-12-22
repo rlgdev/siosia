@@ -1786,3 +1786,29 @@ to 15 minutes - driver should get this notification and click accept."
   time passes, the ride starts, ends, changes driver, or its time changes another way (an appointment
   change, heading home). A new time that would run into another ride or appointment the driver has taken
   is refused. The app turns this on only once the database does (`rideTime`, V89).
+
+## Amendment 2.26 (2026-12-22): late is said, silence is said
+
+Owner: "ok do you see any other improvements points around this functionality?" → "Build 2.26" (points
+1, 2, 3, 6 and 7 of the list).
+
+- **FR-423 — A later pickup that makes someone late says so.** When a ride *there* belongs to a confirmed
+  appointment and its new time would bring the passenger after the start, the slider and the passenger's
+  Accept card say "You'd arrive about {n} min after the start". Only the passenger sees it: a driver never
+  learns about the appointment (FR-114). Nothing is forbidden. Once the new time counts (accepted, or at
+  once for a booking nobody took), the other person of the appointment is told how late the passenger will
+  be — or that they are on time again — unless they are the driver, who agreed to it.
+- **FR-424 — The driver says "running late" with one tap.** On the way to a pickup, the driver taps +5,
+  +10 or +15 min; the rider gets a notification and sees it on the ride's screen. The agreed time does not
+  change and nobody has to accept. Another tap replaces it. It ends by itself when the driver arrives, the
+  ride changes driver or its time changes. A driver who said so is given that much longer before the ride
+  goes to somebody else for silence.
+- **FR-425 — No answer is an answer.** An ask for a new pickup time waits 5 minutes when the pickup is
+  within the hour (or the ride is for now), else up to 12 hours and never into the last 30 minutes before
+  the pickup. Half-way (after an hour at most) the other side is reminded once. When nobody answered, the
+  asker is told that the old time stands.
+- **FR-426 — Several asks at once.** With asks on more than one ride, answering or hiding one card shows
+  the next; the card says how many more wait.
+- **FR-427 — The header fits narrow phones.** On S1's screens the title gives way, the menu button never
+  leaves the screen (320 px and up, EN and PL). On the map screens "Keep the screen on" stays inside its
+  pill, clear of the bell.

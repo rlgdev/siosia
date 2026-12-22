@@ -13,19 +13,46 @@ export interface TimeAskRide {
   status: RideStatus;
   driverId: string | null;
   scheduledFor?: number | null;
-  timeAsk?: { to: number; from: number | null; driver: string } | null;
+  timeAsk?: { to: number; from: number | null; driver: string; until?: number } | null;
 }
 
-/** Whether the ride's ask still stands (V157): anything that changed the ride's driver, time or stage ends it. */
-export function timeAskLive(ride: TimeAskRide, now: number): boolean {
+/** Whether the ride is still the one asked about: its stage, driver and time (twin of siosia_time_matches). */
+export function timeAskMatches(ride: TimeAskRide): boolean {
   const a = ride.timeAsk;
   return (
     !!a &&
     (ride.status === "scheduled" || ride.status === "accepted" || ride.status === "arrived") &&
     ride.driverId === a.driver &&
-    (ride.scheduledFor ?? null) === a.from &&
-    a.to > now
+    (ride.scheduledFor ?? null) === a.from
   );
+}
+
+/**
+ * Whether the ride's ask still stands (V157, V159): anything that changed the ride's driver, time or
+ * stage ends it, and so does its deadline (an ask from 2.25 has none: it lasts until the asked time).
+ */
+export function timeAskLive(ride: TimeAskRide, now: number): boolean {
+  const a = ride.timeAsk;
+  return !!a && timeAskMatches(ride) && a.to > now && now < (a.until ?? a.to);
+}
+
+/**
+ * How long an ask made now waits for its answer, and when the other side is reminded (FR-425, V159;
+ * twin of siosia_ask_window). Near (now-ride, or the pickup within the hour): 5 minutes, never past
+ * the pickup but at least 2. Else: 12 hours, never into the last 30 minutes before the pickup.
+ */
+export function askWindow(at: number, from: number | null, to: number, status: RideStatus): { until: number; remind: number | null } {
+  const near = status !== "scheduled" || from == null || from - at <= 60 * MIN;
+  const until = near
+    ? Math.min(to, Math.max(at + 2 * MIN, Math.min(at + 5 * MIN, from ?? Infinity)))
+    : Math.min(to, at + 720 * MIN, from! - 30 * MIN);
+  const remind = until - at >= 4 * MIN ? at + Math.floor(Math.min(60 * MIN, (until - at) / 2)) : null;
+  return { until, remind };
+}
+
+/** Whole minutes after the start on arrival, rounded up; 0 = in time or no start (FR-423, V160). */
+export function lateForStart(startsAt: number | null | undefined, estMin: number, pickupAt: number): number {
+  return startsAt == null ? 0 : Math.max(0, Math.ceil((pickupAt + estMin * MIN - startsAt) / MIN));
 }
 
 /**

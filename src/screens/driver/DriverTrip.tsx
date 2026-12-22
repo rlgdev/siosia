@@ -7,13 +7,14 @@ import { BookedFor } from "../../components/BookedFor";
 import { ChatButton } from "../../components/ChatSheet";
 import { RideTimeBox, timeRideOf } from "../../components/RideTime";
 import { Avatar } from "../../components/ProfileIcon";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Confirm, Money, RatingBadge, Sheet, fmtKm, fmtMin, mmss, useCountdown } from "../../components/ui";
 import { haversineM } from "../../core/geo";
-import type { DriverCancelReason, RideView, Timers } from "../../core/types";
-import { useI18n } from "../../i18n";
+import { hasFeature, type DriverCancelReason, type RideView, type Timers } from "../../core/types";
+import { errorMessage, useI18n } from "../../i18n";
 import { navigationUrl } from "../../services/device";
 import type { DriverRuntime, LiveRoute } from "../../state/runtime";
+import { useApp, useStore } from "../../state/store";
 
 interface Props {
   ride: RideView;
@@ -30,9 +31,64 @@ interface Props {
 }
 
 const REASONS: DriverCancelReason[] = ["no_show", "wrong_pickup", "vehicle_problem", "other"];
+const LATE_MINUTES = [5, 10, 15];
+
+/** 2.26 (FR-424): "running late" in one tap; another tap replaces it. */
+function RunningLate({ ride }: { ride: RideView }) {
+  const { t } = useI18n();
+  const store = useStore();
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const chosen = ride.late?.min ?? null;
+  const send = async (min: number) => {
+    if (lock.current) return; // a second tap
+    lock.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await store.api.runningLate(ride.id, min);
+    } catch (e) {
+      setError(errorMessage(t, e));
+    }
+    await store.refresh().catch(() => {});
+    lock.current = false;
+    setBusy(false);
+  };
+  return (
+    <div className="running-late" data-testid="running-late">
+      <div className="running-late-row" role="group" aria-label={t("late.ask")}>
+        <span className="running-late-label">{t("late.ask")}</span>
+        {LATE_MINUTES.map((n) => (
+          <button
+            key={n}
+            type="button"
+            className="btn btn-secondary btn-small"
+            aria-label={t("late.button", { n })}
+            aria-pressed={chosen === n}
+            disabled={busy}
+            onClick={() => void send(n)}
+            data-testid={`late-${n}`}
+          >
+            {n === 15 ? t("late.minutes", { n }) : `+${n}`}
+          </button>
+        ))}
+      </div>
+      <p className="muted small" role="status" data-testid="late-known">
+        {chosen === null ? "" : t("late.known", { name: ride.rider.nickname, n: chosen })}
+      </p>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function DriverTrip({ ride, rt, route, timers, busy, error, onAdvance, onCancel, min, onMin }: Props) {
   const { t } = useI18n();
+  const app = useApp();
   const [farWarn, setFarWarn] = useState<number | null>(null);
   const [reasons, setReasons] = useState(false);
   // A booked ride waits from the booked time, even if the driver came early.
@@ -84,6 +140,7 @@ export function DriverTrip({ ride, rt, route, timers, busy, error, onAdvance, on
       <p className="muted">{s === "in_progress" ? ride.dropoff.label : ride.pickup.label}</p>
       {ride.scheduledFor !== null && s !== "in_progress" && <BookedFor at={ride.scheduledFor} />}
       <RideTimeBox ride={timeRideOf(ride)} eta={s === "arrived" ? 0 : route.min} />
+      {s === "accepted" && hasFeature(app.deployment, "runningLate") && <RunningLate key={ride.id} ride={ride} />}
       {(s === "accepted" || s === "arrived") && rt.riderStopped && <p className="hint">{t("trip.riderStopped")}</p>}
       {s === "in_progress" && <p className="muted small">{t("trip.distance", { km: fmtKm(rt.tripKm) })}</p>}
       {!rt.wakeOk && <p className="hint">{t("wake.body")}</p>}

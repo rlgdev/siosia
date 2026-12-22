@@ -432,6 +432,10 @@ export class SupabaseBackend implements Backend {
   answerRideTime(rideId: string, askId: string, answer: "accept" | "decline" | "withdraw") {
     return this.rpc<RideView>("siosia_answer_ride_time", { p_ride: rideId, p_ask: askId, p_answer: answer });
   }
+  // 2.26 (FR-424, V161)
+  runningLate(rideId: string, minutes: number) {
+    return this.rpc<RideView>("siosia_running_late", { p_ride: rideId, p_minutes: minutes });
+  }
   async savePush(sub: { endpoint: string; p256dh: string; auth: string }) {
     await this.rpc("siosia_save_push", { p_endpoint: sub.endpoint, p_p256dh: sub.p256dh, p_auth: sub.auth });
   }
