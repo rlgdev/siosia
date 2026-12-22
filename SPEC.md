@@ -361,7 +361,7 @@ T110|x|release 2.24: T109, unit ✓ (1206), e2e ✓ (37), 2.23 → 2.24 rehearsa
 T111|x|2.25 the driver roams: store held() + edge pull, DriverRuntimeProvider + global offer card / lost-ride message, drive bar, LeaveDriveConfirm only for Ride; tests navigation, screens-v2, driver-roams|V156
 T112|x|2.25 ride time ask, both twins: rides.time_ask, siosia_ask_ride_time / siosia_answer_ride_time, RideView.timeAsk + AttachedRide.timeAsk + MyState.timeAsk, push kinds, feature rideTime; tests ride-time, sql-ride-time, push|V157,V158
 T113|x|2.25 ride time UI: slider sheet, global ask card, D3 / R3 / P1 / P2 / C3 entries, i18n EN/PL, USER-GUIDE + guide.html, e2e|V156,V157
-T114|.|release 2.25: T111–T113, review, e2e, functions → SQL → app, live check|V89
+T114|x|release 2.25: T111–T113, 2 reviews, unit ✓ (1304), e2e ✓ (38), 2.24 → 2.25 rehearsal ✓, main ✓ (b386567, CI ✓); LIVE 2026-12-22: push-dispatch (52283 chars) + calendar (28245) redeployed, whole 0001_siosia.sql at b386567 (Success; features has rideTime), app 2.25.0 via Pages; live check in a rolled-back transaction with two sandbox accounts: +16 → bad_time, +10 accepted, driver's ask declined, 4 pushes to the right side; v225 e2e ✓ against the published demo; accepted: a hidden (×) ask keeps the card of a second ask back (push + Planned still have it)|V89
 
 ## §B bugs
 
