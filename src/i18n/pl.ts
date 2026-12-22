@@ -649,6 +649,8 @@ export const pl: Record<MessageKey, string> = {
   "coming.from": "Gdzie jesteś?",
   "coming.about": "Około {n} min — na miejscu ok. {time}",
   "coming.pick": "Ile to potrwa?",
+  "coming.ends": "{service} skończy się o {time}. Oboje dostaniecie wiadomość — nie trzeba nic potwierdzać.",
+  "coming.endsRide": "{service} skończy się o {time}, a przejazd powrotny przesunie się na {ride}. Oboje dostaniecie wiadomość — nie trzeba nic potwierdzać.",
   "coming.minutes": "{n} min",
   "coming.send": "Powiadom: {name}",
   "coming.sent": "O {time} {name} dostał(a) wiadomość: około {n} min.",

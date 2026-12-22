@@ -362,9 +362,15 @@ downloaded and shows up in the gallery (in *Downloads*).
 
 On the way back, tap **I'm heading home** on the appointment: Siosia takes your phone's location,
 works out the driving time to the place and tells the other person "about N min — around HH:MM".
-Only the minutes are sent, never where you are. With location off, search for where you are or pick
-the minutes yourself. Repeating it updates the estimate. Anyone in the client's family can do this on
+Only the minutes are sent, never where you are. You may also pick the minutes yourself; with location off, search for
+where you are or pick them. Repeating it updates the estimate. Anyone in the client's family can do this on
 the family's appointment too — the other person is told who is coming ("Roman is heading home").
+
+**Childcare ends when you get there.** While it is running, *I'm heading home* also ends it at your
+arrival, rounded up to 5 minutes — only within the booked time, never later than booked. A ride home
+booked with it, not yet on its way, moves to 10 minutes after the new end, and the price follows. The
+sheet shows the new end before you send; nothing needs approving, you are both told. A later estimate
+moves it back, up to the booked end.
 
 ## Family, contracts and what it costs
 
@@ -898,9 +904,15 @@ Zdjęć; na Androidzie zostanie pobrane i pojawi się w galerii (w *Pobranych*).
 
 W drodze powrotnej dotknij **Wracam do domu** w terminie: Siosia bierze położenie telefonu, liczy
 czas jazdy autem na miejsce i mówi drugiej osobie „około N min — około HH:MM”. Wysyłane są tylko
-minuty, nigdy Twoje położenie. Przy wyłączonej lokalizacji wyszukaj, gdzie jesteś, albo wybierz
-minuty. Powtórzenie aktualizuje szacunek. W terminie rodziny może to zrobić każdy z rodziny klienta —
+minuty, nigdy Twoje położenie. Minuty możesz też wybrać samodzielnie; przy wyłączonej lokalizacji
+wyszukaj, gdzie jesteś, albo wybierz je. Powtórzenie aktualizuje szacunek. W terminie rodziny może to zrobić każdy z rodziny klienta —
 druga osoba wie, kto wraca („Roman wraca do domu”).
+
+**Opieka kończy się, gdy dotrzesz.** Gdy opieka trwa, *Wracam do domu* kończy ją też o godzinie Twojego
+przyjazdu (w górę do 5 minut) — tylko w ramach zamówionego czasu, nigdy później. Przejazd powrotny,
+który jeszcze nie ruszył, przesuwa się na 10 minut po nowym końcu, a cena idzie za czasem. Okienko
+pokazuje nowy koniec przed wysłaniem; nic nie trzeba potwierdzać, oboje dostajecie wiadomość. Późniejszy
+szacunek przesuwa koniec z powrotem, najdalej do zamówionego.
 
 ## Rodzina, umowy i ile to kosztuje
 

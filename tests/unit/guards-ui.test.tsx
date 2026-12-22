@@ -96,6 +96,7 @@ function appt(over: Partial<AppointmentView> = {}): AppointmentView {
     contractId: null,
     customPrice: false,
     actualMin: null,
+    bookedMin: null,
     cost: null,
     tip: null,
     family: null,

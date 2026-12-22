@@ -1633,7 +1633,10 @@ describe("session updates and heading home (2.5: FR-230–242, V54–V56)", () =
     const v = coming("dad", a.id, 20);
     expect(v.role).toBe("family");
     expect(v.coming).toEqual({ at: now, etaAt: now + 20 * MIN, by: "Roman", mine: true });
-    expect(pushes).toEqual([expect.objectContaining({ userId: "siosia", kind: "client_coming", params: expect.objectContaining({ client: "Roman", minutes: 20 }) })]);
+    // 2.24 (V155): a running childcare ends where he will be — the provider, the client and he are told
+    expect(v.bookedMin).toBe(180);
+    expect(pushes.map((p) => `${p.userId}:${p.kind}:${p.params.role}`).sort()).toEqual(["client:client_coming:client", "dad:client_coming:client", "siosia:client_coming:provider"]);
+    expect(pushes[0].params).toMatchObject({ client: "Roman", minutes: 20, ended: true });
     expect(getAppt("siosia", a.id).coming).toMatchObject({ by: "Roman", mine: false });
     expect(getAppt("client", a.id).coming).toMatchObject({ by: "Roman", mine: false });
   });

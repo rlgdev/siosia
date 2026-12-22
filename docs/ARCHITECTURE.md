@@ -695,3 +695,18 @@ engine mirrors all of it; the demo robot answers a parent's first note and a hea
   so every booking rule applies to her. `rides.booked_by` names the booker; the attached ride view
   carries `bookedBy` / `bookedByMe`. The `appt_ride_added` push goes to the provider with `{who}` =
   the booker (no Edge Function change). App: `AddRide forProvider`, feature `rideFor` (V89).
+
+## 2.24: heading home ends the childcare
+
+- The rule (FR-418, V155) is pure: `src/core/comingEnd.ts` (engine and the sheet's preview) and its SQL
+  twin `siosia_coming_end`. The end only moves within the booked time (`appointments.booked_min` keeps
+  it once shortened), never past it.
+- `Engine.comingHome` / `siosia_coming_home` (same signature) apply it: settle a pending length / move
+  proposal, set length and price, move the scheduled ride home to end + 10 through the change-proposal
+  ride machinery (hand-built "move" effects: no booking-lead cancel), push `client_coming` with
+  `ended`, `role`, `time` to both sides. Lock order as `siosia_answer_change`: series, appointment,
+  change, rides.
+- A moved ride that lands inside the open / claim lead window is dispatched at the next sweep; a later
+  estimate then no longer moves it (V97). The sheet cannot know the provider is busy, so for a later
+  end it may preview a change the server does not make.
+- Feature `comingEnd` (V89). Release: `push-dispatch` (its new words fire only on `ended`), then the SQL, then the app.

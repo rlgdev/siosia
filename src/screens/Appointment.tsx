@@ -461,7 +461,7 @@ function AppointmentDetails({ a, reload, accepting, taking, changing }: { a: App
               <Icon name="car" className="ico-inline" /> {t("rideFor.button", { name: a.provider!.nickname })}
             </button>
           )}
-          {(room || (familyActs && a.role === "family")) && <ComingHomeBox a={a} reload={reload} familyActs={familyActs} />}
+          {(room || (familyActs && a.role === "family")) && <ComingHomeBox a={a} reload={reload} familyActs={familyActs} comingEnd={hasFeature(dep, "comingEnd")} />}
           {a.status === "accepted" && <AddToCalendar appointment={a} />}
           {a.status === "accepted" && a.series && a.series.remaining > 0 && <AddToCalendar appointment={a} wholeSeries />}
           {canRate && <RateBox a={a} onRated={reload} />}
@@ -636,6 +636,17 @@ function PaymentSection({
   );
 }
 
+/**
+ * The lengths a new or corrected time may take around `around`: multiples of 15 (heading home can end
+ * one on any 5-minute mark, 2.24), plus the current one.
+ */
+function quarterLengths(around: number, current: number): number[] {
+  const out: number[] = [];
+  for (let m = Math.ceil(Math.max(15, around - 180) / 15) * 15; m <= Math.min(1440, around + 360); m += 15) out.push(m);
+  if (!out.includes(current)) out.push(current);
+  return out.sort((x, y) => x - y);
+}
+
 /** 2.6 Correct the time (the provider alone), kept for a database without change proposals (V89). */
 function CorrectTime({ a, reload }: { a: AppointmentView; reload: () => void }) {
   const { t } = useI18n();
@@ -644,8 +655,7 @@ function CorrectTime({ a, reload }: { a: AppointmentView; reload: () => void }) 
   const [busy, run, error] = useBusy();
   const [editing, setEditing] = useState(false);
   const [minutes, setMinutes] = useState(cost.minutes);
-  const choices: number[] = [];
-  for (let m = Math.max(15, a.durationMin - 180); m <= Math.min(1440, a.durationMin + 360); m += 15) choices.push(m);
+  const choices = quarterLengths(a.durationMin, cost.minutes);
   return (
     <>
       {editing ? (
@@ -1414,10 +1424,7 @@ function ProposeChange({ a, kinds, past = true, initial, onDone, reload }: { a: 
   for (const m of [a.durationMin, defaultDuration]) if (!durations.includes(m)) durations.push(m);
   durations.sort((x, y) => x - y);
   // A new length in 15-minute steps around the booked one (as the 2.6 correction offered).
-  const lengths: number[] = [];
-  for (let m = Math.max(15, a.durationMin - 180); m <= Math.min(1440, a.durationMin + 360); m += 15) lengths.push(m);
-  if (!lengths.includes(current)) lengths.push(current);
-  lengths.sort((x, y) => x - y);
+  const lengths = quarterLengths(a.durationMin, current);
 
   // A new pickup only for my rides still booked ahead (a done appointment's rides are behind it; a
   // ride already on its way keeps its pickup — the server's ride_started, FR-346).

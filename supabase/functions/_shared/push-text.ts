@@ -139,6 +139,8 @@ export interface PushParams {
   /** 2.5: heading home — the minutes away and the expected arrival. 2.6: the time a summary counts. */
   minutes?: number;
   etaAt?: Moment;
+  /** 2.24 (FR-418): heading home changed the end ({end}); {time} = the moved ride home, only when one moved. */
+  ended?: boolean;
   /** 2.6 (FR-271, FR-272): what an appointment cost, in this currency; the provider corrected the time. */
   total?: number;
   currency?: string;
@@ -606,6 +608,18 @@ const NOT_HELD_TEXTS: Record<Lang, Partial<Record<PushKind, [string, string]>>> 
   }
 };
 
+/** 2.24 (FR-418, V155): heading home that changed the end — each side's words. */
+const ENDED_TEXTS: Record<Lang, Record<"provider" | "client", [string, string]>> = {
+  en: {
+    provider: ["{client} is heading home", "Here around {eta}. {service} now ends at {endtime}.{ridehome}"],
+    client: ["{service} now ends at {endtime}", "{provider} has been told: {client} is there around {eta}.{ridehome}"]
+  },
+  pl: {
+    provider: ["{client} wraca do domu", "Na miejscu ok. {eta}. {service} kończy się teraz o {endtime}.{ridehome}"],
+    client: ["{service} kończy się teraz o {endtime}", "{provider} już wie: {client} będzie na miejscu ok. {eta}.{ridehome}"]
+  }
+};
+
 const DROPPED_TEXTS: Record<Lang, [string, string]> = {
   en: ["Booking no longer yours", "{when} from {pickup}: the new time clashes with your other plans, so it went back to other drivers."],
   pl: ["Rezerwacja nie jest już Twoja", "{when} z {pickup}: nowy termin koliduje z Twoimi innymi planami, więc wraca do innych kierowców."]
@@ -721,6 +735,7 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
   const [title, body] =
     (open ? OPEN_TEXTS[l][kind] : undefined) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : undefined) ??
     (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : undefined) ??
+    (kind === "client_coming" && params.ended ? ENDED_TEXTS[l][params.role === "client" ? "client" : "provider"] : undefined) ??
     (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : undefined) ??
     (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : undefined) ??
     (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason]
@@ -772,6 +787,8 @@ export function pushText(kind: PushKind, params: PushParams, lang: string, tz: s
     spent: moneyText(params.spent, params.currency, l),
     earned: moneyText(params.earned, params.currency, l),
     eta: fmt(toMs(params.etaAt), l, tz, false),
+    endtime: fmt(toMs(params.end), l, tz, false),
+    ridehome: toMs(params.time) === null ? "" : l === "pl" ? ` Przejazd powrotny teraz o ${fmt(toMs(params.time), l, tz, false)}.` : ` The ride home is now at ${fmt(toMs(params.time), l, tz, false)}.`,
     kids: kids ? WITH_KIDS[l](kids) : "",
     when: fmt(ms, l, tz, true),
     time: fmt(toMs(params.time) ?? ms, l, tz, false),

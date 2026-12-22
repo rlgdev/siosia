@@ -16,7 +16,7 @@ import { toLocalInput } from "../../src/components/datetime";
 import { DEFAULT_CONFIG, DEFAULT_SERVICES } from "../../src/core/defaults";
 /** 2.17 (V89): these cases are the app before the features "conversations", "direct" and "historyPages" (tests/unit/conversation-ui.test.tsx has them). */
 const BEFORE_217 = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "conversations" && f !== "direct" && f !== "historyPages") };
-import type {
+import type { AttachedRide,
   AppointmentView,
   AttachedKid,
   CatalogItem,
@@ -263,6 +263,7 @@ function appt(over: Partial<AppointmentView> = {}): AppointmentView {
     contractId: null,
     customPrice: false,
     actualMin: null,
+    bookedMin: null,
     cost: null,
     tip: null,
     family: null,
@@ -1676,6 +1677,7 @@ describe("2.5 C3: the session feed and heading home (FR-230–233, FR-240–241,
     // A fix arrives: the (mocked) road route says 12 min.
     act(() => geo.push({ lat: 52.2, lng: 21.0, accuracy: 10, heading: null, speed: null, t: Date.now() }));
     expect(await screen.findByTestId("coming-estimate")).toHaveTextContent(/About 12 min — around \d\d:\d\d/);
+    expect(screen.getByTestId("coming-pick")).toBeInTheDocument(); // 2.24: the minutes may be picked over the estimate
     await userEvent.click(screen.getByTestId("coming-send"));
     await waitFor(() => expect(comingHome).toHaveBeenCalledWith("a1", 12));
     await waitFor(() => expect(screen.queryByTestId("coming-sheet")).toBeNull());
@@ -1694,6 +1696,38 @@ describe("2.5 C3: the session feed and heading home (FR-230–233, FR-240–241,
     await userEvent.selectOptions(screen.getByTestId("coming-pick"), "30");
     await userEvent.click(screen.getByTestId("coming-send"));
     await waitFor(() => expect(comingHome).toHaveBeenLastCalledWith("a1", 30));
+  });
+
+  // 2.24 (FR-418, V155): before Send the sheet says when the childcare ends and where the ride home moves.
+  it("heading home says the new end and the ride home before Send; not on an older database", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 23, 19, 40) });
+    try {
+      const startsAt = new Date(2026, 9, 23, 16, 0).getTime();
+      const ride: AttachedRide = { rideId: "r1", leg: "back", passenger: "client", mine: true, scheduledFor: new Date(2026, 9, 23, 21, 10).getTime(), status: "pending", underway: false, driver: null };
+      const live = appt({ startsAt, durationMin: 300, endsAt: startsAt + 300 * 60_000, feedOpen: true, place: null, rides: [ride] });
+      const updates = feedOf([]);
+      const first = setup("en", <AppointmentPanel />, { getAppointment: async () => live, updates, myState }, { panel: "appointment", panelArg: "a1" });
+      await userEvent.click(await screen.findByTestId("coming-open"));
+      expect(screen.queryByTestId("coming-ends")).toBeNull();
+      await userEvent.selectOptions(screen.getByTestId("coming-pick"), "20");
+      expect(screen.getByTestId("coming-ends")).toHaveTextContent("Childcare will end at 20:00, and the ride home moves to 20:10. You are both told — no approval needed.");
+      await userEvent.selectOptions(screen.getByTestId("coming-pick"), "90"); // past the booked end
+      expect(screen.queryByTestId("coming-ends")).toBeNull();
+      first.unmount();
+      const noRide = { ...live, rides: [] };
+      const second = setup("en", <AppointmentPanel />, { getAppointment: async () => noRide, updates, myState }, { panel: "appointment", panelArg: "a1" });
+      await userEvent.click(await screen.findByTestId("coming-open"));
+      await userEvent.selectOptions(screen.getByTestId("coming-pick"), "20");
+      expect(screen.getByTestId("coming-ends")).toHaveTextContent("Childcare will end at 20:00. You are both told — no approval needed.");
+      second.unmount();
+      const old = { ...DEFAULT_CONFIG, features: DEFAULT_CONFIG.features!.filter((f) => f !== "comingEnd") };
+      setup("en", <AppointmentPanel />, { getAppointment: async () => live, updates, myState }, { panel: "appointment", panelArg: "a1", deployment: old });
+      await userEvent.click(await screen.findByTestId("coming-open"));
+      await userEvent.selectOptions(screen.getByTestId("coming-pick"), "20");
+      expect(screen.queryByTestId("coming-ends")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // 2.20 (FR-413): whoever of the client's family goes home says so; the client reads who is coming.

@@ -18,6 +18,7 @@ import { haversineKm, isValidLatLng } from "./geo";
 import { isActive, rideOverdueMs } from "./lifecycle";
 import { summarizeRatings } from "./rating";
 import { addDays, addWeeksWallClock, localDate, localMidnight, weekOf } from "./time";
+import { comingEndLength, isChildcare, RIDE_HOME_AFTER_MIN } from "./comingEnd";
 import { cents, priceFor, round2 } from "./money";
 import {
   ServerError,
@@ -277,6 +278,8 @@ export interface ApptRow {
   etaAt?: number | null;
   /** 2.20 (FR-413): who said so — the client or someone in their family; absent = the client. */
   comingBy?: string | null;
+  /** 2.24 (V155): the length before heading home shortened it; null / absent = never shortened. */
+  bookedMin?: number | null;
   /** 2.6 (FR-262, FR-270–272): the rate per hour the price came from, its contract, the provider's
    *  correction of the time, and whether the summary was announced. */
   rate?: number | null;
@@ -3776,7 +3779,8 @@ export class Engine {
   /**
    * The client is heading home (FR-240–242): about `minutes` away (computed on the phone — no
    * position comes here, FR-043), while the session is live; repeating replaces the estimate. One
-   * client_coming notification to the provider.
+   * client_coming notification to the provider. 2.24 (V155): a running childcare one ends where they
+   * will be (within the booked time) and its ride home follows; then both sides are told.
    */
   comingHome(uid: string, appointmentId: string, minutes: number): AppointmentView {
     this.requireUser(uid);
@@ -3791,11 +3795,64 @@ export class Engine {
     a.comingAt = this.now;
     a.etaAt = this.now + minutes * 60_000;
     a.comingBy = uid;
+    const ended = this.endByComingHome(a, uid, minutes);
     this.notifyAppt(a);
+    if (ended) {
+      // V155: a changed end always rings, on both sides.
+      const extra = { ended: true, minutes, etaAt: a.etaAt, client: this.nick(uid), ...(ended.time === null ? {} : { time: ended.time }) };
+      this.pushAppt(a.providerId, "client_coming", a, { ...extra, role: "provider" });
+      for (const u of new Set([a.clientId, uid])) this.pushAppt(u, "client_coming", a, { ...extra, role: "client" });
+      return this.apptView(a, uid);
+    }
     // A notice repeated within a minute replaces the previous one on screen but rings no second time.
     // 2.20: {client} = who is heading home (the push text is unchanged).
     if (prev === null || prev < this.now - COMING_PUSH_GAP_MS) this.pushAppt(a.providerId, "client_coming", a, { minutes, etaAt: a.etaAt, client: this.nick(uid) });
     return this.apptView(a, uid);
+  }
+
+  /**
+   * 2.24 (V155): heading home ends a running childcare appointment (or a YOLO event) at the ETA's next
+   * 5-minute mark, never past the booked end; its ride home not yet dispatched moves to 10 minutes
+   * after. null = the end stays; else the ride's new pickup (null = none moved). Twin of the SQL.
+   */
+  private endByComingHome(a: ApptRow, uid: string, minutes: number): { time: number | null } | null {
+    if (a.status !== "accepted" || !isChildcare(a.serviceId, this.service(a.serviceId)?.base)) return null;
+    const len = comingEndLength(a, this.now, minutes);
+    if (len === null || len === a.durationMin) return null;
+    if (len > a.durationMin && this.providerBusy(a.providerId!, a.startsAt, len, a.id)) return null;
+    // A proposed length or move was for the old end: settled as proposeChange does it.
+    const pending = this.pendingChange(a.id);
+    if (pending && pending.kind !== "not_held") {
+      pending.answeredAt = this.now;
+      if (this.sideOf(pending.proposedBy, a) === this.sideOf(uid, a)) pending.status = "replaced";
+      else {
+        pending.status = "declined";
+        this.pushAppt(pending.proposedBy, "appt_change_declined", a, this.changeParams(a, pending, uid));
+      }
+    }
+    const booked = a.bookedMin ?? a.durationMin;
+    a.durationMin = len;
+    a.bookedMin = len < booked ? booked : null;
+    if (a.rate != null) a.price = priceFor(a.rate, len);
+    // Absolute, and never cancelled for being soon; a ride already dispatched stays (V97).
+    const to = this.endOf(a) + RIDE_HOME_AFTER_MIN * 60_000;
+    const effects: RideEffect[] = this.liveRides(a)
+      .filter((r) => r.leg === "back" && r.status === "scheduled" && r.scheduledFor !== to)
+      .map((r) => ({
+        r,
+        from: r.scheduledFor ?? r.requestedAt,
+        to,
+        effect: "move" as const,
+        pickup: r.pickup,
+        dropoff: r.dropoff,
+        estKm: r.estKm,
+        estMin: r.estMin,
+        fare: r.fare,
+        fareIsEstimate: r.fareIsEstimate,
+        placed: false
+      }));
+    this.applyRideEffects(effects);
+    return { time: effects.length ? to : null };
   }
 
   /** Seen in the room within the presence window: the thread is open on their screen (FR-222). */
@@ -4383,6 +4440,7 @@ export class Engine {
       contractId: candidate ? null : a.contractId ?? null,
       customPrice: a.customPrice === true,
       actualMin: a.actualMin ?? null,
+      bookedMin: candidate ? null : a.bookedMin ?? null,
       cost: candidate ? null : this.costOf(a),
       // 2.9 (FR-314): the tip — the parties and their families see it.
       tip: !candidate && a.tip != null ? { amount: a.tip, by: this.nick(a.tipBy ?? null), at: a.tipAt ?? a.endedAt ?? a.startsAt, mine: a.tipBy === viewer } : null,
@@ -5297,6 +5355,7 @@ export class Engine {
       }
     } else if (!done) a.durationMin = t.durationMin;
     else a.actualMin = c.minutes === a.durationMin ? null : c.minutes;
+    a.bookedMin = null; // 2.24 (V155): an agreed length is the booked one
     // V62: the stored rate, never the contract again; a fixed price stays (a done one's length change:
     // the cost follows actual_min instead).
     if ((!done || c.kind === "move") && a.rate != null) a.price = priceFor(a.rate, a.durationMin);
@@ -5323,6 +5382,7 @@ export class Engine {
     const params = this.changeParams(a, c, uid);
     a.status = "not_held";
     a.endedAt = a.endedAt ?? Math.min(this.now, this.endOf(a));
+    a.bookedMin = null;
     a.comingAt = null;
     a.etaAt = null;
     c.status = "accepted";

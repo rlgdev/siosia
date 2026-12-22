@@ -5,11 +5,14 @@
 // notification for what they are looking at (V55). Heading home (FR-240–242): the client's button
 // on C3 opens a sheet that works out the driving time from the phone's location (or a searched
 // address) to the place and sends only the minutes; both parties then see the notice.
+// 2.24 (FR-418, V155): for a running childcare the sheet says, before Send, when it will end and
+// where the ride home moves to (the minutes may always be picked by hand).
 // 2.12.3 (FR-330, FR-333): a reaction row under every update (who may post may react, while the feed
 // is open; read-only in H1), and Save photo on the full-size photo — the share sheet on iPhone
 // ("Save Image" → Photos), a download elsewhere (Android's gallery lists it).
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { comingEndLength, isChildcare, RIDE_HOME_AFTER_MIN } from "../core/comingEnd";
 import type { AppointmentView, Place, SessionFeed, SessionUpdate } from "../core/types";
 import { ServerError } from "../core/types";
 import { useI18n } from "../i18n";
@@ -18,6 +21,7 @@ import { isIOS, photoFile, photoName, saveFile } from "../services/device";
 import { geo, useGeo } from "../services/geolocation";
 import { getRoute } from "../services/routing";
 import { useListsKey, usePanelOnTop, useStore } from "../state/store";
+import { localText } from "../screens/Catalog";
 import { otherName, otherOf } from "./apptWords";
 import { Icon } from "./Icon";
 import { InfoTip } from "./InfoTip";
@@ -35,7 +39,7 @@ export const FEED_HEARTBEAT_MS = 20_000;
 const COMING_BEFORE_MS = 30 * 60_000;
 const COMING_AFTER_MS = 2 * 3600_000;
 /** Without a place or a location: the minutes the client picks themselves (FR-240). */
-const PICK_MINUTES = [15, 30, 45, 60, 90] as const;
+const PICK_MINUTES = [5, 10, 15, 20, 30, 45, 60, 90] as const;
 /** A fix older than this is not "where you are" any more. */
 const FIX_MAX_AGE_MS = 2 * 60_000;
 /** How long the sheet waits for the phone's location before it offers the search and the picker. */
@@ -515,7 +519,7 @@ export function HistoryFeed({ a }: { a: AppointmentView }) {
 }
 
 /** The client's "I'm heading home" (FR-240): the button, and the sheet that works out the minutes. */
-export function ComingHomeBox({ a, reload, familyActs = false }: { a: AppointmentView; reload: () => void; familyActs?: boolean }) {
+export function ComingHomeBox({ a, reload, familyActs = false, comingEnd = false }: { a: AppointmentView; reload: () => void; familyActs?: boolean; comingEnd?: boolean }) {
   const { t } = useI18n();
   const store = useStore();
   const [open, setOpen] = useState(false);
@@ -527,6 +531,7 @@ export function ComingHomeBox({ a, reload, familyActs = false }: { a: Appointmen
   return open ? (
     <ComingSheet
       a={a}
+      comingEnd={comingEnd}
       onDone={() => {
         setOpen(false);
         reload();
@@ -540,8 +545,29 @@ export function ComingHomeBox({ a, reload, familyActs = false }: { a: Appointmen
   );
 }
 
-function ComingSheet({ a, onDone, onCancel }: { a: AppointmentView; onDone: () => void; onCancel: () => void }) {
-  const { t, locale } = useI18n();
+/** 2.24 (V155): whether heading home ends this one — childcare, or an entry priced on it (the catalog's `base`). */
+function useEndsByComingHome(a: AppointmentView, enabled: boolean): boolean {
+  const store = useStore();
+  const [base, setBase] = useState<string | null>(null);
+  const ask = enabled && a.serviceId !== "childcare";
+  useEffect(() => {
+    if (!ask) return;
+    let live = true;
+    store.api.catalog().then(
+      (all) => {
+        if (live) setBase(all.find((x) => x.id === a.serviceId)?.base ?? null);
+      },
+      () => {}
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, a.serviceId, ask]);
+  return enabled && a.status === "accepted" && isChildcare(a.serviceId, base);
+}
+
+function ComingSheet({ a, comingEnd, onDone, onCancel }: { a: AppointmentView; comingEnd: boolean; onDone: () => void; onCancel: () => void }) {
+  const { t, locale, lang } = useI18n();
   const store = useStore();
   const { status, fix } = useGeo(true);
   const [from, setFrom] = useState<Place | null>(null);
@@ -574,6 +600,14 @@ function ComingSheet({ a, onDone, onCancel }: { a: AppointmentView; onDone: () =
   }, [originKey, a.place?.lat, a.place?.lng]);
 
   const minutes = picked ?? computed?.min ?? null;
+  // 2.24 (V155): what Send will do to the end and the ride home (a busy provider only the server knows).
+  const endsIt = useEndsByComingHome(a, comingEnd);
+  const length = endsIt && minutes !== null ? comingEndLength(a, store.serverNow(), minutes) : null;
+  const newEnd = length !== null && length !== a.durationMin ? a.startsAt + length * 60_000 : null;
+  const rideAt = newEnd === null ? 0 : newEnd + RIDE_HOME_AFTER_MIN * 60_000;
+  const movesRide =
+    newEnd !== null &&
+    a.rides.some((r) => r.leg === "back" && (r.status === "pending" || r.status === "confirmed") && !r.underway && r.scheduledFor !== null && r.scheduledFor > store.serverNow() && r.scheduledFor !== rideAt);
   const denied = status === "denied" || status === "unavailable";
   const noLocation = denied || (waited && !fresh);
   // The straight-line fallback (no road route) is a rough guess: said so, and the client may pick the minutes instead.
@@ -615,7 +649,7 @@ function ComingSheet({ a, onDone, onCancel }: { a: AppointmentView; onDone: () =
           {t("rider.estimateBy")}
         </p>
       )}
-      {(showFallback || picked !== null) && (
+      {(showFallback || picked !== null || computed !== null) && (
         <label>
           <span>{t("coming.pick")}</span>
           <select value={picked ?? ""} onChange={(e) => setPicked(e.target.value === "" ? null : Number(e.target.value))} data-testid="coming-pick">
@@ -627,6 +661,15 @@ function ComingSheet({ a, onDone, onCancel }: { a: AppointmentView; onDone: () =
             ))}
           </select>
         </label>
+      )}
+      {newEnd !== null && (
+        <p className="notice small" data-testid="coming-ends">
+          {t(movesRide ? "coming.endsRide" : "coming.ends", {
+            service: localText(a.service?.name, lang) || a.serviceId,
+            time: timeText(newEnd, locale),
+            ride: timeText(rideAt, locale)
+          })}
+        </p>
       )}
       {error && (
         <p className="form-error" role="alert">

@@ -650,6 +650,8 @@ export const en = {
   "coming.from": "Where are you?",
   "coming.about": "About {n} min — around {time}",
   "coming.pick": "How long will it take?",
+  "coming.ends": "{service} will end at {time}. You are both told — no approval needed.",
+  "coming.endsRide": "{service} will end at {time}, and the ride home moves to {ride}. You are both told — no approval needed.",
   "coming.minutes": "{n} min",
   "coming.send": "Tell {name}",
   "coming.sent": "You told {name} at {time}: about {n} min.",

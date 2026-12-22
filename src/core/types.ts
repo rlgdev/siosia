@@ -279,6 +279,8 @@ export interface AppointmentView {
   customPrice: boolean;
   /** 2.6 (FR-272): the provider's correction of the time, in minutes; null = as booked. */
   actualMin: number | null;
+  /** 2.24 (V155): the booked length while heading home has shortened it; null otherwise. */
+  bookedMin: number | null;
   /** 2.6 (FR-270): what it cost — done appointments only (parties and family). */
   cost: CostSummary | null;
   /** 2.9 (FR-314): the client side's tip to the provider (parties and families). */
@@ -807,6 +809,8 @@ export type ServerFeature =
   | "familyActs"
   // 2.21 (FR-414): the client's side books the provider's ride home (siosia_book_ride_for)
   | "rideFor"
+  // 2.24 (FR-418, V155): heading home ends a running childcare appointment and moves the ride home
+  | "comingEnd"
   /** 2.23 (FR-416): dobry Pancio clears ride prices at 0, its net is services only */
   | "ridesCleared";
 

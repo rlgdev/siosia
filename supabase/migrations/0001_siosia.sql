@@ -673,6 +673,8 @@ alter table public.appointments add column if not exists coming_at timestamptz;
 alter table public.appointments add column if not exists eta_at timestamptz;
 -- 2.20 (FR-413): who said so — the client or someone in their family (null = the client).
 alter table public.appointments add column if not exists coming_by uuid;
+-- 2.24 (FR-418, V155): the length before heading home shortened it (null = never shortened).
+alter table public.appointments add column if not exists booked_min int;
 
 -- 2.6 (FR-250–252): a family — the people who share kids and see each other's appointments. A
 -- member is in at most one (user_id is the key); at most 6 (siosia_family_answer).
@@ -1672,6 +1674,8 @@ returns jsonb language sql stable security definer set search_path = public as $
     -- 2.12.2: the price is the client's custom payment.
     'customPrice', a.price_custom,
     'actualMin', a.actual_min,
+    -- 2.24 (V155): the booked length while heading home has shortened it
+    'bookedMin', case when v.sees then a.booked_min end,
     'cost', case when v.sees then siosia_cost_json(a) end,
     -- 2.9 (FR-314): the tip — the parties and their families see it.
     'tip', case when v.sees and a.tip is not null then jsonb_build_object(
@@ -2648,7 +2652,9 @@ returns jsonb language sql stable security definer set search_path = public as $
                                 -- 2.21 (FR-414): the client's side books the provider's ride home (siosia_book_ride_for)
                                 'rideFor',
                                 -- 2.23 (FR-416): dobry Pancio clears ride prices at 0 (services-only net)
-                                'ridesCleared'))
+                                'ridesCleared',
+                                -- 2.24 (FR-418): heading home ends a running childcare appointment
+                                'comingEnd'))
   from app_config where id = 1;
 $$;
 
@@ -6194,12 +6200,33 @@ end $$;
 -- while live: accepted (or just done), from 30 min before the start until 2 h after the end
 -- (illegal_transition otherwise); repeating replaces the estimate. One client_coming notification
 -- to the provider.
+-- 2.24 (FR-418, V155): a running childcare one ends where they will be — see siosia_coming_end.
+
+-- The length (minutes from the start) once someone is p_minutes away at p_now; null = not running.
+-- ETA down to the whole minute, up to the next 5-minute mark (later than now), at least 15 minutes,
+-- at most the booked length: the end only moves within the booked time (twin of comingEndLength).
+create or replace function public.siosia_coming_end(p_start timestamptz, p_duration int, p_booked int, p_now timestamptz, p_minutes int)
+returns int language sql immutable as $$
+  select case when p_now >= p_start and p_now < p_start + make_interval(mins => p_duration)
+              then least(coalesce(p_booked, p_duration),
+                         greatest(15, ceil((extract(epoch from
+                           to_timestamp((e.mark + case when e.mark <= extract(epoch from p_now) then 300 else 0 end)::float8)
+                           - p_start) / 60)::numeric)::int))
+         end
+    from (select ceil(floor(extract(epoch from p_now + make_interval(mins => p_minutes)) / 60) / 5) * 300 as mark) e;
+$$;
+
 create or replace function public.siosia_coming_home(p_appt uuid, p_minutes int)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; v_prev timestamptz;
+declare
+  v_err text := siosia_guard(true); v_uid uuid := auth.uid(); a appointments; v_prev timestamptz; o appointment_changes;
+  v_sid uuid; v_len int; v_booked int; v_to timestamptz; v_eff jsonb; v_ended boolean := false; v_params jsonb; v_user uuid;
 begin
   if v_err is not null then return siosia_err(v_err); end if;
   perform siosia_sweep();
+  -- Locks in the order of siosia_answer_change: series, appointment, change, rides.
+  select series_id into v_sid from appointments x where x.id = p_appt and siosia_appt_side(x, v_uid) = 'client';
+  if v_sid is not null then perform 1 from appointment_series where id = v_sid for update; end if;
   select * into a from appointments where id = p_appt for update;
   -- 2.20 (FR-413, V149): the client, or someone in the client's family (whoever goes home)
   if a.id is null or siosia_appt_side(a, v_uid) is distinct from 'client' then return siosia_err('not_found'); end if;
@@ -6211,8 +6238,55 @@ begin
   v_prev := a.coming_at;
   update appointments set coming_at = now(), eta_at = now() + make_interval(mins => p_minutes), coming_by = v_uid
    where id = a.id returning * into a;
+  -- 2.24 (V155): a running childcare one (or a YOLO event) ends where they will be
+  if a.status = 'accepted' and (a.service_id = 'childcare' or siosia_service(a.service_id) ->> 'base' = 'childcare') then
+    v_len := siosia_coming_end(a.starts_at, a.duration_min, a.booked_min, now(), p_minutes);
+  end if;
+  if v_len <> a.duration_min
+     and not (v_len > a.duration_min and siosia_provider_busy(a.provider_id, a.starts_at, v_len, a.id)) then
+    -- a proposed length or move was for the old end: settled as siosia_propose_change does it
+    select * into o from appointment_changes where appointment_id = a.id and status = 'proposed' for update;
+    if o.id is not null and o.kind in ('length', 'move') then
+      update appointment_changes set status = case when siosia_appt_side(a, o.proposed_by) is not distinct from siosia_appt_side(a, v_uid)
+                                                   then 'replaced' else 'declined' end,
+                                     answered_at = now()
+       where id = o.id;
+      if siosia_appt_side(a, o.proposed_by) is distinct from siosia_appt_side(a, v_uid) then
+        perform siosia_push_appt(o.proposed_by, 'appt_change_declined', a.id, siosia_change_params(a, o, v_uid));
+      end if;
+    end if;
+    perform 1 from rides where appointment_id = a.id and status in ('scheduled', 'requested', 'accepted', 'arrived', 'in_progress')
+     order by id for update;
+    v_booked := coalesce(a.booked_min, a.duration_min);
+    update appointments set duration_min = v_len, booked_min = case when v_len < v_booked then v_booked end,
+                            price = case when rate is not null then round(rate * v_len / 60.0, 2) else price end
+     where id = a.id returning * into a;
+    -- the ride home: absolute, never cancelled for being soon; one already dispatched stays (V97)
+    v_to := a.starts_at + make_interval(mins => v_len + 10);
+    select coalesce(jsonb_agg(jsonb_build_object(
+             'rideId', x.id, 'effect', 'move', 'from', x.scheduled_for, 'to', v_to,
+             'pickup', jsonb_build_object('lat', x.pickup_lat, 'lng', x.pickup_lng, 'label', x.pickup_label),
+             'dropoff', jsonb_build_object('lat', x.dropoff_lat, 'lng', x.dropoff_lng, 'label', x.dropoff_label),
+             'estKm', x.est_km, 'estMin', x.est_min, 'fare', x.fare, 'fareIsEstimate', x.fare_is_estimate)
+             order by x.id), '[]'::jsonb)
+      into v_eff from rides x
+     where x.appointment_id = a.id and x.leg = 'back' and x.status = 'scheduled' and x.scheduled_for is distinct from v_to;
+    perform siosia_change_apply_rides(a, v_eff);
+    v_ended := true;
+  end if;
   perform siosia_notify_household(a.client_id);
   perform siosia_notify_household(a.provider_id);
+  if v_ended then
+    -- V155: a changed end always rings, on both sides ('time' only when a ride home moved)
+    v_params := siosia_appt_params(a) || jsonb_build_object('ended', true, 'minutes', p_minutes, 'etaAt', a.eta_at,
+                                                           'client', siosia_nick(v_uid))
+                || case when jsonb_array_length(v_eff) > 0 then jsonb_build_object('time', v_to) else '{}'::jsonb end;
+    perform siosia_push_appt(a.provider_id, 'client_coming', a.id, v_params || '{"role": "provider"}'::jsonb);
+    for v_user in select distinct u from unnest(array[a.client_id, v_uid]) u loop
+      perform siosia_push_appt(v_user, 'client_coming', a.id, v_params || '{"role": "client"}'::jsonb);
+    end loop;
+    return siosia_ok(siosia_appointment_json(a, v_uid));
+  end if;
   -- A notice repeated within a minute replaces the previous one on screen but rings no second time.
   -- 2.20: {client} = who is heading home (the push text is unchanged).
   if v_prev is null or v_prev < now() - interval '60 seconds' then
@@ -8598,7 +8672,7 @@ begin
     v_old := a;
     update appointments set status = 'not_held',
                             ended_at = coalesce(ended_at, least(now(), starts_at + make_interval(mins => duration_min))),
-                            coming_at = null, eta_at = null
+                            coming_at = null, eta_at = null, booked_min = null
      where id = a.id and status in ('accepted', 'done') returning * into a;
     if a.id is null then return siosia_err('illegal_transition'); end if;
     update appointment_changes set status = 'accepted', answered_at = now() where id = ch.id;
@@ -8626,7 +8700,7 @@ begin
     -- the reminders whose moment for the new start has passed count as sent (no burst); 2.14.1: an
     -- accepted one whose new end is past is done in the same step, a done one is ended at its new end
     -- and its time correction cleared (the new length is what counts)
-    update appointments set starts_at = ch.starts_at, duration_min = ch.duration_min,
+    update appointments set starts_at = ch.starts_at, duration_min = ch.duration_min, booked_min = null,
                             place_lat = (ch.place ->> 'lat')::float8, place_lng = (ch.place ->> 'lng')::float8,
                             place_label = ch.place ->> 'label',
                             reminded = array(select x from unnest(c.appt_reminder_min) with ordinality u(x, o)
@@ -8644,11 +8718,11 @@ begin
                                                else recorded_at end
      where id = a.id and status in ('accepted', 'done') returning * into a;
   elsif a.status = 'accepted' then
-    update appointments set duration_min = ch.minutes,
+    update appointments set duration_min = ch.minutes, booked_min = null,
                             price = case when rate is not null then round(rate * ch.minutes / 60.0, 2) else price end
      where id = a.id and status = 'accepted' returning * into a;
   else
-    update appointments set actual_min = case when ch.minutes = duration_min then null else ch.minutes end
+    update appointments set actual_min = case when ch.minutes = duration_min then null else ch.minutes end, booked_min = null
      where id = a.id and status = 'done' returning * into a;
   end if;
   if a.id is null then return siosia_err('illegal_transition'); end if;

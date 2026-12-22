@@ -1739,3 +1739,18 @@ pancio needs to cancel the ride prices. history should also confirm when the pay
 - **FR-417 — History says when it was paid.** Each finished appointment and ride in History shows
   *Paid 28 Nov* once a dobry Pancio settled it (or the rider marked the ride paid), *To pay* while it
   is still owed, and nothing when there is nothing to pay between the two.
+
+## Amendment 2.24 (2026-12-22): heading home ends the childcare and moves the ride home
+
+Owner: childcare booked till 21:00; at 19:40 the parent says they are home in 20 minutes — "current
+event should automatically be modified till 20 (8PM) and scheduled ride back home will adjust to be in
+10 minutes after event is finished. No approvals, just notification for both parties."
+
+- **FR-418 — Heading home ends a running childcare.** While a confirmed Childcare appointment (or a
+  YOLO event) is running, *I'm heading home* ends it at the expected arrival, rounded up to the next
+  5 minutes. The end only moves within the booked time, never past it (and it lasts at least 15
+  minutes); a later estimate moves it back, up to the booked end, unless the carer is busy by then. The
+  price follows the new length. A ride home booked with it and not yet on its way moves to 10 minutes
+  after the new end; it is not cancelled for being soon. No approval: both sides are told. A pending
+  length or time proposal is dropped (the other side's is declined). Before the start, after the end,
+  and for every other service it stays a notice only.

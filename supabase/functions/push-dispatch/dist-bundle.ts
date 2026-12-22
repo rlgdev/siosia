@@ -339,6 +339,16 @@ var NOT_HELD_TEXTS = {
     appt_change_withdrawn: ["{who} wycofuje \u201Enie odby\u0142o si\u0119\u201D", "{service} {fromrange} bez zmian."]
   }
 };
+var ENDED_TEXTS = {
+  en: {
+    provider: ["{client} is heading home", "Here around {eta}. {service} now ends at {endtime}.{ridehome}"],
+    client: ["{service} now ends at {endtime}", "{provider} has been told: {client} is there around {eta}.{ridehome}"]
+  },
+  pl: {
+    provider: ["{client} wraca do domu", "Na miejscu ok. {eta}. {service} ko\u0144czy si\u0119 teraz o {endtime}.{ridehome}"],
+    client: ["{service} ko\u0144czy si\u0119 teraz o {endtime}", "{provider} ju\u017C wie: {client} b\u0119dzie na miejscu ok. {eta}.{ridehome}"]
+  }
+};
 var DROPPED_TEXTS = {
   en: ["Booking no longer yours", "{when} from {pickup}: the new time clashes with your other plans, so it went back to other drivers."],
   pl: ["Rezerwacja nie jest ju\u017C Twoja", "{when} z {pickup}: nowy termin koliduje z Twoimi innymi planami, wi\u0119c wraca do innych kierowc\xF3w."]
@@ -420,7 +430,7 @@ function pushText(kind, params, lang, tz, id) {
   const l = lang === "pl" ? "pl" : "en";
   const open = kind.startsWith("appt_") && (!!params.open || params.status === "open" || !params.provider && params.role !== "provider");
   const rideNews = RIDE_NEWS.includes(kind);
-  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? (rideNews ? RIDE_TEXTS[l][`${kind}.${params.reason ?? ""}`] ?? RIDE_TEXTS[l][`${kind}.${params.by ?? ""}`] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
+  const [title, body] = (open ? OPEN_TEXTS[l][kind] : void 0) ?? (kind === "booking_moved" && params.dropped ? DROPPED_TEXTS[l] : void 0) ?? (params.change === "not_held" ? NOT_HELD_TEXTS[l][kind] : void 0) ?? (kind === "client_coming" && params.ended ? ENDED_TEXTS[l][params.role === "client" ? "client" : "provider"] : void 0) ?? (kind === "booking_cancelled" && params.reason ? CANCELLED_TEXTS[l][params.reason] : void 0) ?? (kind === "pay_remind" && params.periodTo ? REMIND_PERIOD[l] : void 0) ?? (kind === "contract_closed" && params.reason && CLOSED_TEXTS[l][params.reason] ? [params.proposal ? CLOSED_PROPOSAL[l] : CLOSED_TEXTS[l][params.reason][0], CLOSED_TEXTS[l][params.reason][1]] : void 0) ?? (kind === "pay_settled" && params.periodTo ? [TEXTS[l].pay_settled[0], SETTLED_PERIOD[l][params.status === "received" || params.status === "paid" ? params.status : "even"]] : void 0) ?? (rideNews ? RIDE_TEXTS[l][`${kind}.${params.reason ?? ""}`] ?? RIDE_TEXTS[l][`${kind}.${params.by ?? ""}`] : void 0) ?? TEXTS[l][kind] ?? UNKNOWN[l];
   const ms = toMs(params.at);
   const series = !!params.rule && (kind === "appt_new" || kind === "appt_open" || kind === "appt_accepted" || kind === "appt_declined" || kind === "appt_expired");
   const status = params.status === "waiting" && open ? "open" : params.status;
@@ -453,6 +463,8 @@ function pushText(kind, params, lang, tz, id) {
     spent: moneyText(params.spent, params.currency, l),
     earned: moneyText(params.earned, params.currency, l),
     eta: fmt(toMs(params.etaAt), l, tz, false),
+    endtime: fmt(toMs(params.end), l, tz, false),
+    ridehome: toMs(params.time) === null ? "" : l === "pl" ? ` Przejazd powrotny teraz o ${fmt(toMs(params.time), l, tz, false)}.` : ` The ride home is now at ${fmt(toMs(params.time), l, tz, false)}.`,
     kids: kids ? WITH_KIDS[l](kids) : "",
     when: fmt(ms, l, tz, true),
     time: fmt(toMs(params.time) ?? ms, l, tz, false),

@@ -3,7 +3,8 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 // Siosia 2.20 on the mock backend (FR-412, FR-413): home early from someone else's appointment.
 // Toria books childcare with Ewa; Roman is in Toria's family. Half an hour into it Roman, from the
 // appointment itself, proposes a shorter length; Ewa accepts under To answer; then Roman says he is
-// heading home and Ewa sees who is coming. Three pages of one context sharing its clock.
+// heading home and Ewa sees who is coming — and (2.24, FR-418) the session ends where he will be, on
+// every side, with the ride home moved after it. Three pages of one context sharing its clock.
 
 async function isolate(context: BrowserContext) {
   await context.route(/router\.project-osrm\.org|nominatim\.openstreetmap\.org|tile\.openstreetmap\.org/, (r) => r.abort());
@@ -126,8 +127,21 @@ test("2.20/2.21: the family shortens a session under way (the provider agrees), 
   // Roman is heading home (no location in this browser: the minutes are picked); Ewa sees who.
   await roman.getByTestId("coming-open").click();
   await roman.getByTestId("coming-pick").selectOption("15");
+  // 2.24 (V155): 30 min in, 15 min away — the session will end then, and the ride home follows.
+  await expect(roman.getByTestId("coming-ends")).toContainText(/Childcare will end at \d\d:\d\d, and the ride home moves to \d\d:\d\d\./);
   await roman.getByTestId("coming-send").click();
   await expect(roman.getByTestId("coming-line")).toContainText(/You told Ewa at \d\d:\d\d: about 15 min\./, { timeout: 8000 });
   await expect(ewa.getByTestId("planned-appointment").getByTestId("coming-line")).toContainText(/Roman is on the way home · about 1[45] min/, { timeout: 8000 });
   await expect(toria.getByTestId("appointment").getByTestId("coming-line")).toContainText(/Roman is on the way home/, { timeout: 8000 });
+
+  // 2.24 (FR-418): the end moved from start + 90 to the arrival (next 5-minute mark), for all of them.
+  const ends = await roman.evaluate((s) => {
+    const fmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+    return [45, 50].map((m) => fmt.format(new Date(new Date(s).getTime() + m * 60_000)));
+  }, start);
+  const until = new RegExp(`Now until (${ends.join("|")})`);
+  await expect(roman.getByTestId("appt-when")).toContainText(until, { timeout: 8000 });
+  await expect(toria.getByTestId("appt-when")).toContainText(until, { timeout: 8000 });
+  await ewa.getByTestId("planned-appointment").getByTestId("open-appointment").click();
+  await expect(ewa.getByTestId("appt-when")).toContainText(until, { timeout: 8000 });
 });

@@ -114,7 +114,9 @@ const withOpen = (a: AppointmentView): AppointmentView => ({
   cost: a.cost ?? null,
   family: a.family ?? null,
   // 2.14 (a server still on 2.12 sends none)
-  change: a.change ?? null
+  change: a.change ?? null,
+  // 2.24 (a server still on 2.23 sends none)
+  bookedMin: a.bookedMin ?? null
 });
 const withOpenCount = (s: MyState): MyState => ({ ...s, openRequests: s.openRequests ?? 0, unreadChats: s.unreadChats ?? 0 });
 const withPaint = (v: Vehicle): Vehicle => ({ ...v, paint: v.paint ?? null });

@@ -219,8 +219,9 @@ describe("who and when (FR-334–336, V90)", () => {
     for (const who of ["siosia", "other"] as Who[]) expect(await code(call(who, "siosia_coming_home", [a.id, 15]))).toBe("not_found");
     const c = await call<Json>("fam", "siosia_coming_home", [a.id, 15]);
     expect(c.coming).toMatchObject({ by: "Ań", mine: true });
-    expect(await sent()).toEqual(["client_coming>siosia"]);
-    expect((await outbox())[0].params).toMatchObject({ client: "Ań", minutes: 15 });
+    // 2.24 (V155): a running childcare ends where she will be — both sides are told
+    expect(await sent()).toEqual(["client_coming>client", "client_coming>fam", "client_coming>siosia"]);
+    expect((await outbox())[0].params).toMatchObject({ client: "Ań", minutes: 15, ended: true });
     expect((await getAppt("client", a.id)).coming).toMatchObject({ by: "Ań", mine: false });
     expect((await getAppt("siosia", a.id)).coming).toMatchObject({ by: "Ań", mine: false });
   });

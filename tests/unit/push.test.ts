@@ -819,6 +819,32 @@ describe("2.5 session update and heading-home texts (FR-232, FR-241, V55, V56)",
     expect(openUrl("chat_message", { room: "appt:a1" }, "a1")).toBe("./?chat=appt:a1"); // unchanged
   });
 
+  it("2.24: heading home that changed the end — the provider's and the client's words, with and without the ride home (FR-418)", () => {
+    const eta = Date.UTC(2026, 9, 23, 18, 0); // 20:00 in Warsaw
+    const p = { client: "Toria", provider: "Siosia", service: "Childcare", minutes: 20, etaAt: eta, end: eta, ended: true };
+    const time = eta + 10 * 60_000;
+    expect(pushText("client_coming", { ...p, role: "provider", time }, "en", TZ, "a1")).toEqual({
+      title: "Toria is heading home",
+      body: "Here around 20:00. Childcare now ends at 20:00. The ride home is now at 20:10.",
+      tag: "coming:a1"
+    });
+    expect(pushText("client_coming", { ...p, role: "client" }, "en", TZ, "a1")).toEqual({
+      title: "Childcare now ends at 20:00",
+      body: "Siosia has been told: Toria is there around 20:00.",
+      tag: "coming:a1"
+    });
+    expect(pushText("client_coming", { ...p, service: "Opieka", role: "provider" }, "pl", TZ, "a1")).toEqual({
+      title: "Toria wraca do domu",
+      body: "Na miejscu ok. 20:00. Opieka kończy się teraz o 20:00.",
+      tag: "coming:a1"
+    });
+    expect(pushText("client_coming", { ...p, service: "Opieka", role: "client", time }, "pl", TZ, "a1")).toEqual({
+      title: "Opieka kończy się teraz o 20:00",
+      body: "Siosia już wie: Toria będzie na miejscu ok. 20:00. Przejazd powrotny teraz o 20:10.",
+      tag: "coming:a1"
+    });
+  });
+
   it("says the client is heading home with the minutes and the time, in both languages", () => {
     const eta = Date.UTC(2026, 9, 23, 15, 40); // 17:40 in Warsaw (CEST)
     expect(pushText("client_coming", { client: "Toria", minutes: 25, etaAt: eta, service: "Childcare" }, "en", TZ, "a1")).toEqual({
