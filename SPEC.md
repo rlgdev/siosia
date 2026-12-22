@@ -368,7 +368,7 @@ T113|x|2.25 ride time UI: slider sheet, global ask card, D3 / R3 / P1 / P2 / C3 
 T114|x|release 2.25: T111–T113, 2 reviews, unit ✓ (1305), e2e ✓ (38), 2.24 → 2.25 rehearsal ✓, main ✓ (b386567, CI ✓); LIVE 2026-12-22: push-dispatch (52283 chars) + calendar (28245) redeployed, whole 0001_siosia.sql at b386567 (Success; features has rideTime), app 2.25.0 via Pages; live check in a rolled-back transaction with two sandbox accounts: +16 → bad_time, +10 accepted, driver's ask declined, 4 pushes to the right side; v225 e2e ✓ against the published demo; accepted: a hidden (×) ask keeps the card of a second ask back (push + Planned still have it)|V89
 T115|x|2.26 server, both twins: ask deadline + reminder + no answer, ride_late, siosia_running_late, timeAsks, views, push kinds + bundles; tests|V159,V160,V161,V162
 T116|x|2.26 screens: late warning on slider + card, running-late buttons (D3) and note (R3), several asks, narrow header, guide; e2e|V160,V161,V162
-T117|.|release 2.26: T115–T116, review, rehearsal from b386567, functions → SQL → app, live check|V89
+T117|x|release 2.26: T115–T116, review (no blocker; 4 of 6 findings fixed), unit ✓ (1374), e2e ✓ (48), 2.25 → 2.26 rehearsal ✓, main ✓ (806a82e, CI ✓); LIVE 2026-12-22: push-dispatch (55067 chars) + calendar (28888) redeployed, whole 0001_siosia.sql at 806a82e (Success; features has runningLate), app 2.26.0 via Pages; live check in a rolled-back transaction with three sandbox accounts: late 5 min told to the carer, reminder, no answer, +10, 7 pushes to the right side; v226 e2e ✓ against the published demo; accepted: an open ask ends silently when its driver moves to a new phone, an ask made seconds before its deadline|V89
 
 ## §B bugs
 
