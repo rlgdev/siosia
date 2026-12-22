@@ -354,7 +354,7 @@ T106|x|release 2.23: T104 T105, unit ✓ (1174), e2e ✓ (36), main ✓ (2bc1c11
 T107|x|2.23.1 the conversation scrolls itself: theme.css .conv-thread scroller + flex-shrink 0, .conv-compose static; Conversation.tsx end marker inside the thread, nearEnd root = thread; e2e v2 hit-test of the last message's reactions|V154
 T108|x|release 2.23.1: T107, unit ✓ (1174), e2e ✓ (37), main ✓ (850b431, CI ✓); LIVE 2026-12-15: app 2.23.1 via Pages (index-DMRskFtU.js, css has .conv-thread overflow-y auto); app only, no SQL, no functions|V154
 T109|x|2.24 heading home ends the childcare: src/core/comingEnd.ts; Engine.comingHome + endByComingHome; SQL siosia_coming_end + siosia_coming_home, appointments.booked_min; push-text ENDED_TEXTS + bundle; sheet line coming-ends, picks 5–90 and always pickable; lengths / CorrectTime in multiples of 15 + current; feature comingEnd; i18n EN/PL; docs; tests coming-end, sql-coming-end, push, screens-v2, v220 e2e|V155
-T110|.|release 2.24: redeploy push-dispatch (dist-bundle), re-run the whole 0001_siosia.sql, app via Pages|V155
+T110|x|release 2.24: T109, unit ✓ (1206), e2e ✓ (37), 2.23 → 2.24 rehearsal ✓, main ✓ (5d5ec2f, CI ✓); LIVE 2026-12-22: app 2.24.0 via Pages, push-dispatch redeployed (49818 chars, ENDED_TEXTS), whole 0001_siosia.sql at 5d5ec2f (Success; features has comingEnd); live check in a rolled-back transaction with two sandbox accounts: 20 min away → end 11:20 → 10:25, ride 10:35, client_coming to both|V155
 
 ## §B bugs
 
